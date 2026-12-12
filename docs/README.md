@@ -18,6 +18,7 @@
 | See what is still undecided | [open-questions.md](./open-questions.md) |
 | Read the architecture decisions | [adr/](./adr/README.md) |
 | Understand a technical term | [glossary.md](./glossary.md) |
+| Contribute (workflow, commit rules, releases) | [CONTRIBUTING.md](../CONTRIBUTING.md) |
 
 ## Maintaining this documentation
 

@@ -59,15 +59,18 @@ Synthetic sources (test `VideoSource` / `AudioSource`) let the whole pipeline be
 
 - Windows: NSIS installer (Tauri bundler), published on `winget` and Scoop.
 - **Code signing** for the binaries and the installer (otherwise SmartScreen warnings).
-- **Signed** automatic updates, stable + beta channels.
+- **Releases**: GitHub Releases created by a tag-driven workflow, release notes generated from commit messages ([ADR-0010](./adr/0010-versioning-and-releases.md)).
+- **Signed** in-app updates from GitHub Releases, stable + beta channels; the automatic check is opt-in ([ADR-0011](./adr/0011-update-delivery.md)).
 - Linux (phase 5): Flatpak first, then AppImage / distribution packages.
-- **SemVer** versioning; changelog generated from conventional commits.
+- **SemVer** versioning following the roadmap phases; `CHANGELOG.md` generated from Conventional Commits by git-cliff.
 - GPL-3.0 obligations: source code available for every release, license notices for bundled components (FFmpeg, x264…).
 
 ## 7. Contribution conventions
 
+The complete rules (workflow, commit message format, pull requests, releases) are in [CONTRIBUTING.md](../CONTRIBUTING.md). In short:
+
 - Work happens directly on `main` for now (no feature branches during the design phase).
-- Commits follow **Conventional Commits** (`feat(buffer): …`, `fix(capture): …`), in English.
+- Commits follow **Conventional Commits** (`feat(buffer): …`, `fix(capture): …`), in English, checked by `tools/git-hooks/commit-msg` and in CI.
 - Commits carry the creator's own git identity only, with no AI attribution trailers.
 - Reference feature identifiers (`BUF-02`) and related ADRs where relevant.
 - Any change to the critical path (capture, encoding, buffer, mux) gets careful review and a benchmark.

@@ -8,7 +8,7 @@ Spool consists of **three executables** sharing a set of Rust libraries (crates)
 
 | Executable | Role | Lifetime | Target footprint |
 |---|---|---|---|
-| `spoold` (daemon) | Capture, encoding, replay buffer, hotkeys, game detection, sync | Always running (started at login) | < 80 MB RAM excluding buffer |
+| `spoold` (daemon) | Capture, encoding, replay buffer, hotkeys, game detection, sync, update check | Always running (started at login) | < 80 MB RAM excluding buffer |
 | `spool-app` (UI) | Library, player, editor, settings | Launched on demand, can be closed | Unconstrained (no impact on games when closed) |
 | `spool` (CLI) | Command-line control of the daemon, scripting, debugging | One-shot | — |
 
@@ -119,7 +119,7 @@ The critical path uses **no** async runtime: dedicated threads communicate throu
 | `encode-audio` | Encodes audio tracks | Normal |
 | `buffer` | Owns the ring buffer, handles eviction | Normal |
 | `mux-writer` | Writes clips to disk | Low (I/O) |
-| `tokio` runtime | IPC, game detection, hotkeys, sync, notifications | Normal / low |
+| `tokio` runtime | IPC, game detection, hotkeys, sync, notifications, update check | Normal / low |
 
 Principles:
 - **No allocation in the hot loop**: pre-allocated, recycled buffers (pools).
@@ -145,6 +145,7 @@ spool/
 │   ├── spool-storage/         # backends (OpenDAL), sync engine, rules
 │   ├── spool-export/          # target-size export, presets, (later) editor
 │   ├── spool-ipc/             # daemon ↔ UI/CLI protocol (types + transport)
+│   ├── spool-update/          # update check: release manifest, versions, channels, install policy
 │   └── spool-platform/        # hotkeys, tray, notifications, autostart, keychain
 ├── apps/
 │   ├── spoold/                # daemon binary
@@ -199,7 +200,7 @@ These signatures are indicative; they will be refined during the phase 0 spikes.
 - **Protocol**: versioned, length-prefixed JSON messages (readable, debuggable); schema shared in `spool-ipc`. Request/response plus an event stream (clip saved, upload progress, game detected…).
 - **Versioning**: handshake with a protocol version; the UI cleanly refuses an incompatible daemon.
 
-Example commands: `SaveClip { duration }`, `StartRecording`, `StopRecording`, `GetStatus`, `ReloadConfig`, `AddMarker`, `SubscribeEvents`.
+Example commands: `SaveClip { duration }`, `StartRecording`, `StopRecording`, `GetStatus`, `ReloadConfig`, `AddMarker`, `CheckForUpdate`, `SubscribeEvents`.
 
 ## 7. Data and files
 
@@ -291,6 +292,7 @@ Decided in [ADR-0009](./adr/0009-technology-stack.md). Summary:
 | Supply chain | `cargo-deny`, `cargo-audit` | — |
 | CI | GitHub Actions (`windows-latest` primary, `ubuntu-latest` for portable crates) | — |
 | Packaging | Tauri bundler (NSIS installer, daemon shipped as a sidecar), Tauri updater (signed), winget | — |
+| Releases & updates | GitHub Releases from version tags, notes by git-cliff; `spool-update` (`semver`) checks, `tauri-plugin-updater` installs | [ADR-0010](./adr/0010-versioning-and-releases.md), [ADR-0011](./adr/0011-update-delivery.md) |
 | Plugins (P8) | WASM components via `wasmtime` | — |
 | Local AI (P7) | `ort` (ONNX Runtime) | — |
 | Linux (P5) | `pipewire`, `ashpd` (portals), VAAPI / NVENC via FFmpeg | — |
@@ -301,5 +303,5 @@ Decided in [ADR-0009](./adr/0009-technology-stack.md). Summary:
 - OAuth tokens live in the system keychain, never in `config.toml`.
 - No injection into third-party processes, no memory reading ([ADR-0006](./adr/0006-no-injection.md)).
 - Game integrations only use official, local APIs (e.g. Game State Integration, Live Client Data API).
-- Signed updates; signature verified before installation.
+- Signed updates; signature verified before installation. The update check is opt-in and only downloads a public manifest from GitHub Releases ([ADR-0011](./adr/0011-update-delivery.md)).
 - `unsafe` limited to FFI modules, every block justified by a `// SAFETY:` comment.

@@ -4,6 +4,8 @@ The roadmap is split into **phases**. Each phase has a clear goal, a list of fea
 
 No dates for now: order and scope matter more than the calendar at this stage.
 
+Each phase ends with a release tagged with the version below; big features can ship earlier as pre-releases (`-beta.N`) and fixes as patch releases. See [ADR-0010](./adr/0010-versioning-and-releases.md).
+
 ## Overview
 
 | Phase | Name | Goal | Version |
@@ -45,6 +47,8 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 - [x] Target architecture and initial ADRs
 - [x] Settle the blocking open questions: license (GPL-3.0), platform (Windows first), technology stack
 - [x] `LICENSE` file (GPL-3.0)
+- [x] Contribution guide and commit rules ([CONTRIBUTING.md](../CONTRIBUTING.md)), commit-message hook and CI check
+- [x] Release workflow: version tag → validated → notes generated from commits → GitHub Release ([ADR-0010](./adr/0010-versioning-and-releases.md))
 - [ ] Empty Cargo workspace with the base crates, shared lints, `rustfmt.toml`, `deny.toml`
 - [ ] CI: fmt, clippy, tests, `cargo deny` on Windows and Linux
 - [ ] **Spike 1** — Capture: WGC → D3D11 texture, per-frame cost measured
@@ -71,13 +75,14 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 - Audio: AUD-01, AUD-02 (mixed track or two simple tracks)
 - Buffer: BUF-01, BUF-02
 - Storage: STO-01
-- UX: UX-01, UX-02, UX-03, UX-07, UX-10
+- UX: UX-01, UX-02, UX-03, UX-07, UX-10, UX-14 (update check, opt-in)
 - Platform / privacy: PLT-01, PRV-01, PRV-02
 - Documented TOML configuration, logs, minimal IPC (`spool clip`, `spool status`)
 
 ### Deliverables
 - `spoold` (daemon + tray icon) and `spool` (CLI)
-- Windows installer (unsigned at first)
+- Windows installer (unsigned at first), built and attached to the GitHub Release by the release workflow, with the `latest.json` update manifest
+- Release `v0.1.0` ([ADR-0010](./adr/0010-versioning-and-releases.md))
 
 ### Exit criteria
 - Budgets in [performance.md](./performance.md) met on the reference setup (FPS impact < 2 %, 60 s save < 1 s).
@@ -98,12 +103,13 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 - Buffer: BUF-03, BUF-05 (manual recording), BUF-08
 - Editing: EDT-01 (lossless trim)
 - Sharing: SHR-01 (copy to clipboard)
-- UX: UX-06, UX-08, UX-09, UX-12, UX-13, CAP-08, PRV-05
+- UX: UX-06, UX-08, UX-09, UX-12 (in-app updates), UX-13, UX-15 (beta channel), CAP-08, PRV-05
 
 ### Exit criteria
 - A closed UI has no impact on the daemon; an open UI stays smooth with 5,000 clips.
 - Index rebuild from sidecars tested.
-- Public beta with feedback from at least 20 users.
+- Public beta (`v0.2.0-beta.N` pre-releases on the beta channel) with feedback from at least 20 users.
+- An update from one beta to the next installs from the UI with its signature verified.
 
 ---
 
@@ -134,7 +140,7 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 - Buffer: BUF-04, BUF-06 (long disk-backed timeline), BUF-07 (manual markers), BUF-09
 - UX: UX-04 (notification overlay), UX-05 (gamepad hotkey), UX-11 (local API)
 - Storage: STO-11 (encryption), STO-12 (multiple destinations), LIB-10 (deferred compression)
-- Code signing, automatic updates in production, complete user documentation
+- Code signing, signed in-app updates on the stable and beta channels in production, complete user documentation
 
 ### Exit criteria
 - Full hardware test matrix (3 vendors × SDR/HDR × 1–2 displays).

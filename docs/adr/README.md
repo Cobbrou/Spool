@@ -19,6 +19,8 @@ Every structural decision is recorded in a short ADR: context, decision, consequ
 | [0007](./0007-gpl-3-license.md) | GPL-3.0-or-later license | Accepted |
 | [0008](./0008-windows-first.md) | Windows as the priority platform | Accepted |
 | [0009](./0009-technology-stack.md) | Technology stack | Accepted |
+| [0010](./0010-versioning-and-releases.md) | Versioning and release automation | Accepted |
+| [0011](./0011-update-delivery.md) | Update checks and in-app updates through GitHub Releases | Accepted |
 
 ## Writing an ADR
 

@@ -166,8 +166,10 @@ Identifiers (`CAP-01`, `BUF-02`…) are reused in issues, PRs and commits.
 | UX-09 | Light/dark theme | — | — | C | P2 |
 | UX-10 | CLI | `spool clip`, `spool status`, `spool record start` | GSR | S | P1 |
 | UX-11 | Local API | For Stream Deck, macros, scripts | OBS (WebSocket) | C | P4 |
-| UX-12 | Signed automatic updates | — | All | S | P2 |
+| UX-12 | Signed in-app updates | Download, verify the signature and install a new version from the UI; refused while a game runs, a recording is active or a clip/upload is in progress ([ADR-0011](./adr/0011-update-delivery.md)) | All | S | P2 |
 | UX-13 | Accessibility | Keyboard navigation, screen-reader support in the UI | — | S | P2 |
+| UX-14 | Update check | Checks GitHub Releases for a newer version: manual (tray, `spool update check`) or automatic every 24 h if the user opted in; notification with a link to the release notes, never during a game ([ADR-0011](./adr/0011-update-delivery.md)) | All | S | P1 |
+| UX-15 | Update channels | Stable (releases) or beta (pre-releases too) | Discord, OBS | C | P2 |
 
 ## PLT — Platforms & ecosystem
 

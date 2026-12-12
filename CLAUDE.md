@@ -37,13 +37,15 @@ Before any task, read at least:
 | `docs/open-questions.md` | Remaining decisions and resolved ones |
 | `docs/adr/` | Architecture Decision Records |
 | `docs/glossary.md` | Technical vocabulary |
+| `CONTRIBUTING.md` | Contribution workflow, commit message rules, release process |
+| `cliff.toml`, `.github/workflows/release.yml` | Release notes generation and tag-driven GitHub Releases ([ADR-0010](./docs/adr/0010-versioning-and-releases.md)) |
 
 ## Target code layout
 
 ```
 crates/   spool-core, spool-capture, spool-audio, spool-gpu, spool-encode,
           spool-buffer, spool-mux, spool-pipeline, spool-games, spool-library,
-          spool-storage, spool-export, spool-ipc, spool-platform
+          spool-storage, spool-export, spool-ipc, spool-platform, spool-update
 apps/     spoold (daemon), spool-cli (`spool` binary), spool-app (Tauri + Svelte)
 locales/  Fluent translation files (en, fr)
 tools/    dev tools (benchmarks, test pattern)
@@ -75,7 +77,8 @@ Every change must pass `fmt`, `clippy -D warnings` and the tests before it is co
 ## Git workflow
 
 - Work **directly on `main`** for now. Do not create branches.
-- Commit messages in **English**, following Conventional Commits (`feat(buffer): …`, `fix(capture): …`, `docs: …`), referencing feature IDs (`BUF-02`) when relevant.
+- Commit messages in **English**, following Conventional Commits (`feat(buffer): …`, `fix(capture): …`, `docs: …`), referencing feature IDs (`BUF-02`) when relevant. Full rules (types, scopes, title, body, footers) in [CONTRIBUTING.md](./CONTRIBUTING.md#5-commit-messages), checked by `tools/git-hooks/commit-msg`.
+- Releases are created by pushing a version tag (`vX.Y.Z`, pre-releases `vX.Y.Z-beta.N`), never by hand on GitHub ([ADR-0010](./docs/adr/0010-versioning-and-releases.md)).
 - Commits are signed only by the project creator, using the git identity configured in the repository. **Never** add AI attribution of any kind: no `Co-Authored-By` trailers for an AI, no session links, no "Generated with" lines — in commits, PR descriptions or code.
 
 ## Code conventions

@@ -69,6 +69,8 @@ flowchart LR
 | 7 | Auto-clip & intelligence | `v1.3` |
 | 8 | Ecosystem (plugins, macOS, self-hosted sharing) | `v2.0` |
 
+Each phase ends with a [GitHub Release](https://github.com/Cobbrou/Spool/releases); big features can ship earlier as beta pre-releases. Spool can check GitHub Releases for new versions (opt-in) and install them, signature verified.
+
 Details, deliverables and exit criteria: [docs/roadmap.md](./docs/roadmap.md).
 
 ## Documentation
@@ -91,7 +93,7 @@ Planned prerequisites: Rust stable (edition 2024), Windows 10 2004+ or Windows 1
 
 ## Contributing
 
-The project is in its design phase: feedback on the documentation, the roadmap and the [open questions](./docs/open-questions.md) is the most useful contribution today. Conventions are described in [docs/quality.md](./docs/quality.md).
+The project is in its design phase: feedback on the documentation, the roadmap and the [open questions](./docs/open-questions.md) is the most useful contribution today. Workflow, commit rules and the release process are described in [CONTRIBUTING.md](./CONTRIBUTING.md).
 
 ## License
 
