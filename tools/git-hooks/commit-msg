@@ -1,0 +1,52 @@
+#!/bin/sh
+# Spool commit message check (Conventional Commits, see CONTRIBUTING.md §5).
+#
+# Used as a Git hook:   git config core.hooksPath tools/git-hooks
+# Used in CI:           tools/git-hooks/commit-msg <file-containing-the-message>
+#
+# Exits with a non-zero status and an explanation when the message is invalid.
+
+set -eu
+
+if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
+    echo "usage: $0 <commit-message-file>" >&2
+    exit 2
+fi
+
+# Drop comment lines and everything below the scissors line, as Git does.
+message=$(sed -e '/^# -\{8,\} >8 -\{8,\}$/,$d' -e '/^#/d' "$1")
+header=$(printf '%s\n' "$message" | sed -n '1p')
+second=$(printf '%s\n' "$message" | sed -n '2p')
+
+fail() {
+    echo "commit-msg: $1" >&2
+    echo "  header: \"$header\"" >&2
+    echo "  expected: <type>(<scope>)<!>: <title>   (see CONTRIBUTING.md §5)" >&2
+    exit 1
+}
+
+# Messages Git generates itself during merges, reverts and interactive rebases.
+case "$header" in
+    "Merge "* | "Revert \""* | "fixup! "* | "squash! "* | "amend! "*) exit 0 ;;
+esac
+
+[ -n "$header" ] || fail "empty commit message"
+
+types='feat|fix|perf|refactor|docs|test|build|ci|style|chore|revert'
+scope='[a-z0-9][a-z0-9-]*'
+pattern="^($types)(\\($scope(,$scope)*\\))?!?: [^ ].*$"
+
+if ! printf '%s\n' "$header" | grep -Eq "$pattern"; then
+    fail "header does not follow Conventional Commits (allowed types: $(echo "$types" | tr '|' ' '))"
+fi
+
+length=$(printf '%s' "$header" | wc -m | tr -d ' ')
+[ "$length" -le 72 ] || fail "header is $length characters long (72 maximum)"
+
+case "$header" in
+    *.) fail "header must not end with a period" ;;
+esac
+
+[ -z "$second" ] || fail "the header must be followed by a blank line"
+
+exit 0
