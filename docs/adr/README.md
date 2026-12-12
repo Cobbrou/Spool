@@ -1,0 +1,25 @@
+# Architecture Decision Records (ADR)
+
+Every structural decision is recorded in a short ADR: context, decision, consequences. An ADR is never rewritten once accepted; if it changes, a new ADR **supersedes** it (status "Superseded by ADR-XXXX").
+
+## Statuses
+
+`Proposed` → `Accepted` → (`Superseded` | `Abandoned`)
+
+## Index
+
+| # | Title | Status |
+|---|---|---|
+| [0001](./0001-rust.md) | Rust as the main language | Accepted |
+| [0002](./0002-daemon-ui-split.md) | Split the capture daemon and the interface | Accepted |
+| [0003](./0003-tauri-ui.md) | Tauri 2 for the interface | Accepted |
+| [0004](./0004-ffmpeg-first-encoding.md) | Encode through FFmpeg first, native SDKs later | Accepted |
+| [0005](./0005-opendal-storage.md) | Apache OpenDAL for external storage | Accepted |
+| [0006](./0006-no-injection.md) | No injection into, or memory reading of, games | Accepted |
+| [0007](./0007-gpl-3-license.md) | GPL-3.0-or-later license | Accepted |
+| [0008](./0008-windows-first.md) | Windows as the priority platform | Accepted |
+| [0009](./0009-technology-stack.md) | Technology stack | Accepted |
+
+## Writing an ADR
+
+Copy [`template.md`](./template.md) to `NNNN-short-title.md` (next number), fill it in, and add it to the index above.

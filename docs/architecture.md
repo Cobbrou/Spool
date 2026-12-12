@@ -1,0 +1,305 @@
+# Technical architecture
+
+> Status: **accepted for phase 0.** Structural choices are recorded in the [ADRs](./adr/README.md); the riskiest ones are validated by phase 0 spikes before phase 1 starts.
+
+## 1. Overview
+
+Spool consists of **three executables** sharing a set of Rust libraries (crates):
+
+| Executable | Role | Lifetime | Target footprint |
+|---|---|---|---|
+| `spoold` (daemon) | Capture, encoding, replay buffer, hotkeys, game detection, sync | Always running (started at login) | < 80 MB RAM excluding buffer |
+| `spool-app` (UI) | Library, player, editor, settings | Launched on demand, can be closed | Unconstrained (no impact on games when closed) |
+| `spool` (CLI) | Command-line control of the daemon, scripting, debugging | One-shot | — |
+
+Why split them? See [ADR-0002](./adr/0002-daemon-ui-split.md). In short: the UI (webview, editor) is inherently heavier; keeping it out of the process that runs during matches protects the performance budget, and a UI crash never interrupts capture.
+
+```mermaid
+flowchart LR
+    subgraph Daemon["spoold (daemon)"]
+        HK[Hotkeys] --> CTRL[Controller]
+        GD[Game detection] --> CTRL
+        CTRL --> PIPE[Capture/encode pipeline]
+        PIPE --> RB[(Replay buffer)]
+        RB --> MUX[Muxer]
+        MUX --> LIBW[Library writer]
+        LIBW --> SYNC[Sync engine]
+        CTRL --> TRAY[Tray icon]
+    end
+    subgraph UI["spool-app (Tauri)"]
+        LIB[Library] --- ED[Editor]
+        LIB --- SET[Settings]
+    end
+    CLI[spool CLI]
+    UI <-- IPC --> CTRL
+    CLI <-- IPC --> CTRL
+    LIBW --> DB[(SQLite + JSON sidecars)]
+    UI --> DB
+    SYNC --> ST[(Storage: local, Drive, S3, WebDAV…)]
+```
+
+## 2. Capture pipeline
+
+### 2.1 Video path (Windows, nominal case)
+
+```mermaid
+flowchart LR
+    A[Windows.Graphics.Capture<br/>D3D11 texture BGRA / FP16] --> B[GPU color conversion<br/>BGRA→NV12 / FP16→P010<br/>+ scaling]
+    B --> C[Hardware encoder<br/>NVENC / AMF / QSV]
+    C --> D[Encoded packets<br/>H.264 / HEVC / AV1]
+    D --> E[(Ring buffer<br/>keyframe-indexed)]
+```
+
+Rules:
+- **Zero-copy**: the captured texture never leaves GPU memory. Conversion is done by `ID3D11VideoProcessor` (SDR) or a compute shader (HDR, tone-mapping), and the encoder reads the surface directly.
+- **A single encoding session** for the buffer; manual recording and the buffer share the same encoded stream when settings match.
+- **Constant frame rate**: we encode at a fixed FPS (duplicating the last frame if the game presents no new one), which simplifies muxing and A/V sync. VFR option to be studied.
+- **Timestamps**: every source (video, audio) is stamped on the same monotonic clock (QPC on Windows).
+
+### 2.2 Audio path
+
+```mermaid
+flowchart LR
+    A1[WASAPI loopback / process loopback] --> R[Resampling<br/>+ drift correction]
+    A2[WASAPI microphone] --> R
+    R --> E[AAC / Opus encoder<br/>one track per source]
+    E --> RB[(Ring buffer)]
+```
+
+- Each audio source is a distinct **track** in the buffer; any mixing happens at export (or at capture if the user wants a single track).
+- Audio threads register with MMCSS ("Pro Audio") to avoid dropouts.
+
+### 2.3 Replay buffer
+
+Structure: a ring buffer of **encoded packets** per track, plus an index of video keyframes.
+
+```
+time   ─────────────────────────────────────────────────────►
+video  [K]p p p p[K]p p p p[K]p p p p[K]p p p p[K]p p p
+audio  a a a a a a a a a a a a a a a a a a a a a a a a a
+                           ▲                              ▲
+                  keyframe ≤ (now − 30 s)                now
+                           └──────── saved clip ──────────┘
+```
+
+- **Bounded by duration AND bytes**: the oldest GOPs are evicted whole (never a partial GOP at the head).
+- Short keyframe interval (1–2 s) for precise cuts without re-encoding.
+- **Saving**: copy packet references (not data) under a short lock → remux in a dedicated thread → write to a temporary file → `fsync` → atomic rename → library update. The capture pipeline is never blocked.
+- **Memory**: block allocation (arena / slab) to avoid fragmentation over multi-hour sessions.
+
+Buffer memory estimate (video only; audio is negligible, ~1.2 MB/min per track at 160 kb/s):
+
+| Setting | Bitrate | 30 s | 2 min | 5 min |
+|---|---|---|---|---|
+| 1080p60 H.264 | 20 Mb/s | 75 MB | 300 MB | 750 MB |
+| 1440p60 HEVC | 30 Mb/s | 113 MB | 450 MB | 1.1 GB |
+| 4K60 AV1 | 50 Mb/s | 188 MB | 750 MB | 1.9 GB |
+
+Beyond a few minutes we switch to the **disk-backed buffer** (BUF-06): segments of a few seconds written continuously (MKV / fragmented MP4), deleted FIFO. Example: 30 min at 20 Mb/s ≈ 4.5 GB.
+
+### 2.4 Muxing and output formats
+
+| Use | Container | Reason |
+|---|---|---|
+| Saved clip (default) | MP4 with `moov` first (*faststart*) | Universal playback, web streaming, Discord |
+| Long recording in progress | Fragmented MP4 or MKV | Crash-resistant (file readable even if cut off) |
+| Opus tracks / advanced multi-track | MKV | More flexible than MP4 |
+
+Default codec: **H.264 + AAC** (maximum compatibility, including playback in Discord and browsers). HEVC/AV1 are offered as options, with a playback-compatibility warning.
+
+## 3. Threading model
+
+The critical path uses **no** async runtime: dedicated threads communicate through bounded *lock-free* channels. `tokio` is reserved for I/O (IPC, network, cloud sync).
+
+| Thread | Role | Priority |
+|---|---|---|
+| `capture-video` | Receives WGC frames, triggers GPU conversion | High (MMCSS "Capture") |
+| `encode-video` | Submits to the encoder, collects packets | High |
+| `capture-audio-*` | One per audio source | MMCSS "Pro Audio" |
+| `encode-audio` | Encodes audio tracks | Normal |
+| `buffer` | Owns the ring buffer, handles eviction | Normal |
+| `mux-writer` | Writes clips to disk | Low (I/O) |
+| `tokio` runtime | IPC, game detection, hotkeys, sync, notifications | Normal / low |
+
+Principles:
+- **No allocation in the hot loop**: pre-allocated, recycled buffers (pools).
+- **Explicit back-pressure**: if the encoder falls behind, frames are dropped (exposed counter) rather than accumulating latency.
+- **No lock held across a GPU or I/O operation.**
+
+## 4. Cargo workspace layout
+
+```
+spool/
+├── Cargo.toml                 # workspace, profiles, shared lints
+├── crates/
+│   ├── spool-core/            # shared types, config, errors, clock, IDs
+│   ├── spool-capture/         # VideoSource trait + backends (wgc, dxgi, pipewire…)
+│   ├── spool-audio/           # AudioSource trait + backends (wasapi, pipewire…)
+│   ├── spool-gpu/             # GPU color conversion / scaling (D3D11, Vulkan)
+│   ├── spool-encode/          # VideoEncoder/AudioEncoder traits + backends (ffmpeg, native)
+│   ├── spool-buffer/          # replay buffer (RAM and disk), keyframe index
+│   ├── spool-mux/             # MP4/MKV writing, remux, lossless trim
+│   ├── spool-pipeline/        # wires capture → encode → buffer, clock, A/V sync
+│   ├── spool-games/           # game detection, games database, profiles, integrations
+│   ├── spool-library/         # SQLite index, sidecars, thumbnails, retention
+│   ├── spool-storage/         # backends (OpenDAL), sync engine, rules
+│   ├── spool-export/          # target-size export, presets, (later) editor
+│   ├── spool-ipc/             # daemon ↔ UI/CLI protocol (types + transport)
+│   └── spool-platform/        # hotkeys, tray, notifications, autostart, keychain
+├── apps/
+│   ├── spoold/                # daemon binary
+│   ├── spool-cli/             # `spool` binary
+│   └── spool-app/             # Tauri application (src-tauri + Svelte frontend)
+├── locales/                   # Fluent translation files (en, fr), shared by daemon and UI
+├── tools/                     # dev tools: benchmarks, test-pattern generator, probes
+├── tests/                     # end-to-end integration tests
+└── docs/
+```
+
+Dependency rules:
+- `spool-core` depends on no other Spool crate.
+- "Domain" crates (`buffer`, `mux`, `library`, `storage`) **do not know** about the platform: OS-specific code is confined to backends (`capture`, `audio`, `gpu`, `platform`) behind `#[cfg(target_os = "...")]`.
+- Binaries (`apps/*`) only contain wiring; logic lives in (testable) crates.
+
+## 5. Main abstractions (sketch)
+
+```rust
+/// Video source: produces timestamped GPU frames.
+pub trait VideoSource: Send {
+    fn start(&mut self, cfg: &CaptureConfig) -> Result<(), CaptureError>;
+    fn next_frame(&mut self, timeout: Duration) -> Result<Option<GpuFrame>, CaptureError>;
+    fn stop(&mut self);
+}
+
+/// Video encoder: consumes GPU frames, produces encoded packets.
+pub trait VideoEncoder: Send {
+    fn capabilities(&self) -> EncoderCaps;
+    fn encode(&mut self, frame: &GpuFrame) -> Result<(), EncodeError>;
+    fn drain(&mut self, out: &mut Vec<EncodedPacket>) -> Result<(), EncodeError>;
+    fn request_keyframe(&mut self);
+}
+
+/// Storage backend (implemented on top of OpenDAL).
+pub trait StorageBackend: Send + Sync {
+    fn id(&self) -> &StorageId;
+    async fn upload(&self, clip: &ClipFile, progress: ProgressSink) -> Result<RemoteRef, StorageError>;
+    async fn download(&self, remote: &RemoteRef, dest: &Path) -> Result<(), StorageError>;
+    async fn delete(&self, remote: &RemoteRef) -> Result<(), StorageError>;
+    async fn list(&self, prefix: &str) -> Result<Vec<RemoteEntry>, StorageError>;
+    async fn share_link(&self, remote: &RemoteRef) -> Result<Option<Url>, StorageError>;
+    async fn quota(&self) -> Result<Option<Quota>, StorageError>;
+}
+```
+
+These signatures are indicative; they will be refined during the phase 0 spikes.
+
+## 6. Daemon ↔ UI / CLI IPC
+
+- **Transport**: named pipe on Windows, Unix socket on Linux/macOS (`interprocess` crate), access restricted to the current user.
+- **Protocol**: versioned, length-prefixed JSON messages (readable, debuggable); schema shared in `spool-ipc`. Request/response plus an event stream (clip saved, upload progress, game detected…).
+- **Versioning**: handshake with a protocol version; the UI cleanly refuses an incompatible daemon.
+
+Example commands: `SaveClip { duration }`, `StartRecording`, `StopRecording`, `GetStatus`, `ReloadConfig`, `AddMarker`, `SubscribeEvents`.
+
+## 7. Data and files
+
+### 7.1 Locations (`directories` crate)
+
+| Data | Windows | Linux |
+|---|---|---|
+| Configuration | `%APPDATA%\Spool\config.toml` | `~/.config/spool/config.toml` |
+| Database | `%LOCALAPPDATA%\Spool\library.db` | `~/.local/share/spool/library.db` |
+| Clips (default) | `%USERPROFILE%\Videos\Spool\` | `~/Videos/Spool/` |
+| Logs | `%LOCALAPPDATA%\Spool\logs\` | `~/.local/state/spool/logs/` |
+| Cache (thumbnails) | `%LOCALAPPDATA%\Spool\cache\` | `~/.cache/spool/` |
+
+### 7.2 Clip layout
+
+```
+Spool/
+└── Counter-Strike 2/
+    └── 2026-12/
+        ├── 2026-12-12_21-04-33_cs2.mp4
+        ├── 2026-12-12_21-04-33_cs2.spool.json
+        └── 2026-12-12_21-04-33_cs2.jpg        # thumbnail (optional)
+```
+
+### 7.3 JSON sidecar (portable source of truth)
+
+```json
+{
+  "schema": 1,
+  "id": "01JF3Z8Q7X5K2M9N4P6R8T0V1W",
+  "created_at": "2026-12-12T21:04:33+01:00",
+  "game": { "name": "Counter-Strike 2", "exe": "cs2.exe", "steam_app_id": 730 },
+  "duration_ms": 30000,
+  "video": { "codec": "h264", "width": 1920, "height": 1080, "fps": 60, "hdr": false },
+  "audio_tracks": [
+    { "index": 0, "label": "Game", "codec": "aac" },
+    { "index": 1, "label": "Microphone", "codec": "aac" }
+  ],
+  "tags": ["ace"],
+  "favorite": true,
+  "markers": [{ "at_ms": 21500, "kind": "kill", "source": "cs2-gsi" }],
+  "sha256": "…"
+}
+```
+
+The SQLite database is a **cache/index**: it can be fully rebuilt from sidecars (LIB-08).
+
+### 7.4 Configuration
+
+TOML, commented, validated on load with explicit errors; hot reload through IPC (`ReloadConfig`). Per-game profiles override the global configuration.
+
+## 8. Technology stack
+
+Decided in [ADR-0009](./adr/0009-technology-stack.md). Summary:
+
+| Area | Choice | Notes |
+|---|---|---|
+| Language | Rust stable, edition 2024 | [ADR-0001](./adr/0001-rust.md); MSRV = latest stable − 2 |
+| License | GPL-3.0-or-later | [ADR-0007](./adr/0007-gpl-3-license.md) |
+| Target platform | Windows 10 2004+ / 11 first | [ADR-0008](./adr/0008-windows-first.md) |
+| Windows APIs | `windows` (Microsoft's official crate) | `windows-sys` for thin low-level calls |
+| Video capture | Windows.Graphics.Capture, DXGI Desktop Duplication fallback | [ADR-0006](./adr/0006-no-injection.md) |
+| GPU conversion | `ID3D11VideoProcessor` (SDR), HLSL compute shaders (HDR / tone-mapping) | — |
+| Encoding & muxing | FFmpeg 7+ (libavcodec/libavformat) via `rsmpeg`, dynamically linked, GPL build with x264 for software fallback | [ADR-0004](./adr/0004-ffmpeg-first-encoding.md) |
+| Audio capture | WASAPI directly through `windows` (loopback, process loopback, microphone) | — |
+| Resampling | `rubato` | — |
+| Audio codecs | AAC (FFmpeg native encoder) by default, Opus (libopus) optional | — |
+| Real-time channels | `crossbeam-channel`, `rtrb` (SPSC, audio) | — |
+| Async runtime | `tokio` (outside the critical path) | — |
+| IPC | `interprocess` (named pipes / Unix sockets) + `serde_json`, length-prefixed | — |
+| Database | SQLite via `rusqlite` (bundled, WAL) + `rusqlite_migration` | — |
+| External storage | Apache OpenDAL | [ADR-0005](./adr/0005-opendal-storage.md) |
+| HTTP | `reqwest` with `rustls` | — |
+| OAuth | `oauth2` (PKCE + loopback redirect) | — |
+| Secrets | `keyring` | — |
+| Hotkeys / tray | `global-hotkey`, `tray-icon` + `muda` | — |
+| Gamepad | `gilrs` | P4 |
+| Notifications | Windows toast notifications via `windows` (WinRT) | — |
+| Configuration | `serde` + `toml`, paths via `directories` | — |
+| Time | `jiff` | — |
+| IDs | `ulid` (chronologically sortable) | — |
+| Logs / tracing | `tracing`, `tracing-subscriber`, `tracing-appender`; `tracing-tracy` behind a feature | — |
+| Errors | `thiserror` (libraries), `anyhow` (binaries) | — |
+| i18n | Fluent (`fluent-bundle` in Rust, `@fluent/bundle` in the UI), shared `locales/` | — |
+| UI shell | Tauri 2 | [ADR-0003](./adr/0003-tauri-ui.md) |
+| UI frontend | Svelte 5 + TypeScript + Vite, pnpm | — |
+| Game libraries | Steam `libraryfolders.vdf` / ACF (`keyvalues-parser`), Epic manifests (JSON), GOG / Battle.net registry | — |
+| Tests | `cargo-nextest`, `proptest`, `insta`, `criterion`, `wiremock`, `cargo-fuzz`, `cargo-llvm-cov`; Vitest for the frontend | — |
+| Supply chain | `cargo-deny`, `cargo-audit` | — |
+| CI | GitHub Actions (`windows-latest` primary, `ubuntu-latest` for portable crates) | — |
+| Packaging | Tauri bundler (NSIS installer, daemon shipped as a sidecar), Tauri updater (signed), winget | — |
+| Plugins (P8) | WASM components via `wasmtime` | — |
+| Local AI (P7) | `ort` (ONNX Runtime) | — |
+| Linux (P5) | `pipewire`, `ashpd` (portals), VAAPI / NVENC via FFmpeg | — |
+
+## 9. Security
+
+- The daemon listens on **no network port**; IPC is local and restricted to the user.
+- OAuth tokens live in the system keychain, never in `config.toml`.
+- No injection into third-party processes, no memory reading ([ADR-0006](./adr/0006-no-injection.md)).
+- Game integrations only use official, local APIs (e.g. Game State Integration, Live Client Data API).
+- Signed updates; signature verified before installation.
+- `unsafe` limited to FFI modules, every block justified by a `// SAFETY:` comment.

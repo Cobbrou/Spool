@@ -1,0 +1,208 @@
+# Roadmap
+
+The roadmap is split into **phases**. Each phase has a clear goal, a list of features (identifiers from [features.md](./features.md)), deliverables and measurable **exit criteria**. We only move to the next phase once the exit criteria are met.
+
+No dates for now: order and scope matter more than the calendar at this stage.
+
+## Overview
+
+| Phase | Name | Goal | Version |
+|---|---|---|---|
+| **0** | Foundations | Frame the project, prototype technical risks, set up the skeleton | — |
+| **1** | MVP "Instant Replay" | Clip the last 30 seconds with one key, on Windows, with no FPS loss | `v0.1` |
+| **2** | Library & interface | Find, watch, sort and trim your clips | `v0.2` |
+| **3** | External storage & sharing | Google Drive, S3/R2, WebDAV… and one-click sharing | `v0.3` |
+| **4** | Advanced capture & quality | Multi-track, per-app audio, HDR/AV1, long timeline, overlay | `v1.0` |
+| **5** | Linux & Steam Deck | First-class Linux support | `v1.1` |
+| **6** | Editor & creation | Editor, montage, vertical formats, export to social networks | `v1.2` |
+| **7** | Auto-clip & intelligence | Game integrations, auto-clip, local AI | `v1.3` |
+| **8** | Ecosystem | Plugins, macOS, self-hosted share server, API | `v2.0` |
+
+```mermaid
+flowchart LR
+    P0[P0 Foundations] --> P1[P1 MVP Replay]
+    P1 --> P2[P2 Library & UI]
+    P2 --> P3[P3 Storage & sharing]
+    P3 --> P4[P4 Advanced capture<br/>= v1.0]
+    P4 --> P5[P5 Linux]
+    P4 --> P6[P6 Editor]
+    P4 --> P7[P7 Auto-clip & AI]
+    P5 --> P8[P8 Ecosystem]
+    P6 --> P8
+    P7 --> P8
+```
+
+Phases 5, 6 and 7 are independent of each other and can run in parallel or be reordered based on user feedback. Windows remains the priority platform throughout ([ADR-0008](./adr/0008-windows-first.md)).
+
+---
+
+## Phase 0 — Foundations
+
+**Goal**: reduce the major technical risks before building the product.
+
+### Scope
+- [x] Brainstorm, vision, competitive analysis, feature catalog
+- [x] Target architecture and initial ADRs
+- [x] Settle the blocking open questions: license (GPL-3.0), platform (Windows first), technology stack
+- [x] `LICENSE` file (GPL-3.0)
+- [ ] Empty Cargo workspace with the base crates, shared lints, `rustfmt.toml`, `deny.toml`
+- [ ] CI: fmt, clippy, tests, `cargo deny` on Windows and Linux
+- [ ] **Spike 1** — Capture: WGC → D3D11 texture, per-frame cost measured
+- [ ] **Spike 2** — Encoding: D3D11 texture → FFmpeg (NVENC/AMF/QSV) zero-copy → MP4 file
+- [ ] **Spike 3** — Buffer: packet ring buffer + clip remux without re-encoding
+- [ ] **Spike 4** — Audio: WASAPI loopback + microphone, synchronized with video
+- [ ] **Spike 5** — UI: Tauri 2 + Svelte, local MP4 playback, memory usage measured
+- [ ] Synthetic sources (test pattern + sine) for GPU-less tests
+
+### Exit criteria
+- A command-line prototype records 30 s of a game at 1080p60 through a hardware encoder with a measured FPS impact < 5 %.
+- The spikes confirm ADR-0003 (Tauri) and ADR-0004 (FFmpeg), or replacement ADRs are written.
+- CI is green on a minimal workspace.
+
+---
+
+## Phase 1 — MVP "Instant Replay" (`v0.1`)
+
+**Goal**: the product's core. Install, play, press a key, get a clip. Windows only, no graphical UI (tray + config + CLI).
+
+### Scope
+- Capture: CAP-01, CAP-02, CAP-03, CAP-05 (up to 1440p60)
+- Encoding: ENC-01, ENC-02, ENC-03, ENC-04, ENC-05, ENC-08
+- Audio: AUD-01, AUD-02 (mixed track or two simple tracks)
+- Buffer: BUF-01, BUF-02
+- Storage: STO-01
+- UX: UX-01, UX-02, UX-03, UX-07, UX-10
+- Platform / privacy: PLT-01, PRV-01, PRV-02
+- Documented TOML configuration, logs, minimal IPC (`spool clip`, `spool status`)
+
+### Deliverables
+- `spoold` (daemon + tray icon) and `spool` (CLI)
+- Windows installer (unsigned at first)
+
+### Exit criteria
+- Budgets in [performance.md](./performance.md) met on the reference setup (FPS impact < 2 %, 60 s save < 1 s).
+- Tested on NVIDIA, AMD and Intel GPUs.
+- 8 h endurance test with no leak and no corrupted clip.
+- Works on at least 10 popular games, including 3 with kernel-level anti-cheat.
+
+---
+
+## Phase 2 — Library & interface (`v0.2`)
+
+**Goal**: a real application people want to open.
+
+### Scope
+- `spool-app` application (Tauri + Svelte): library, player, settings, first-run wizard
+- Library: LIB-01 → LIB-07, LIB-09
+- Games: GAME-01 → GAME-05, CAP-04, CAP-09, ENC-09
+- Buffer: BUF-03, BUF-05 (manual recording), BUF-08
+- Editing: EDT-01 (lossless trim)
+- Sharing: SHR-01 (copy to clipboard)
+- UX: UX-06, UX-08, UX-09, UX-12, UX-13, CAP-08, PRV-05
+
+### Exit criteria
+- A closed UI has no impact on the daemon; an open UI stays smooth with 5,000 clips.
+- Index rebuild from sidecars tested.
+- Public beta with feedback from at least 20 users.
+
+---
+
+## Phase 3 — External storage & sharing (`v0.3`)
+
+**Goal**: the "Bring Your Own Storage" differentiator.
+
+### Scope
+- Storage: STO-02 → STO-10, LIB-08, PRV-03, PRV-04
+- Backends: Google Drive, S3-compatible (R2, B2, MinIO…), WebDAV/Nextcloud, OneDrive, Dropbox, SFTP
+- Sharing: SHR-02 (link), SHR-03 (Discord webhook)
+- Export: EDT-03 (target size, Discord presets), EDT-04 (basic presets)
+
+### Exit criteria
+- Upload of 100 clips randomly interrupted (network drops, restarts): zero loss, zero duplicates.
+- No upload during a match (default rule) verified.
+- Google OAuth app published (`drive.file` scope).
+
+---
+
+## Phase 4 — Advanced capture & quality (`v1.0`)
+
+**Goal**: match and exceed the capture quality of vendor tools. **End of this phase = version 1.0.**
+
+### Scope
+- Video: CAP-05 (4K, 120+ fps), CAP-06, CAP-07 (HDR), ENC-06 (HEVC), ENC-07 (AV1)
+- Audio: AUD-03 (multi-track), AUD-04 (per application), AUD-05 (push-to-talk), AUD-06
+- Buffer: BUF-04, BUF-06 (long disk-backed timeline), BUF-07 (manual markers), BUF-09
+- UX: UX-04 (notification overlay), UX-05 (gamepad hotkey), UX-11 (local API)
+- Storage: STO-11 (encryption), STO-12 (multiple destinations), LIB-10 (deferred compression)
+- Code signing, automatic updates in production, complete user documentation
+
+### Exit criteria
+- Full hardware test matrix (3 vendors × SDR/HDR × 1–2 displays).
+- 24 h endurance validated.
+- Every "Must" item in [features.md](./features.md) for phases 1–4 shipped.
+
+---
+
+## Phase 5 — Linux & Steam Deck (`v1.1`)
+
+**Goal**: a serious alternative to GPU Screen Recorder / Steam Recording on Linux.
+
+### Scope
+- CAP-11 (PipeWire/portal, KMS, X11), ENC-10 (VAAPI, NVENC, Vulkan Video), AUD-08
+- Hotkeys under Wayland (*GlobalShortcuts* portal), tray (StatusNotifierItem)
+- PLT-02 (Flatpak), PLT-03 (Steam Deck, game mode, gamepad hotkey)
+
+### Exit criteria
+- Performance budgets equivalent to Windows on GNOME and KDE (Wayland) and on Steam Deck.
+
+---
+
+## Phase 6 — Editor & creation (`v1.2`)
+
+**Goal**: compete with Medal's editor for content creators.
+
+### Scope
+- EDT-02 (frame-accurate trim), EDT-04 (full presets), EDT-05 (9:16), EDT-06, EDT-07, EDT-08 (multi-clip montage), EDT-09 (mixing), EDT-10 (GIF/WebP)
+- CAP-10 (webcam)
+- SHR-04 (YouTube), SHR-05 (TikTok / X)
+
+### Exit criteria
+- Create and export a 9:16 Short from 3 clips with text in under 2 minutes.
+- Smooth real-time 1080p preview on the reference setup.
+
+---
+
+## Phase 7 — Auto-clip & intelligence (`v1.3`)
+
+**Goal**: no longer having to press the key.
+
+### Scope
+- AUTO-01 (official integrations: League of Legends Live Client Data API, CS2 and Dota 2 Game State Integration, others as available)
+- AUTO-02, AUTO-03 (auto-clip and automatic markers)
+- AUTO-04, AUTO-05 (heuristics and local ONNX AI)
+- AUTO-06 (session summary), AUTO-07 (auto-montage), EDT-11 (smart reframing), AUD-07 (noise suppression)
+
+### Exit criteria
+- No integration uses injection or memory reading (explicit review).
+- AI inference: < 1 % additional FPS impact, run outside matches if needed.
+
+---
+
+## Phase 8 — Ecosystem (`v2.0`)
+
+**Goal**: open Spool to the community and to other platforms.
+
+### Scope
+- PLT-05: WASM plugin system (game integrations, storage backends, export presets)
+- PLT-04 / CAP-12: macOS (ScreenCaptureKit, VideoToolbox)
+- SHR-06: `spool-share`, a self-hostable share server (player page + OpenGraph)
+- SHR-07: QR code to mobile
+- SDK and documentation for plugin developers
+
+---
+
+## Off the roadmap (to be reassessed)
+
+- Live streaming (Twitch / YouTube Live)
+- Mobile viewing app
+- Built-in social network (non-goal, see [vision.md](./vision.md))

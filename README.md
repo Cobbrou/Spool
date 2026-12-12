@@ -1,0 +1,98 @@
+# Spool
+
+**Capture your best gaming moments. Keep your files.**
+
+Spool is a game capture and clipping tool written in **Rust**, designed as a lightweight, free (GPL-3.0) and privacy-respecting alternative to Medal, ShadowPlay, AMD ReLive, Xbox Game Bar and Outplayed.
+
+> 🚧 **Status: phase 0 — design.** The project is at the planning and documentation stage. Nothing is usable yet. See the [roadmap](./docs/roadmap.md).
+
+---
+
+## Why Spool?
+
+- ⚡ **Near-zero FPS impact**: *zero-copy* GPU pipeline (capture → hardware encoding without going through the CPU), minimal Rust daemon.
+- 🎞️ **Replay buffer**: press a key and the last 30 seconds (or 2 min, or 10…) are saved, without re-encoding, in under a second.
+- 💾 **Your clips, your storage**: local disk, Google Drive, OneDrive, Dropbox, S3 / Cloudflare R2 / Backblaze B2, Nextcloud / WebDAV, SFTP. No Spool servers.
+- 🔓 **No account, no ads, no watermark, no telemetry.**
+- 🎮 **Every GPU**: NVIDIA (NVENC), AMD (AMF), Intel (QSV), with a software fallback.
+- 🛡️ **Anti-cheat safe**: no injection, no memory reading — official APIs only.
+- 📦 **Open formats**: standard MP4 files plus a small JSON file per clip; your clips stay playable even without Spool.
+- 🪟 **Windows first**, then Linux / Steam Deck, then macOS.
+
+## Planned features
+
+| Area | Highlights | Phase |
+|---|---|---|
+| Capture | Replay buffer, manual recording, window/monitor, up to 4K / 120+ fps, HDR | 1 → 4 |
+| Encoding | H.264, HEVC, AV1 — NVENC / AMF / QSV / software | 1 → 4 |
+| Audio | System + mic, separate tracks, per-app audio (game without Discord), push-to-talk | 1 → 4 |
+| Library | Sort by game, search, tags, favorites, thumbnails, automatic retention | 2 |
+| Storage & sharing | Cloud backend of your choice, robust sync, share links, Discord webhook, "under 10 MB for Discord" export | 3 |
+| Timeline | Long background recording with markers (Steam-style) | 4 |
+| Editor | Trim, multi-clip montage, 9:16 crop, text, export to TikTok / Shorts / YouTube | 6 |
+| Auto-clip | Official integrations (CS2, Dota 2, LoL…), local AI highlight detection | 7 |
+| Ecosystem | WASM plugins, macOS, self-hostable share server | 8 |
+
+The full list (110+ features) is in [docs/features.md](./docs/features.md), and the comparison with other applications in [docs/competitive-analysis.md](./docs/competitive-analysis.md).
+
+## Architecture at a glance
+
+```mermaid
+flowchart LR
+    subgraph spoold["spoold — always-on daemon (< 80 MB)"]
+        CAP[GPU capture<br/>WGC / PipeWire] --> CONV[GPU conversion<br/>NV12 / P010]
+        CONV --> ENC[Hardware encoder<br/>NVENC / AMF / QSV]
+        AUD[Audio<br/>WASAPI / PipeWire] --> AENC[Audio encoder]
+        ENC --> RB[(Replay buffer<br/>packets in RAM)]
+        AENC --> RB
+        RB -->|hotkey| MUX[MP4 mux<br/>no re-encoding]
+        MUX --> LIB[(Library)]
+        LIB --> SYNC[Sync<br/>Drive / S3 / WebDAV…]
+    end
+    APP[spool-app<br/>Tauri + Svelte UI] <-->|local IPC| spoold
+    CLI[spool<br/>CLI] <-->|local IPC| spoold
+```
+
+**Stack**: Rust 2024 · `windows` crate (WGC, D3D11, WASAPI) · FFmpeg via `rsmpeg` · tokio · SQLite (`rusqlite`) · Apache OpenDAL · Tauri 2 + Svelte 5. Details in [docs/architecture.md](./docs/architecture.md) and [ADR-0009](./docs/adr/0009-technology-stack.md).
+
+## Roadmap
+
+| Phase | Content | Version |
+|---|---|---|
+| 0 | Foundations: docs, ADRs, technical spikes | — |
+| 1 | MVP "Instant Replay" on Windows | `v0.1` |
+| 2 | Library & interface | `v0.2` |
+| 3 | External storage & sharing | `v0.3` |
+| 4 | Advanced capture & quality | **`v1.0`** |
+| 5 | Linux & Steam Deck | `v1.1` |
+| 6 | Editor & creation | `v1.2` |
+| 7 | Auto-clip & intelligence | `v1.3` |
+| 8 | Ecosystem (plugins, macOS, self-hosted sharing) | `v2.0` |
+
+Details, deliverables and exit criteria: [docs/roadmap.md](./docs/roadmap.md).
+
+## Documentation
+
+Everything is in [`docs/`](./docs/README.md): vision, brainstorm, competitive analysis, features, architecture, storage, performance, quality, architecture decision records (ADRs), open questions and glossary.
+
+## Development
+
+There is no code yet. Once the workspace exists (phase 0), the commands will be:
+
+```bash
+cargo build --workspace
+cargo nextest run --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all
+cargo deny check
+```
+
+Planned prerequisites: Rust stable (edition 2024), Windows 10 2004+ or Windows 11, FFmpeg shared libraries, Node.js + pnpm for the UI.
+
+## Contributing
+
+The project is in its design phase: feedback on the documentation, the roadmap and the [open questions](./docs/open-questions.md) is the most useful contribution today. Conventions are described in [docs/quality.md](./docs/quality.md).
+
+## License
+
+Spool is free software, licensed under the [GNU General Public License v3.0 or later](./LICENSE).

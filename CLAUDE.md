@@ -1,0 +1,116 @@
+# CLAUDE.md
+
+Guide for Claude (and any AI assistant) working on this repository.
+
+## The project in brief
+
+**Spool** is a game capture and clipping application written in **Rust**, an alternative to Medal, ShadowPlay, AMD ReLive, Xbox Game Bar and Outplayed. Its pillars:
+
+1. **Performance**: zero-copy GPU pipeline, minimal daemon, FPS impact < 2 %.
+2. **Local-first + "Bring Your Own Storage"**: local disk, Google Drive, S3/R2, WebDAV, OneDrive, Dropbox, SFTP. No Spool servers.
+3. **Respect for users**: no account, no ads, no telemetry, open formats, GPL-3.0-or-later.
+4. **Anti-cheat safety**: no injection, no memory reading.
+5. **Windows first**, then Linux, then macOS.
+
+## Current state
+
+**Phase 0 — design.** There is **no code yet**. The repository only contains documentation and the license. Next steps: create the Cargo workspace and run the technical spikes listed in [docs/roadmap.md](./docs/roadmap.md#phase-0--foundations).
+
+Before any task, read at least:
+- [docs/roadmap.md](./docs/roadmap.md) — which phase we are in and what is in scope;
+- [docs/architecture.md](./docs/architecture.md) — crate layout, pipeline and technology stack;
+- the [ADRs](./docs/adr/README.md) — decisions already made (do not contradict them without proposing a new ADR).
+
+## Documentation map
+
+| File | Content |
+|---|---|
+| `docs/vision.md` | Problem, value proposition, principles, non-goals |
+| `docs/brainstorm.md` | Ideas, technical leads, risks |
+| `docs/competitive-analysis.md` | Feature matrix vs competitors |
+| `docs/features.md` | Feature catalog with IDs (`CAP-01`, `BUF-02`…), priority, phase |
+| `docs/roadmap.md` | Phases 0 → 8, deliverables, exit criteria |
+| `docs/architecture.md` | Processes, pipeline, threads, crates, IPC, data, stack |
+| `docs/storage.md` | Backends, sync, retention, sharing |
+| `docs/performance.md` | Budgets, strategies, measurement methodology |
+| `docs/quality.md` | Definition of Done, tests, CI, robustness, distribution |
+| `docs/open-questions.md` | Remaining decisions and resolved ones |
+| `docs/adr/` | Architecture Decision Records |
+| `docs/glossary.md` | Technical vocabulary |
+
+## Target code layout
+
+```
+crates/   spool-core, spool-capture, spool-audio, spool-gpu, spool-encode,
+          spool-buffer, spool-mux, spool-pipeline, spool-games, spool-library,
+          spool-storage, spool-export, spool-ipc, spool-platform
+apps/     spoold (daemon), spool-cli (`spool` binary), spool-app (Tauri + Svelte)
+locales/  Fluent translation files (en, fr)
+tools/    dev tools (benchmarks, test pattern)
+tests/    end-to-end integration tests
+```
+
+Dependency rules (see `docs/architecture.md` §4):
+- `spool-core` depends on no other Spool crate.
+- OS-specific code lives **only** in backend crates (`spool-capture`, `spool-audio`, `spool-gpu`, `spool-platform`), behind `#[cfg(target_os = "...")]`.
+- Binaries in `apps/` only do wiring; logic lives in crates.
+
+## Technology stack
+
+Settled in [ADR-0009](./docs/adr/0009-technology-stack.md). Key points: Rust 2024, `windows` crate (WGC, D3D11, WASAPI), FFmpeg via `rsmpeg` (dynamic, GPL build), `tokio` for I/O only, `crossbeam-channel` / `rtrb` in the critical path, `rusqlite`, Apache OpenDAL, `interprocess` + JSON IPC, `tracing`, `thiserror` / `anyhow`, Tauri 2 + Svelte 5 + TypeScript. Do not introduce an alternative to a listed crate without a new ADR.
+
+## Commands (once the workspace exists)
+
+```bash
+cargo build --workspace
+cargo nextest run --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all
+cargo deny check                       # licenses (GPL-3.0 compatible) + advisories
+cargo bench -p <crate>                 # criterion benchmarks
+```
+
+Every change must pass `fmt`, `clippy -D warnings` and the tests before it is considered done.
+
+## Git workflow
+
+- Work **directly on `main`** for now. Do not create branches.
+- Commit messages in **English**, following Conventional Commits (`feat(buffer): …`, `fix(capture): …`, `docs: …`), referencing feature IDs (`BUF-02`) when relevant.
+- Commits are signed only by the project creator, using the git identity configured in the repository. **Never** add AI attribution of any kind: no `Co-Authored-By` trailers for an AI, no session links, no "Generated with" lines — in commits, PR descriptions or code.
+
+## Code conventions
+
+- **Rust stable, edition 2024.** MSRV = latest stable − 2, set in the workspace `Cargo.toml`.
+- **Language**: everything in **English** — code, identifiers, comments, logs, commits and documentation. User-facing UI strings go through Fluent (`locales/en`, `locales/fr`).
+- **License**: every crate declares `license = "GPL-3.0-or-later"`; only GPL-3.0-compatible dependencies (enforced by `cargo deny`).
+- **Errors**: `thiserror` in library crates, `anyhow` only in binaries. Error messages must be actionable for users.
+- **No `unwrap()` / `expect()`** outside tests, unless the invariant is proven and commented.
+- **`unsafe`**: only in FFI modules; every block preceded by a `// SAFETY:` comment explaining why it is sound.
+- **Logs**: `tracing` (never `println!` in library code). No per-frame logs at `info` level.
+- **Async**: `tokio` for I/O (IPC, network, sync). **Never** async, blocking calls or allocations in the capture → encode → buffer critical path: dedicated threads + bounded channels.
+- **Abstractions**: new backends go behind the existing traits (`VideoSource`, `AudioSource`, `VideoEncoder`, `StorageBackend`) rather than platform `if`s.
+- **File writes** (clips, sidecars, config): always atomic (temporary file + `fsync` + rename).
+- **Tests**: use the synthetic sources (video test pattern, audio sine) to test the pipeline without a GPU or a game.
+
+## Non-negotiable rules
+
+1. **Never inject code into a third-party process or read a game's memory** ([ADR-0006](./docs/adr/0006-no-injection.md)). Game integrations only use official APIs (e.g. Valve's Game State Integration, Riot's Live Client Data API).
+2. **Never lose a clip**: no local deletion of a clip without a verified remote copy (unless the user explicitly asks).
+3. **Performance budgets** ([docs/performance.md](./docs/performance.md)): any change to the critical path comes with a measurement. No per-frame allocation, no GPU → CPU copies of frames.
+4. **No secrets in the repository or in `config.toml`**: OAuth tokens go in the OS keychain (`keyring`).
+5. **No telemetry.** Nothing leaves the machine unless the user explicitly acts.
+
+## Keeping documentation up to date
+
+- Adding, moving or finishing a feature → update `docs/features.md` and check/adjust `docs/roadmap.md`.
+- Making a structural decision (major crate, file format, protocol, platform) → create an ADR from `docs/adr/template.md`, add it to the index, and move the question to "Resolved" in `docs/open-questions.md`.
+- Never edit an accepted ADR's decision: write a new one that supersedes it.
+- Keep README, roadmap and features consistent (same phase numbers, same IDs).
+
+## How to approach a task
+
+1. Identify the phase and feature IDs involved; if the task falls outside the current phase's scope, say so.
+2. Check related ADRs and open questions.
+3. For strong technical uncertainty (GPU APIs, encoder, codec), propose a throwaway spike in `tools/` or an example first, measure, then integrate.
+4. Write tests together with the code.
+5. Update the documentation in the same change.
