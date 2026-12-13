@@ -21,7 +21,6 @@ $ErrorActionPreference = 'Stop'
 $spike = Join-Path $PSScriptRoot '..\..\target\release\spike-wgc.exe'
 $env:PATH = "$(Join-Path $PSScriptRoot '..\..\.ffmpeg\bin');$env:PATH"
 New-Item -ItemType Directory -Force $Out | Out-Null
-    $clock | Wait-Job | Remove-Job
 $title = (Get-Process $Process).MainWindowTitle
 
 function Invoke-PresentMon($name) {
