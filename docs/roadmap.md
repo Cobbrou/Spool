@@ -55,7 +55,7 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 - [x] **Spike 2** — Encoding: D3D11 texture → FFmpeg (NVENC/AMF/QSV) zero-copy → MP4 file ([`tools/spike-wgc`](../tools/spike-wgc/README.md#spike-2--d3d11-texture--ffmpeg-hardware-encoder--mp4): zero-copy confirmed with NVENC and QSV, ~1 ms CPU per frame; full pipeline ~6 % of game FPS on a hybrid laptop, above the exit criterion; AMF untested)
 - [x] **Spike 3** — Buffer: packet ring buffer + clip remux without re-encoding ([`crates/spool-buffer`](../crates/spool-buffer/src/lib.rs), [`tools/spike-wgc`](../tools/spike-wgc/README.md#spike-3--packet-ring-buffer--clip-remuxed-without-re-encoding): clips decode cleanly, the encoder is never blocked, 30 s of 1080p60 saved in ~0.2 s)
 - [x] **Spike 4** — Audio: WASAPI loopback + microphone, synchronized with video ([`tools/spike-wgc`](../tools/spike-wgc/README.md#spike-4--wasapi-system-audio-and-microphone-in-sync-with-the-video): one QPC timeline for all tracks, no measurable drift over 5 min (~0.6 ppm), ~0.09 % CPU per track; the test pattern's own latency hides the absolute A/V offset)
-- [ ] **Spike 5** — UI: Tauri 2 + Svelte, local MP4 playback, memory usage measured
+- [x] **Spike 5** — UI: Tauri 2 + Svelte, local MP4 playback, memory usage measured ([`tools/spike-tauri`](../tools/spike-tauri/README.md): 1440p60 H.264, HEVC and AV1 play at 60 fps in hardware for ~2 % CPU, startup 0.35–0.7 s warm and ~1 s cold, ~90 MB private idle and ~280 MB while playing; ADR-0003 confirmed)
 - [ ] Synthetic sources (test pattern + sine) for GPU-less tests
 
 ### Exit criteria

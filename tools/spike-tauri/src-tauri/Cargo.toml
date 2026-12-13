@@ -1,0 +1,24 @@
+[package]
+name = "spike-tauri"
+description = "Phase 0 spike 5: Tauri 2 + Svelte 5 shell playing a local MP4 clip."
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.98"
+license = "GPL-3.0-or-later"
+publish = false
+
+# Kept out of the Cargo workspace: Tauri needs the built frontend (dist/) to
+# compile, and webkit2gtk on Linux CI.
+[workspace]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+serde_json = "1"
+tauri = { version = "2", features = ["protocol-asset"] }
+
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+dbg_macro = "warn"

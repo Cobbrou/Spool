@@ -1,0 +1,22 @@
+{
+  "name": "spike-tauri",
+  "description": "Phase 0 spike 5: Tauri 2 + Svelte 5 shell playing a local MP4 clip.",
+  "private": true,
+  "license": "GPL-3.0-or-later",
+  "type": "module",
+  "packageManager": "pnpm@12.29.0",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.13.0"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^7.3.3",
+    "@tauri-apps/cli": "^2.13.1",
+    "svelte": "^5.61.0",
+    "vite": "^8.4.2"
+  }
+}
