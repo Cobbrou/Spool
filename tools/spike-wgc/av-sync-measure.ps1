@@ -8,14 +8,15 @@ $dir = Split-Path -Parent (Resolve-Path $Clip)
 $name = Split-Path -Leaf $Clip
 Push-Location $dir  # lavfi's movie filter does not like drive letters
 try {
-    # Video: times where the mean luma crosses mid-grey upwards.
+    # Video: times where the mean luma crosses 180 upwards (white flash; the
+    # synthetic test pattern averages ~126 between flashes).
     $flashes = @()
     $prev = 0
     ffprobe -v error -f lavfi -i "movie=$name,signalstats" `
         -show_entries frame=pts_time:frame_tags=lavfi.signalstats.YAVG -of csv=p=0 |
         ForEach-Object {
-            $t, $y = $_ -split ','
-            if ([double]$y -ge 128 -and $prev -lt 128) { $flashes += [double]$t }
+            $t, $y = ($_ -split ',')[0..1]
+            if ([double]$y -ge 180 -and $prev -lt 180) { $flashes += [double]$t }
             $prev = [double]$y
         }
 
@@ -27,7 +28,7 @@ try {
         ffprobe -v error -f lavfi -i "amovie=${name}:si=$($streams[$a]),asetnsamples=n=240:p=0,astats=metadata=1:reset=1" `
             -show_entries frame=pts_time:frame_tags=lavfi.astats.Overall.RMS_level -of csv=p=0 |
             ForEach-Object {
-                $t, $rms = $_ -split ','
+                $t, $rms = ($_ -split ',')[0..1]
                 $now = $rms -ne '-inf' -and [double]$rms -gt -30
                 if ($now -and -not $loud) { $beeps += [double]$t }
                 $loud = $now
