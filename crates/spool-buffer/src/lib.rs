@@ -68,10 +68,15 @@ impl ReplayBuffer {
     /// Copies references only: meant to be called under a short lock, the
     /// remux happening elsewhere.
     pub fn clip(&self, ticks: i64) -> Vec<Packet> {
-        let start = self.end() - ticks;
+        self.since(self.end() - ticks)
+    }
+
+    /// Packets from the latest keyframe at or before `dts` (or from the
+    /// oldest one if the buffer starts later), to align a track on another.
+    pub fn since(&self, dts: i64) -> Vec<Packet> {
         let after = self
             .keyframes
-            .partition_point(|&i| self.packet(i).dts <= start);
+            .partition_point(|&i| self.packet(i).dts <= dts);
         let Some(&first) = self.keyframes.get(after.saturating_sub(1)) else {
             return Vec::new();
         };
@@ -177,6 +182,18 @@ mod tests {
         let clip = buffer.clip(100 * GOP);
         assert_eq!(clip.len(), buffer.packets.len());
         assert!(clip[0].keyframe);
+    }
+
+    #[test]
+    fn since_starts_on_the_keyframe_at_or_before_the_point() {
+        let mut buffer = ReplayBuffer::new(5 * GOP, usize::MAX);
+        fill(&mut buffer, 10 * GOP, 10);
+        assert_eq!(buffer.since(8 * GOP).first().map(|p| p.dts), Some(8 * GOP));
+        assert_eq!(
+            buffer.since(8 * GOP - 1).first().map(|p| p.dts),
+            Some(7 * GOP)
+        );
+        assert_eq!(buffer.since(0).first().map(|p| p.dts), Some(5 * GOP));
     }
 
     #[test]
