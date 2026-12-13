@@ -388,6 +388,7 @@ dependencies = [
  "spool-audio",
  "spool-buffer",
  "spool-capture",
+ "spool-encode",
  "thiserror",
 ]
 

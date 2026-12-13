@@ -149,10 +149,11 @@ fn mux(path: &Path, part: &Path, tracks: &[Track<'_>]) -> Result<(), MuxError> {
 mod tests {
     use rsmpeg::avcodec::{AVCodec, AVCodecContext};
     use rsmpeg::avformat::AVFormatContextInput;
-    use rsmpeg::avutil::{AVChannelLayout, AVFrame, ra};
+    use rsmpeg::avutil::{AVFrame, ra};
     use spool_audio::synthetic::{Beeps, CHANNELS, SAMPLE_RATE};
     use spool_buffer::ReplayBuffer;
     use spool_capture::synthetic::TestPattern;
+    use spool_encode::aac::AacEncoder;
 
     use super::*;
 
@@ -243,49 +244,31 @@ mod tests {
         finish(codec, buffer)
     }
 
-    /// The beeps through FFmpeg's AAC encoder, on the same timeline.
+    /// The beeps through the AAC encoder, on the same timeline.
     fn audio() -> Encoded {
-        let rate = SAMPLE_RATE as i32;
-        let layout = || AVChannelLayout::from_nb_channels(CHANNELS as i32).into_inner();
-        let mut codec = AVCodecContext::new(&AVCodec::find_encoder(ffi::AV_CODEC_ID_AAC).unwrap());
-        codec.set_sample_rate(rate);
-        codec.set_sample_fmt(ffi::AV_SAMPLE_FMT_FLTP);
-        codec.set_ch_layout(layout());
-        codec.set_bit_rate(160_000);
-        codec.set_time_base(ra(1, rate));
-        // SAFETY: plain field write on a context not yet opened.
-        unsafe { (*codec.as_mut_ptr()).flags |= ffi::AV_CODEC_FLAG_GLOBAL_HEADER as i32 };
-        codec.open(None).unwrap();
-
-        let size = codec.frame_size as usize;
-        let mut frame = AVFrame::new();
-        frame.set_nb_samples(codec.frame_size);
-        frame.set_format(ffi::AV_SAMPLE_FMT_FLTP);
-        frame.set_ch_layout(layout());
-        frame.set_sample_rate(rate);
-        frame.alloc_buffer().unwrap();
+        let mut encoder = AacEncoder::new(160_000).unwrap();
         let mut beeps = Beeps::new();
-        let mut samples = vec![[0.0; CHANNELS]; size];
+        let mut samples = vec![[0.0; CHANNELS]; 1000];
         let mut buffer = ReplayBuffer::new(i64::MAX, usize::MAX);
-        loop {
-            let pts = beeps.fill(&mut samples);
-            if pts >= i64::from(rate * SECONDS) {
-                break;
-            }
-            for channel in 0..CHANNELS {
-                // SAFETY: planar float frame of `size` samples per channel.
-                let plane = unsafe {
-                    std::slice::from_raw_parts_mut(frame.data[channel].cast::<f32>(), size)
-                };
-                for (out, sample) in plane.iter_mut().zip(&samples) {
-                    *out = sample[channel];
-                }
-            }
-            frame.set_pts(pts);
-            codec.send_frame(Some(&frame)).unwrap();
-            drain(&mut codec, &mut buffer);
+        // One frame past the end: the encoder keeps one back.
+        while beeps.fill(&mut samples) < i64::from(SAMPLE_RATE as i32 * SECONDS) + 1024 {
+            encoder
+                .encode(&samples, &mut |p| {
+                    buffer.push(Packet {
+                        pts: p.pts,
+                        dts: p.dts,
+                        duration: p.duration,
+                        keyframe: p.keyframe,
+                        data: p.data.into(),
+                    })
+                })
+                .unwrap();
         }
-        finish(codec, buffer)
+        Encoded {
+            parameters: encoder.parameters().clone(),
+            time_base: encoder.time_base(),
+            buffer,
+        }
     }
 
     fn rescale(value: i64, from: ffi::AVRational, to: ffi::AVRational) -> i64 {

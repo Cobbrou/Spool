@@ -44,9 +44,9 @@ pub enum EncodeError {
         encoder: &'static str,
         source: RsmpegError,
     },
-    #[error("video encoding failed in {call}: FFmpeg error {code}")]
+    #[error("encoding failed in {call}: FFmpeg error {code}")]
     Call { call: &'static str, code: i32 },
-    #[error("video encoding failed: {0}")]
+    #[error("encoding failed: {0}")]
     Ffmpeg(#[from] RsmpegError),
     #[error(transparent)]
     Gpu(#[from] GpuError),
@@ -371,14 +371,16 @@ impl HwEncoder {
         // pool once it is done with it.
         self.unref_frames();
         sent?;
-        self.drain(out)
+        drain(&mut self.codec, &mut self.packet, out)
     }
 
     /// Flushes the encoder: the last packets go to `out`. No frame can be
     /// encoded afterwards.
     pub fn flush(&mut self, out: &mut dyn FnMut(EncodedPacket<'_>)) -> Result<(), EncodeError> {
         match self.codec.send_frame(None) {
-            Ok(()) | Err(RsmpegError::EncoderFlushedError) => self.drain(out),
+            Ok(()) | Err(RsmpegError::EncoderFlushedError) => {
+                drain(&mut self.codec, &mut self.packet, out)
+            }
             Err(e) => Err(e.into()),
         }
     }
@@ -390,42 +392,46 @@ impl HwEncoder {
             ffi::av_frame_unref(self.mapped.as_mut_ptr());
         }
     }
+}
 
-    fn drain(&mut self, out: &mut dyn FnMut(EncodedPacket<'_>)) -> Result<(), EncodeError> {
-        loop {
-            // SAFETY: open codec context and an empty packet we own.
-            let ret = unsafe {
-                ffi::avcodec_receive_packet(self.codec.as_mut_ptr(), self.packet.as_mut_ptr())
-            };
-            if ret == ffi::AVERROR(ffi::EAGAIN) || ret == ffi::AVERROR_EOF {
-                return Ok(());
-            }
-            if ret < 0 {
-                return Err(EncodeError::Call {
-                    call: "avcodec_receive_packet",
-                    code: ret,
-                });
-            }
-            let packet = &*self.packet;
-            let data = match usize::try_from(packet.size) {
-                Ok(size) if size > 0 && !packet.data.is_null() => {
-                    // SAFETY: `data` points to `size` bytes owned by the
-                    // packet, valid until it is unreferenced below.
-                    unsafe { std::slice::from_raw_parts(packet.data, size) }
-                }
-                _ => &[],
-            };
-            out(EncodedPacket {
-                pts: packet.pts,
-                dts: packet.dts,
-                // Constant frame rate: one tick of the time base.
-                duration: packet.duration.max(1),
-                keyframe: packet.flags & ffi::AV_PKT_FLAG_KEY as i32 != 0,
-                data,
-            });
-            // SAFETY: the packet is ours and `data` is no longer borrowed.
-            unsafe { ffi::av_packet_unref(self.packet.as_mut_ptr()) };
+/// Hands every packet `codec` has ready to `out`, lent from `packet` (empty,
+/// reused, so nothing is allocated), in decoding order.
+pub(crate) fn drain(
+    codec: &mut AVCodecContext,
+    packet: &mut AVPacket,
+    out: &mut dyn FnMut(EncodedPacket<'_>),
+) -> Result<(), EncodeError> {
+    loop {
+        // SAFETY: open codec context and an empty packet we own.
+        let ret = unsafe { ffi::avcodec_receive_packet(codec.as_mut_ptr(), packet.as_mut_ptr()) };
+        if ret == ffi::AVERROR(ffi::EAGAIN) || ret == ffi::AVERROR_EOF {
+            return Ok(());
         }
+        if ret < 0 {
+            return Err(EncodeError::Call {
+                call: "avcodec_receive_packet",
+                code: ret,
+            });
+        }
+        let p = &**packet;
+        let data = match usize::try_from(p.size) {
+            Ok(size) if size > 0 && !p.data.is_null() => {
+                // SAFETY: `data` points to `size` bytes owned by the packet,
+                // valid until it is unreferenced below.
+                unsafe { std::slice::from_raw_parts(p.data, size) }
+            }
+            _ => &[],
+        };
+        out(EncodedPacket {
+            pts: p.pts,
+            dts: p.dts,
+            // Video at a constant frame rate: one tick of the time base.
+            duration: p.duration.max(1),
+            keyframe: p.flags & ffi::AV_PKT_FLAG_KEY as i32 != 0,
+            data,
+        });
+        // SAFETY: the packet is ours and `data` is no longer borrowed.
+        unsafe { ffi::av_packet_unref(packet.as_mut_ptr()) };
     }
 }
 
