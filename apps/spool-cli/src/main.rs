@@ -12,6 +12,8 @@ Usage: spool <command>
 Commands:
   clip      Save the replay buffer as a clip
   status    Show what spoold is doing
+  update check
+            Ask GitHub whether a newer Spool is out
   help      Show this help
   version   Show the versions of spool and spoold";
 
@@ -41,6 +43,7 @@ fn run(args: &[&str]) -> anyhow::Result<()> {
         }
         ["clip"] => Request::SaveClip,
         ["status"] => Request::GetStatus,
+        ["update", "check"] => Request::CheckUpdate,
         _ => bail!("unknown command `{}`\n\n{USAGE}", args.join(" ")),
     };
     match Client::connect()?.request(&request)? {
@@ -63,6 +66,10 @@ fn run(args: &[&str]) -> anyhow::Result<()> {
             println!("Skipped frames: {}", status.skipped_frames);
             println!("Clips: {}", status.clips_folder.display());
         }
+        Response::UpdateAvailable { version, notes_url } => {
+            println!("Spool {version} is available: {notes_url}");
+        }
+        Response::UpToDate { version } => println!("Spool {version} is up to date"),
         Response::Error { message } => bail!("{message}"),
         Response::Hello { .. } => bail!("spoold answered out of turn"),
     }

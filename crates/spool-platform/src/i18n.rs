@@ -59,12 +59,19 @@ mod tests {
             let mut args = FluentArgs::new();
             args.set("hotkey", "Alt+F10");
             args.set("seconds", 30);
+            args.set("version", "1.2.3");
             let ids = [
                 "tray-tooltip",
                 "tray-save-clip",
                 "tray-quit",
                 "clip-saved",
                 "clip-failed",
+                "tray-check-update",
+                "tray-check-automatically",
+                "update-available",
+                "update-available-body",
+                "update-none",
+                "update-failed",
             ];
             for id in ids {
                 let text = strings.get(id, Some(&args));

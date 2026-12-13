@@ -60,3 +60,10 @@ notification = true
 [startup]
 # Start Spool when you log in to Windows. Debug builds never do.
 at_login = true
+
+[updates]
+# Check once a day whether a new Spool is out (also in the tray menu). Off
+# unless you turn it on: each check downloads a small public file from
+# GitHub, which sees your IP address, as for any download. "Check for
+# updates" in the tray menu, or `spool update check`, checks once.
+check_automatically = false

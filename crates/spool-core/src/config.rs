@@ -32,6 +32,11 @@ pub enum ConfigError {
         BUFFER_LENGTH.end()
     )]
     BufferLength { path: PathBuf, value: u32 },
+    #[error("cannot change {path}: {source}")]
+    Edit {
+        path: PathBuf,
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -44,6 +49,7 @@ pub struct Config {
     pub storage: Storage,
     pub feedback: Feedback,
     pub startup: Startup,
+    pub updates: Updates,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -153,6 +159,13 @@ pub struct Startup {
     pub at_login: bool,
 }
 
+/// Update check (UX-14, ADR-0011): opt-in.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Updates {
+    pub check_automatically: bool,
+}
+
 // The defaults below are the values of TEMPLATE (checked by a test).
 
 impl Default for Startup {
@@ -214,6 +227,23 @@ impl Default for Feedback {
 }
 
 impl Config {
+    /// Sets `updates.check_automatically` in the file at `path`, keeping its
+    /// comments and every other value as written.
+    pub fn set_check_automatically(path: &Path, on: bool) -> Result<(), ConfigError> {
+        let edit = |source: Box<dyn std::error::Error + Send + Sync>| ConfigError::Edit {
+            path: path.to_owned(),
+            source,
+        };
+        let text = fs::read_to_string(path).map_err(|e| edit(e.into()))?;
+        let mut document: toml_edit::DocumentMut = text.parse().map_err(|e| edit(Box::new(e)))?;
+        // A [updates] section at the end, not an inline table at the top.
+        if !document.contains_key("updates") {
+            document["updates"] = toml_edit::table();
+        }
+        document["updates"]["check_automatically"] = toml_edit::value(on);
+        write_atomic(path, &document.to_string()).map_err(|e| edit(e.into()))
+    }
+
     /// Reads the configuration at `path`; writes [`TEMPLATE`] there first if
     /// there is none.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
@@ -314,6 +344,31 @@ mod tests {
             parse("[buffer]\nlength_secs = 5"),
             Err(ConfigError::BufferLength { value: 5, .. })
         ));
+    }
+
+    #[test]
+    fn the_update_switch_keeps_the_rest_of_the_file() {
+        let dir = std::env::temp_dir().join(format!("spool-updates-{}", std::process::id()));
+        let path = dir.join("config.toml");
+        fs::create_dir_all(&dir).unwrap();
+        // An older file, without [updates].
+        let old = "# mine\n[buffer]\nlength_secs = 60 # one minute\n";
+        fs::write(&path, old).unwrap();
+        Config::set_check_automatically(&path, true).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with(old), "{text}");
+        let config = parse(&text).unwrap();
+        assert!(config.updates.check_automatically);
+        assert_eq!(config.buffer.length_secs, 60);
+
+        fs::write(&path, TEMPLATE).unwrap();
+        Config::set_check_automatically(&path, true).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            text,
+            TEMPLATE.replace("check_automatically = false", "check_automatically = true")
+        );
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

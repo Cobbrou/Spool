@@ -1,4 +1,6 @@
-//! "Clip saved" feedback (UX-03): a sound and a toast notification.
+//! "Clip saved" feedback (UX-03): a sound and a toast notification; and the
+//! toasts of the update check (UX-14), silent, shown whatever the feedback
+//! settings: the user asked for the check, or turned it on.
 //!
 //! The toast is silent: Spool plays its own sound, because Windows hides
 //! toasts during a full-screen game (do not disturb) but not sounds.
@@ -27,11 +29,9 @@ pub struct Notifier {
 }
 
 impl Notifier {
-    /// `sound` and `toast` switch each kind of feedback on.
+    /// `sound` and `toast` switch each kind of clip feedback on.
     pub fn new(sound: bool, toast: bool) -> Self {
-        if toast {
-            register();
-        }
+        register();
         Self {
             strings: Strings::system(),
             sound,
@@ -52,16 +52,32 @@ impl Notifier {
         self.notify(w!("SystemHand"), &title, error);
     }
 
+    /// Clicking the toast opens `notes_url` in the browser.
+    pub fn update_available(&self, version: &str, notes_url: &str) {
+        let title = self
+            .strings
+            .get("update-available", Some(&version_arg(version)));
+        let body = self.strings.get("update-available-body", None);
+        toast(&title, &body, Some(notes_url));
+    }
+
+    pub fn up_to_date(&self, version: &str) {
+        let title = self.strings.get("update-none", Some(&version_arg(version)));
+        toast(&title, "", None);
+    }
+
+    pub fn update_failed(&self, error: &str) {
+        toast(&self.strings.get("update-failed", None), error, None);
+    }
+
     fn notify(&self, sound: PCWSTR, title: &str, body: &str) {
         if self.sound {
             // SAFETY: `sound` is a static NUL-terminated alias; SND_ASYNC
             // returns at once. FALSE (no such sound) is not an error.
             let _ = unsafe { PlaySoundW(sound, None, SND_ALIAS | SND_ASYNC | SND_NODEFAULT) };
         }
-        if self.toast
-            && let Err(e) = show(title, body)
-        {
-            warn!("cannot show the notification: {e}");
+        if self.toast {
+            toast(title, body, None);
         }
     }
 }
@@ -89,16 +105,33 @@ fn register() {
     }
 }
 
-fn show(title: &str, body: &str) -> windows::core::Result<()> {
+fn version_arg(version: &str) -> FluentArgs<'_> {
+    let mut args = FluentArgs::new();
+    args.set("version", version);
+    args
+}
+
+fn toast(title: &str, body: &str, link: Option<&str>) {
+    if let Err(e) = show(title, body, link) {
+        warn!("cannot show the notification: {e}");
+    }
+}
+
+fn show(title: &str, body: &str, link: Option<&str>) -> windows::core::Result<()> {
     let xml = XmlDocument::new()?;
-    xml.LoadXml(&HSTRING::from(toast_xml(title, body)))?;
+    xml.LoadXml(&HSTRING::from(toast_xml(title, body, link)))?;
     let toast = ToastNotification::CreateToastNotification(&xml)?;
     ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(AUMID))?.Show(&toast)
 }
 
-fn toast_xml(title: &str, body: &str) -> String {
+/// `link`: a URL Windows opens when the toast is clicked (protocol
+/// activation, which needs no COM server).
+fn toast_xml(title: &str, body: &str, link: Option<&str>) -> String {
+    let launch = link.map_or_else(String::new, |url| {
+        format!(" activationType=\"protocol\" launch=\"{}\"", escape(url))
+    });
     format!(
-        "<toast><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text>\
+        "<toast{launch}><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text>\
          </binding></visual><audio silent=\"true\"/></toast>",
         escape(title),
         escape(body)
@@ -109,6 +142,7 @@ fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 #[cfg(test)]
@@ -117,21 +151,35 @@ mod tests {
 
     #[test]
     fn the_toast_escapes_its_text() {
-        let xml = toast_xml("Clip <1>", r"C:\R&D\clip.mp4");
+        let xml = toast_xml("Clip <1>", r"C:\R&D\clip.mp4", None);
         assert!(xml.contains("<text>Clip &lt;1&gt;</text>"), "{xml}");
         assert!(xml.contains(r"<text>C:\R&amp;D\clip.mp4</text>"), "{xml}");
-        // Windows parses it.
-        XmlDocument::new()
-            .unwrap()
-            .LoadXml(&HSTRING::from(xml))
-            .unwrap();
+        let link = toast_xml("Spool", "", Some("https://x/?a=1&b=\"2\""));
+        assert!(
+            link.starts_with(
+                "<toast activationType=\"protocol\" launch=\"https://x/?a=1&amp;b=&quot;2&quot;\">"
+            ),
+            "{link}"
+        );
+        // Windows parses them.
+        for xml in [xml, link] {
+            XmlDocument::new()
+                .unwrap()
+                .LoadXml(&HSTRING::from(xml))
+                .unwrap();
+        }
     }
 
     #[test]
     #[ignore = "shows a notification and plays sounds on the desktop"]
     fn windows_takes_the_toast_and_has_the_sounds() {
         register();
-        show("Spool test", "windows_takes_the_toast_and_has_the_sounds").unwrap();
+        show(
+            "Spool test",
+            "windows_takes_the_toast_and_has_the_sounds",
+            Some("https://github.com/Cobbrou/Spool/releases"),
+        )
+        .unwrap();
         let aumid = HSTRING::from(AUMID);
         let history = ToastNotificationManager::History().unwrap();
         // Windows drops the toasts of an unregistered app without an error.

@@ -1,10 +1,11 @@
 //! The daemon on Windows: the controller thread owns the pipeline and runs
 //! every request; the main thread runs the tray icon and the hotkey, the
-//! `ipc` thread the requests of `spool` and, later, the UI.
+//! `ipc` thread the requests of `spool` and, later, the UI; the `updates`
+//! thread checks for a newer Spool (UX-14).
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -14,7 +15,7 @@ use spool_core::config::{self, Config};
 use spool_core::paths;
 use spool_ipc::{Request, Response, Server, Status};
 use spool_pipeline::{AudioSource, Pipeline, PipelineError, RateControl, Target, VideoSettings};
-use spool_platform::Notifier;
+use spool_platform::{Action, Notifier};
 use tracing::{error, info, warn};
 
 /// The `<game>` folder of every clip. ponytail: fixed until game detection
@@ -27,6 +28,19 @@ enum Command {
     Request(Request, Option<Sender<Response>>),
     Quit,
 }
+
+/// What the `updates` thread is asked to do.
+enum UpdateCommand {
+    /// Check now: answer `Some` (IPC), or show the outcome (tray menu).
+    Check(Option<Sender<Response>>),
+    /// "Check for updates automatically" was switched.
+    Automatically(bool),
+}
+
+/// The first automatic check waits for the session to settle; then daily
+/// (ADR-0011).
+const FIRST_CHECK: Duration = Duration::from_secs(60);
+const CHECK_EVERY: Duration = Duration::from_secs(24 * 3600);
 
 pub fn run() -> anyhow::Result<()> {
     let path = paths::config_file().context("cannot find the user's configuration folder")?;
@@ -60,15 +74,43 @@ pub fn run() -> anyhow::Result<()> {
         .recv()
         .map_err(|_| anyhow!("the controller thread stopped unexpectedly"))??;
 
-    let ipc = commands.clone();
+    let auto = config.updates.check_automatically;
+    let (updates, update_inbox) = mpsc::channel();
     thread::Builder::new()
-        .name("ipc".into())
-        .spawn(move || server.serve(move |request| ask(&ipc, request)))?;
+        .name("updates".into())
+        .spawn(move || check_updates(&update_inbox, auto))?;
 
-    let hotkey = commands.clone();
-    let result = spool_platform::run(&config.hotkeys.save_clip, move || {
-        let _ = hotkey.send(Command::Request(Request::SaveClip, None));
-    });
+    let (ipc, ipc_updates) = (commands.clone(), updates.clone());
+    thread::Builder::new().name("ipc".into()).spawn(move || {
+        server.serve(move |request| match request {
+            Request::CheckUpdate => {
+                let (reply, response) = mpsc::channel();
+                let _ = ipc_updates.send(UpdateCommand::Check(Some(reply)));
+                response.recv().unwrap_or_else(|_| stopping())
+            }
+            request => ask(&ipc, request),
+        })
+    })?;
+
+    let tray = commands.clone();
+    let result = spool_platform::run(
+        &config.hotkeys.save_clip,
+        auto,
+        move |action| match action {
+            Action::SaveClip => {
+                let _ = tray.send(Command::Request(Request::SaveClip, None));
+            }
+            Action::CheckUpdate => {
+                let _ = updates.send(UpdateCommand::Check(None));
+            }
+            Action::CheckAutomatically(on) => {
+                if let Err(e) = Config::set_check_automatically(&path, on) {
+                    warn!("{e}");
+                }
+                let _ = updates.send(UpdateCommand::Automatically(on));
+            }
+        },
+    );
     let _ = commands.send(Command::Quit);
     controller
         .join()
@@ -95,9 +137,13 @@ fn autostart(on: bool) {
 fn ask(commands: &Sender<Command>, request: Request) -> Response {
     let (reply, response) = mpsc::channel();
     let _ = commands.send(Command::Request(request, Some(reply)));
-    response.recv().unwrap_or_else(|_| Response::Error {
+    response.recv().unwrap_or_else(|_| stopping())
+}
+
+fn stopping() -> Response {
+    Response::Error {
         message: "spoold is stopping".into(),
-    })
+    }
 }
 
 fn pipeline_config(config: &Config) -> spool_pipeline::Config {
@@ -187,9 +233,9 @@ fn control(
                 skipped_frames: pipeline.skipped_frames(),
                 clips_folder: folder.to_owned(),
             }),
-            // Answered by the IPC server itself.
-            Request::Hello { .. } => Response::Error {
-                message: "unexpected hello".into(),
+            // Answered by the IPC server and the `updates` thread.
+            Request::Hello { .. } | Request::CheckUpdate => Response::Error {
+                message: "unexpected request".into(),
             },
         };
         if let Some(reply) = reply {
@@ -216,4 +262,69 @@ fn save(
     }
     let length = pipeline.save(&path, length)?;
     Ok((path, length))
+}
+
+/// The `updates` thread (UX-14, ADR-0011): checks when asked and, if `auto`,
+/// [`FIRST_CHECK`] after start then every [`CHECK_EVERY`]. An automatic
+/// check fails quietly (logged) and notifies each new version once.
+// ponytail: notifies even during a game, where Windows holds the toast in
+// the notification center; wait for the game's end with game detection.
+fn check_updates(inbox: &Receiver<UpdateCommand>, mut auto: bool) {
+    let notifier = Notifier::new(false, false);
+    let current = env!("CARGO_PKG_VERSION");
+    let mut next = Instant::now() + FIRST_CHECK;
+    let mut notified = None;
+    loop {
+        let command = if auto {
+            inbox.recv_timeout(next.saturating_duration_since(Instant::now()))
+        } else {
+            inbox.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        };
+        match command {
+            Ok(UpdateCommand::Automatically(on)) => {
+                info!("automatic update check: {}", if on { "on" } else { "off" });
+                auto = on;
+                next = Instant::now() + FIRST_CHECK;
+            }
+            Ok(UpdateCommand::Check(reply)) => {
+                let response = match spool_update::check(current) {
+                    Ok(Some(update)) => Response::UpdateAvailable {
+                        version: update.version.to_string(),
+                        notes_url: update.notes_url,
+                    },
+                    Ok(None) => Response::UpToDate {
+                        version: current.into(),
+                    },
+                    Err(e) => Response::Error {
+                        message: format!("cannot check for updates: {e}"),
+                    },
+                };
+                info!("update check: {response:?}");
+                match (reply, &response) {
+                    (Some(reply), _) => {
+                        let _ = reply.send(response);
+                    }
+                    (None, Response::UpdateAvailable { version, notes_url }) => {
+                        notifier.update_available(version, notes_url);
+                    }
+                    (None, Response::UpToDate { version }) => notifier.up_to_date(version),
+                    (None, Response::Error { message }) => notifier.update_failed(message),
+                    (None, _) => {}
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                next = Instant::now() + CHECK_EVERY;
+                match spool_update::check(current) {
+                    Ok(Some(update)) if notified.as_ref() != Some(&update.version) => {
+                        info!("Spool {} is available", update.version);
+                        notifier.update_available(&update.version.to_string(), &update.notes_url);
+                        notified = Some(update.version);
+                    }
+                    Ok(_) => {}
+                    Err(e) => warn!("automatic update check: {e}"),
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+    }
 }

@@ -121,7 +121,8 @@ The critical path uses **no** async runtime: dedicated threads communicate throu
 | `mux-writer` | Writes clips to disk | Low (I/O) |
 | `controller` | Owns the pipeline, runs saves and status requests one at a time, plays the "clip saved" sound and shows its toast | Normal |
 | `ipc`, `ipc-client` | Accepts local connections, one blocking thread per client (until the event stream needs `tokio`) | Normal |
-| `tokio` runtime | Game detection, sync, update check | Normal / low |
+| `updates` | Checks for a newer Spool when asked, and daily if the user opted in (a blocking `reqwest` request: nothing else needs `tokio` yet) | Normal |
+| `tokio` runtime | Game detection, sync | Normal / low |
 
 Principles:
 - **No allocation in the hot loop**: pre-allocated, recycled buffers (pools).
@@ -202,7 +203,7 @@ These signatures are indicative; they are settled in phase 1, when the spikes' c
 - **Protocol**: versioned JSON messages (readable, debuggable), each prefixed with its length (`u32` little-endian, 1 MiB at most); schema shared in `spool-ipc`. Request/response plus an event stream (clip saved, upload progress, game detected…).
 - **Versioning**: every connection starts with `Hello { protocol }`; the daemon answers with its protocol and version, or an error, and each side refuses a protocol it does not speak.
 
-Implemented: `SaveClip`, `GetStatus` (`spool clip`, `spool status`). Planned: `SaveClip { duration }`, `StartRecording`, `StopRecording`, `ReloadConfig`, `AddMarker`, `CheckForUpdate`, `SubscribeEvents`.
+Implemented: `SaveClip`, `GetStatus`, `CheckUpdate` (`spool clip`, `spool status`, `spool update check`). Planned: `SaveClip { duration }`, `StartRecording`, `StopRecording`, `ReloadConfig`, `AddMarker`, `SubscribeEvents`.
 
 ## 7. Data and files
 

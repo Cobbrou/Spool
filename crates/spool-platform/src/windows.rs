@@ -6,7 +6,7 @@ use fluent_bundle::FluentArgs;
 use global_hotkey::hotkey::{HotKey, HotKeyParseError};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use thiserror::Error;
-use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{BadIcon, Icon, TrayIconBuilder, TrayIconEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetMessageW, MSG, TranslateMessage,
@@ -39,11 +39,24 @@ pub enum PlatformError {
     Icon(#[from] BadIcon),
 }
 
+/// What the user asked for, from the hotkey or the tray menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    SaveClip,
+    CheckUpdate,
+    /// The new state of "Check for updates automatically".
+    CheckAutomatically(bool),
+}
+
 /// Shows the tray icon and registers `hotkey`, then runs the message loop on
-/// the calling thread until the user picks "Quit". `on_save` runs on this
-/// thread for each press of `hotkey` or click on "Save clip": it must return
-/// quickly.
-pub fn run(hotkey: &str, mut on_save: impl FnMut()) -> Result<(), PlatformError> {
+/// the calling thread until the user picks "Quit". `on_action` runs on this
+/// thread for each press of `hotkey` and each menu pick: it must return
+/// quickly. `check_automatically` is the initial state of its menu item.
+pub fn run(
+    hotkey: &str,
+    check_automatically: bool,
+    mut on_action: impl FnMut(Action),
+) -> Result<(), PlatformError> {
     let parsed = HotKey::from_str(hotkey).map_err(|source| PlatformError::Hotkey {
         hotkey: hotkey.to_owned(),
         source,
@@ -60,8 +73,22 @@ pub fn run(hotkey: &str, mut on_save: impl FnMut()) -> Result<(), PlatformError>
     let mut args = FluentArgs::new();
     args.set("hotkey", hotkey);
     let save = MenuItem::new(strings.get("tray-save-clip", Some(&args)), true, None);
+    let check = MenuItem::new(strings.get("tray-check-update", None), true, None);
+    let auto = CheckMenuItem::new(
+        strings.get("tray-check-automatically", None),
+        true,
+        check_automatically,
+        None,
+    );
     let quit = MenuItem::new(strings.get("tray-quit", None), true, None);
-    let menu = Menu::with_items(&[&save, &PredefinedMenuItem::separator(), &quit])?;
+    let menu = Menu::with_items(&[
+        &save,
+        &PredefinedMenuItem::separator(),
+        &check,
+        &auto,
+        &PredefinedMenuItem::separator(),
+        &quit,
+    ])?;
     let _tray = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
         .with_tooltip(strings.get("tray-tooltip", None))
@@ -82,12 +109,17 @@ pub fn run(hotkey: &str, mut on_save: impl FnMut()) -> Result<(), PlatformError>
         }
         for event in GlobalHotKeyEvent::receiver().try_iter() {
             if event.id == parsed.id() && event.state == HotKeyState::Pressed {
-                on_save();
+                on_action(Action::SaveClip);
             }
         }
         for event in MenuEvent::receiver().try_iter() {
             if event.id == *save.id() {
-                on_save();
+                on_action(Action::SaveClip);
+            } else if event.id == *check.id() {
+                on_action(Action::CheckUpdate);
+            } else if event.id == *auto.id() {
+                // The menu has toggled it already.
+                on_action(Action::CheckAutomatically(auto.is_checked()));
             } else if event.id == *quit.id() {
                 return Ok(());
             }
