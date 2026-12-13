@@ -43,6 +43,7 @@ pub struct Config {
     pub audio: Audio,
     pub storage: Storage,
     pub feedback: Feedback,
+    pub startup: Startup,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -92,7 +93,20 @@ pub struct Feedback {
     pub notification: bool,
 }
 
+/// Start with the system (UX-07).
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Startup {
+    pub at_login: bool,
+}
+
 // The defaults below are the values of TEMPLATE (checked by a test).
+
+impl Default for Startup {
+    fn default() -> Self {
+        Self { at_login: true }
+    }
+}
 
 impl Default for Hotkeys {
     fn default() -> Self {

@@ -44,3 +44,7 @@ bitrate_kbps = 160
 # full-screen games).
 sound = true
 notification = true
+
+[startup]
+# Start Spool when you log in to Windows. Debug builds never do.
+at_login = true

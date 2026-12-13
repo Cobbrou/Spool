@@ -43,6 +43,7 @@ pub fn run() -> anyhow::Result<()> {
     };
     // First: a second spoold stops here, before it captures anything.
     let server = Server::bind()?;
+    autostart(config.startup.at_login);
     let pipeline = pipeline_config(&config);
     let buffer_secs = config.buffer.length_secs;
     let feedback = config.feedback.clone();
@@ -73,6 +74,21 @@ pub fn run() -> anyhow::Result<()> {
         .join()
         .map_err(|_| anyhow!("the controller thread panicked"))?;
     Ok(result?)
+}
+
+/// Matches the start at login to the configuration (UX-07), on this very
+/// executable: an installed or moved spoold registers its own path.
+fn autostart(on: bool) {
+    // A debug build has a console window: never at login.
+    if cfg!(debug_assertions) {
+        return;
+    }
+    let result = std::env::current_exe()
+        .map_err(anyhow::Error::from)
+        .and_then(|exe| Ok(spool_platform::set_autostart(&exe, on)?));
+    if let Err(e) = result {
+        warn!("cannot change the start at login: {e}");
+    }
 }
 
 /// Runs `request` on the controller thread and waits for its response.

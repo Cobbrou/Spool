@@ -1,6 +1,6 @@
 [package]
 name = "spool-platform"
-description = "Desktop integration: global hotkeys, tray icon, notifications and the Windows message loop."
+description = "Desktop integration: global hotkeys, tray icon, notifications, start with the system and the Windows message loop."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -17,6 +17,7 @@ tray-icon = "0.28"
 unic-langid = "0.9"
 windows = { version = "0.101", features = [
     "Data_Xml_Dom",
+    "Win32_Foundation",
     "UI_Notifications",
     "Win32_Globalization",
     "Win32_Media_Audio",
