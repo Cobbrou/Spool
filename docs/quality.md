@@ -29,7 +29,7 @@ A feature is done when:
 | Anti-cheat | Check on protected games (EAC, BattlEye, Vanguard) before each release | manual checklist |
 | Frontend | Svelte components and stores | Vitest |
 
-Synthetic sources (test `VideoSource` / `AudioSource`) let the whole pipeline be tested in CI **without a GPU or a game**.
+Synthetic sources (test `VideoSource` / `AudioSource`) let the whole pipeline be tested in CI **without a GPU or a game**. Tests that need a GPU and a desktop session (real capture, hardware encoders) are marked `#[ignore]` with the reason, and run locally with `cargo nextest run --workspace --run-ignored all`.
 
 ## 3. Continuous integration
 
