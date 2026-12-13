@@ -80,6 +80,8 @@ debug = true
 
 - **NVENC session limit** on consumer GPUs: a single session for Spool, shared between buffer and recording.
 - **Exclusive fullscreen**: increasingly rare (DX12 *flip model*), but can prevent the overlay and some captures; document it and recommend borderless windowed mode when needed.
-- **Hybrid GPUs (laptops)**: capture and encoding run on the GPU that renders the game (the dedicated one: NVENC / AMF), as on a desktop. When the display is driven by the integrated GPU (Optimus without a MUX switch), WGC copies each frame from the iGPU to our device on the dedicated GPU: +2.6 ms of latency and no measurable FPS loss ([spike 1](../tools/spike-wgc/README.md)). The integrated GPU encoder (QSV) is only a fallback.
+- **Hybrid GPUs (laptops)**: capture and encoding run on the GPU that renders the game (the dedicated one: NVENC / AMF), as on a desktop ([ADR-0012](./adr/0012-capture-and-encode-on-the-game-gpu.md)). When the display is driven by the integrated GPU (Optimus without a MUX switch), WGC copies each frame to our device on the dedicated GPU: ~1 % of FPS and +2.6 ms of latency, whereas encoding on the integrated GPU (QSV) cost 14.6 % of FPS in a CPU-bound game. The integrated GPU encoder is only a fallback.
+- **WGC update rate**: the default `MinUpdateInterval` (16 ms) snaps to the display refresh grid, e.g. one frame every 20.8 ms (48 fps) on a 144 Hz display; each captured frame costs the game CPU and GPU time, so the interval must be set from the encoding frame rate and the refresh rate, no lower than needed.
+- **Independent flip**: a game in independent flip bypasses DWM, so monitor capture sees almost none of its frames (15 fps measured); capture the game window.
 - **Variable refresh rates (VRR, 144/240 Hz)**: capture at the target rate, not the display's.
 - **HDR**: poor handling produces washed-out clips; test on real HDR displays.

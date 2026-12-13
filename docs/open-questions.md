@@ -26,3 +26,4 @@ Decisions still to be made. Every settled question becomes an ADR (see [adr/](./
 | Q12 | Language | Everything in English: code, comments, commits, documentation; UI translated (EN + FR) | [ADR-0009](./adr/0009-technology-stack.md) |
 | Q14 | Versioning and release process | SemVer tags following the roadmap phases, GitHub Releases created by a tag-driven workflow, notes from Conventional Commits (git-cliff) | [ADR-0010](./adr/0010-versioning-and-releases.md) |
 | Q15 | Update checks and privacy | GitHub Releases manifest; automatic check opt-in, manual check always available; signed in-app install from the UI | [ADR-0011](./adr/0011-update-delivery.md) |
+| Q16 | GPU for capture and encoding on hybrid (laptop) systems | The GPU that renders the game (dedicated GPU); the integrated GPU encoder is only a fallback | [ADR-0012](./adr/0012-capture-and-encode-on-the-game-gpu.md) |

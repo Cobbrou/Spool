@@ -21,6 +21,7 @@ Every structural decision is recorded in a short ADR: context, decision, consequ
 | [0009](./0009-technology-stack.md) | Technology stack | Accepted |
 | [0010](./0010-versioning-and-releases.md) | Versioning and release automation | Accepted |
 | [0011](./0011-update-delivery.md) | Update checks and in-app updates through GitHub Releases | Accepted |
+| [0012](./0012-capture-and-encode-on-the-game-gpu.md) | Capture and encode on the GPU that renders the game | Accepted |
 
 ## Writing an ADR
 
