@@ -40,6 +40,8 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 
 ## Phase 0 — Foundations
 
+**Status**: done, closed on 2026-12-13: every exit criterion is met.
+
 **Goal**: reduce the major technical risks before building the product.
 
 ### Scope
@@ -67,6 +69,8 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 
 ## Phase 1 — MVP "Instant Replay" (`v0.1`)
 
+**Status**: in progress.
+
 **Goal**: the product's core. Install, play, press a key, get a clip. Windows only, no graphical UI (tray + config + CLI).
 
 ### Scope
@@ -77,6 +81,7 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 - Storage: STO-01
 - UX: UX-01, UX-02, UX-03, UX-07, UX-10, UX-14 (update check, opt-in)
 - Platform / privacy: PLT-01, PRV-01, PRV-02
+- Capture cost: bring the FPS impact of true 60 fps capture under 2 % (~9 % measured in phase 0 on a hybrid laptop, where WGC's default rate gives only ~52 frames/s and duplicated frames; see [spike-wgc](../tools/spike-wgc/README.md#phase-0-exit-criterion-power-budget-ecoqos-and-the-capture-rate)). Leads: a capture rate matched exactly to the encoding rate, discrete-GPU (MUX) mode, DXGI Desktop Duplication (CAP-03), measurements on desktop GPUs and a GPU-bound game
 - Documented TOML configuration, logs, minimal IPC (`spool clip`, `spool status`)
 
 ### Deliverables
@@ -85,7 +90,7 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 - Release `v0.1.0` ([ADR-0010](./adr/0010-versioning-and-releases.md))
 
 ### Exit criteria
-- Budgets in [performance.md](./performance.md) met on the reference setup (FPS impact < 2 %, 60 s save < 1 s).
+- Budgets in [performance.md](./performance.md) met on the reference setup (FPS impact < 2 % with every frame of a 60 fps clip captured, no duplicates; 60 s save < 1 s).
 - Tested on NVIDIA, AMD and Intel GPUs.
 - 8 h endurance test with no leak and no corrupted clip.
 - Works on at least 10 popular games, including 3 with kernel-level anti-cheat.

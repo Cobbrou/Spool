@@ -1,6 +1,6 @@
 # Technical architecture
 
-> Status: **accepted for phase 0.** Structural choices are recorded in the [ADRs](./adr/README.md); the riskiest ones are validated by phase 0 spikes before phase 1 starts.
+> Status: **accepted.** Structural choices are recorded in the [ADRs](./adr/README.md); the riskiest ones were validated by the phase 0 spikes ([`tools/`](../tools/)).
 
 ## 1. Overview
 
@@ -192,7 +192,7 @@ pub trait StorageBackend: Send + Sync {
 }
 ```
 
-These signatures are indicative; they will be refined during the phase 0 spikes.
+These signatures are indicative; they are settled in phase 1, when the spikes' code moves into the crates.
 
 ## 6. Daemon ↔ UI / CLI IPC
 

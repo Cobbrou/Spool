@@ -14,7 +14,7 @@ Guide for Claude (and any AI assistant) working on this repository.
 
 ## Current state
 
-**Phase 0 — foundations.** The Cargo workspace holds `spool-core` (empty), `spool-buffer` (replay buffer, spike 3), `spool-capture` and `spool-audio` (synthetic test sources only, for GPU-less tests) and the `tools/spike-wgc` prototype (spikes 1–4), with CI (`.github/workflows/ci.yml`); `tools/spike-tauri` (spike 5, Tauri + Svelte) lives outside the workspace. The other crates of the target layout are created when their first code lands. Next steps: the remaining phase 0 items listed in [docs/roadmap.md](./docs/roadmap.md#phase-0--foundations).
+**Phase 1 — MVP "Instant Replay"** (phase 0 closed on 2026-12-13). The Cargo workspace holds `spool-core` (empty), `spool-buffer` (replay buffer), `spool-capture` and `spool-audio` (synthetic test sources only, for GPU-less tests) and the `tools/spike-wgc` prototype (phase 0 spikes 1–4: WGC capture, zero-copy encoding, replay buffer, WASAPI audio), whose code moves into the crates during phase 1, with CI (`.github/workflows/ci.yml`); `tools/spike-tauri` (spike 5, Tauri + Svelte) lives outside the workspace. The other crates of the target layout are created when their first code lands. Scope, deliverables and exit criteria: [docs/roadmap.md](./docs/roadmap.md#phase-1--mvp-instant-replay-v01); measurements to build on: [tools/spike-wgc/README.md](./tools/spike-wgc/README.md).
 
 Before any task, read at least:
 - [docs/roadmap.md](./docs/roadmap.md) — which phase we are in and what is in scope;

@@ -1,6 +1,6 @@
 # Spool documentation
 
-> Project status: **phase 0 — foundations**. The Cargo workspace and CI exist; the technical spikes are next.
+> Project status: **phase 1 — MVP "Instant Replay"**. Phase 0 (foundations) is done: workspace, CI, technical spikes and synthetic test sources.
 
 ## Where to start?
 
