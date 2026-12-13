@@ -58,7 +58,15 @@ mod tests {
             let strings = Strings::new(lang);
             let mut args = FluentArgs::new();
             args.set("hotkey", "Alt+F10");
-            for id in ["tray-tooltip", "tray-save-clip", "tray-quit"] {
+            args.set("seconds", 30);
+            let ids = [
+                "tray-tooltip",
+                "tray-save-clip",
+                "tray-quit",
+                "clip-saved",
+                "clip-failed",
+            ];
+            for id in ids {
                 let text = strings.get(id, Some(&args));
                 assert_ne!(text, id, "{lang}: {id}");
                 assert!(!text.contains("{"), "{lang}: {text}");

@@ -119,9 +119,9 @@ The critical path uses **no** async runtime: dedicated threads communicate throu
 | `encode-audio` | Encodes audio tracks | Normal |
 | `buffer` | Owns the ring buffer, handles eviction | Normal |
 | `mux-writer` | Writes clips to disk | Low (I/O) |
-| `controller` | Owns the pipeline, runs saves and status requests one at a time | Normal |
+| `controller` | Owns the pipeline, runs saves and status requests one at a time, plays the "clip saved" sound and shows its toast | Normal |
 | `ipc`, `ipc-client` | Accepts local connections, one blocking thread per client (until the event stream needs `tokio`) | Normal |
-| `tokio` runtime | Game detection, sync, notifications, update check | Normal / low |
+| `tokio` runtime | Game detection, sync, update check | Normal / low |
 
 Principles:
 - **No allocation in the hot loop**: pre-allocated, recycled buffers (pools).

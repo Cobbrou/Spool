@@ -37,3 +37,10 @@ bitrate_kbps = 160
 [storage]
 # Where clips go, as <folder>\<game>\<YYYY-MM>\. Unset: Videos\Spool.
 # folder = 'D:\Clips'
+
+[feedback]
+# When a clip is saved, or cannot be: a sound (heard in the next clip when
+# system audio is on) and a Windows notification (hidden by Windows during
+# full-screen games).
+sound = true
+notification = true

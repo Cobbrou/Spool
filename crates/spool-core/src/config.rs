@@ -42,6 +42,7 @@ pub struct Config {
     pub video: Video,
     pub audio: Audio,
     pub storage: Storage,
+    pub feedback: Feedback,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -83,6 +84,14 @@ pub struct Storage {
     pub folder: Option<PathBuf>,
 }
 
+/// "Clip saved" feedback (UX-03).
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Feedback {
+    pub sound: bool,
+    pub notification: bool,
+}
+
 // The defaults below are the values of TEMPLATE (checked by a test).
 
 impl Default for Hotkeys {
@@ -121,6 +130,15 @@ impl Default for Audio {
             system: true,
             microphone: false,
             bitrate_kbps: 160,
+        }
+    }
+}
+
+impl Default for Feedback {
+    fn default() -> Self {
+        Self {
+            sound: true,
+            notification: true,
         }
     }
 }

@@ -14,6 +14,7 @@ use spool_core::config::Config;
 use spool_core::paths;
 use spool_ipc::{Request, Response, Server, Status};
 use spool_pipeline::{AudioSource, Pipeline, PipelineError, Target, VideoSettings};
+use spool_platform::Notifier;
 use tracing::{error, info, warn};
 
 /// The `<game>` folder of every clip. ponytail: fixed until game detection
@@ -44,12 +45,16 @@ pub fn run() -> anyhow::Result<()> {
     let server = Server::bind()?;
     let pipeline = pipeline_config(&config);
     let buffer_secs = config.buffer.length_secs;
+    let feedback = config.feedback.clone();
 
     let (commands, inbox) = mpsc::channel();
     let (started, start) = mpsc::sync_channel(1);
     let controller = thread::Builder::new()
         .name("controller".into())
-        .spawn(move || control(&pipeline, &folder, buffer_secs, &inbox, &started))?;
+        .spawn(move || {
+            let notifier = Notifier::new(feedback.sound, feedback.notification);
+            control(&pipeline, &folder, buffer_secs, &notifier, &inbox, &started);
+        })?;
     start
         .recv()
         .map_err(|_| anyhow!("the controller thread stopped unexpectedly"))??;
@@ -115,6 +120,7 @@ fn control(
     config: &spool_pipeline::Config,
     folder: &Path,
     buffer_secs: u32,
+    notifier: &Notifier,
     inbox: &Receiver<Command>,
     started: &SyncSender<Result<(), PipelineError>>,
 ) {
@@ -141,6 +147,7 @@ fn control(
                             path.display(),
                             length.as_secs_f64()
                         );
+                        notifier.clip_saved(&path, length);
                         Response::ClipSaved {
                             path,
                             duration_ms: u64::try_from(length.as_millis()).unwrap_or(u64::MAX),
@@ -149,6 +156,7 @@ fn control(
                     Err(e) => {
                         let message = format!("cannot save the clip: {e}");
                         error!("{message}");
+                        notifier.clip_failed(&e.to_string());
                         Response::Error { message }
                     }
                 }
