@@ -1,22 +1,31 @@
-//! The daemon on Windows: the controller thread owns the pipeline and saves
-//! clips; the main thread runs the tray icon and the hotkey.
+//! The daemon on Windows: the controller thread owns the pipeline and runs
+//! every request; the main thread runs the tray icon and the hotkey, the
+//! `ipc` thread the requests of `spool` and, later, the UI.
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, anyhow};
 use jiff::ZonedDateTime;
 use spool_core::config::Config;
 use spool_core::paths;
+use spool_ipc::{Request, Response, Server, Status};
 use spool_pipeline::{AudioSource, Pipeline, PipelineError, Target, VideoSettings};
 use tracing::{error, info, warn};
 
 /// The `<game>` folder of every clip. ponytail: fixed until game detection
 /// (GAM-*) names the game being played.
 const GAME: &str = "Desktop";
+
+/// What the controller thread is asked to do.
+enum Command {
+    /// Run a request; send the response if someone waits for it.
+    Request(Request, Option<Sender<Response>>),
+    Quit,
+}
 
 pub fn run() -> anyhow::Result<()> {
     let path = paths::config_file().context("cannot find the user's configuration folder")?;
@@ -31,27 +40,43 @@ pub fn run() -> anyhow::Result<()> {
             )
         })?,
     };
-    let length = Duration::from_secs(config.buffer.length_secs.into());
+    // First: a second spoold stops here, before it captures anything.
+    let server = Server::bind()?;
     let pipeline = pipeline_config(&config);
+    let buffer_secs = config.buffer.length_secs;
 
-    let (saves, requests) = mpsc::channel();
+    let (commands, inbox) = mpsc::channel();
     let (started, start) = mpsc::sync_channel(1);
     let controller = thread::Builder::new()
         .name("controller".into())
-        .spawn(move || control(&pipeline, &folder, length, &requests, &started))?;
+        .spawn(move || control(&pipeline, &folder, buffer_secs, &inbox, &started))?;
     start
         .recv()
         .map_err(|_| anyhow!("the controller thread stopped unexpectedly"))??;
 
-    // `saves` moves into the closure: once the loop is over, it is dropped
-    // and the controller stops the pipeline.
+    let ipc = commands.clone();
+    thread::Builder::new()
+        .name("ipc".into())
+        .spawn(move || server.serve(move |request| ask(&ipc, request)))?;
+
+    let hotkey = commands.clone();
     let result = spool_platform::run(&config.hotkeys.save_clip, move || {
-        let _ = saves.send(());
+        let _ = hotkey.send(Command::Request(Request::SaveClip, None));
     });
+    let _ = commands.send(Command::Quit);
     controller
         .join()
         .map_err(|_| anyhow!("the controller thread panicked"))?;
     Ok(result?)
+}
+
+/// Runs `request` on the controller thread and waits for its response.
+fn ask(commands: &Sender<Command>, request: Request) -> Response {
+    let (reply, response) = mpsc::channel();
+    let _ = commands.send(Command::Request(request, Some(reply)));
+    response.recv().unwrap_or_else(|_| Response::Error {
+        message: "spoold is stopping".into(),
+    })
 }
 
 fn pipeline_config(config: &Config) -> spool_pipeline::Config {
@@ -85,12 +110,12 @@ fn pipeline_config(config: &Config) -> spool_pipeline::Config {
 }
 
 /// The `controller` thread: starts the pipeline, reports how it went, then
-/// saves a clip per request until the requests stop.
+/// runs the requests one at a time until [`Command::Quit`].
 fn control(
     config: &spool_pipeline::Config,
     folder: &Path,
-    length: Duration,
-    requests: &Receiver<()>,
+    buffer_secs: u32,
+    inbox: &Receiver<Command>,
     started: &SyncSender<Result<(), PipelineError>>,
 ) {
     let pipeline = match Pipeline::start(config) {
@@ -101,15 +126,46 @@ fn control(
         }
     };
     let _ = started.send(Ok(()));
-    info!("replay buffer on: {} s", length.as_secs());
-    while requests.recv().is_ok() {
-        match save(&pipeline, folder, length) {
-            Ok((path, length)) => info!(
-                "clip saved: {} ({:.1} s)",
-                path.display(),
-                length.as_secs_f64()
-            ),
-            Err(e) => error!("cannot save the clip: {e}"),
+    let since = Instant::now();
+    info!("replay buffer on: {buffer_secs} s");
+    for command in inbox {
+        let Command::Request(request, reply) = command else {
+            break;
+        };
+        let response = match request {
+            Request::SaveClip => {
+                match save(&pipeline, folder, Duration::from_secs(buffer_secs.into())) {
+                    Ok((path, length)) => {
+                        info!(
+                            "clip saved: {} ({:.1} s)",
+                            path.display(),
+                            length.as_secs_f64()
+                        );
+                        Response::ClipSaved {
+                            path,
+                            duration_ms: u64::try_from(length.as_millis()).unwrap_or(u64::MAX),
+                        }
+                    }
+                    Err(e) => {
+                        let message = format!("cannot save the clip: {e}");
+                        error!("{message}");
+                        Response::Error { message }
+                    }
+                }
+            }
+            Request::GetStatus => Response::Status(Status {
+                uptime_secs: since.elapsed().as_secs(),
+                buffer_secs,
+                skipped_frames: pipeline.skipped_frames(),
+                clips_folder: folder.to_owned(),
+            }),
+            // Answered by the IPC server itself.
+            Request::Hello { .. } => Response::Error {
+                message: "unexpected hello".into(),
+            },
+        };
+        if let Some(reply) = reply {
+            let _ = reply.send(response);
         }
     }
     let skipped = pipeline.skipped_frames();

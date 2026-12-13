@@ -119,7 +119,9 @@ The critical path uses **no** async runtime: dedicated threads communicate throu
 | `encode-audio` | Encodes audio tracks | Normal |
 | `buffer` | Owns the ring buffer, handles eviction | Normal |
 | `mux-writer` | Writes clips to disk | Low (I/O) |
-| `tokio` runtime | IPC, game detection, hotkeys, sync, notifications, update check | Normal / low |
+| `controller` | Owns the pipeline, runs saves and status requests one at a time | Normal |
+| `ipc`, `ipc-client` | Accepts local connections, one blocking thread per client (until the event stream needs `tokio`) | Normal |
+| `tokio` runtime | Game detection, sync, notifications, update check | Normal / low |
 
 Principles:
 - **No allocation in the hot loop**: pre-allocated, recycled buffers (pools).
@@ -196,11 +198,11 @@ These signatures are indicative; they are settled in phase 1, when the spikes' c
 
 ## 6. Daemon ↔ UI / CLI IPC
 
-- **Transport**: named pipe on Windows, Unix socket on Linux/macOS (`interprocess` crate), access restricted to the current user.
-- **Protocol**: versioned, length-prefixed JSON messages (readable, debuggable); schema shared in `spool-ipc`. Request/response plus an event stream (clip saved, upload progress, game detected…).
-- **Versioning**: handshake with a protocol version; the UI cleanly refuses an incompatible daemon.
+- **Transport**: named pipe on Windows (`\\.\pipe\spool-<user>.pipe`, DACL granting access to its owner only, remote clients rejected, first instance only: a second daemon cannot bind), Unix socket on Linux/macOS (`$XDG_RUNTIME_DIR/spool-<user>.sock`, mode 0600), via the `interprocess` crate.
+- **Protocol**: versioned JSON messages (readable, debuggable), each prefixed with its length (`u32` little-endian, 1 MiB at most); schema shared in `spool-ipc`. Request/response plus an event stream (clip saved, upload progress, game detected…).
+- **Versioning**: every connection starts with `Hello { protocol }`; the daemon answers with its protocol and version, or an error, and each side refuses a protocol it does not speak.
 
-Example commands: `SaveClip { duration }`, `StartRecording`, `StopRecording`, `GetStatus`, `ReloadConfig`, `AddMarker`, `CheckForUpdate`, `SubscribeEvents`.
+Implemented: `SaveClip`, `GetStatus` (`spool clip`, `spool status`). Planned: `SaveClip { duration }`, `StartRecording`, `StopRecording`, `ReloadConfig`, `AddMarker`, `CheckForUpdate`, `SubscribeEvents`.
 
 ## 7. Data and files
 
