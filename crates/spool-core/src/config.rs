@@ -65,9 +65,62 @@ pub struct Video {
     pub width: u32,
     pub height: u32,
     pub fps: u32,
+    pub quality: Quality,
+    pub rate_control: RateControl,
+    /// `Quality::Custom` only.
     pub bitrate_kbps: u32,
+    /// `Quality::Custom` only.
+    pub qp: u8,
     pub adapter: u32,
     pub min_update_interval_ms: Option<u32>,
+}
+
+/// Quality preset (ENC-08).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Quality {
+    Low,
+    Medium,
+    High,
+    Ultra,
+    Custom,
+}
+
+/// Rate control mode (ENC-08).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RateControl {
+    Cbr,
+    Vbr,
+    Cqp,
+}
+
+impl Video {
+    /// Average bitrate of CBR and VBR, in kb/s: the preset's bits per pixel
+    /// times the pixels per second, or `bitrate_kbps` when custom.
+    pub fn target_kbps(&self) -> u32 {
+        // Bits per 100 pixels: 1080p60 gets about 6, 12, 20 and 30 Mb/s.
+        let per_100_pixels: u64 = match self.quality {
+            Quality::Low => 5,
+            Quality::Medium => 10,
+            Quality::High => 16,
+            Quality::Ultra => 24,
+            Quality::Custom => return self.bitrate_kbps,
+        };
+        let pixels = u64::from(self.width) * u64::from(self.height) * u64::from(self.fps);
+        u32::try_from(pixels * per_100_pixels / 100_000).unwrap_or(u32::MAX)
+    }
+
+    /// Quantizer of CQP: the preset's, or `qp` when custom.
+    pub fn target_qp(&self) -> u8 {
+        match self.quality {
+            Quality::Low => 30,
+            Quality::Medium => 26,
+            Quality::High => 22,
+            Quality::Ultra => 18,
+            Quality::Custom => self.qp,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -131,7 +184,10 @@ impl Default for Video {
             width: 1920,
             height: 1080,
             fps: 60,
+            quality: Quality::High,
+            rate_control: RateControl::Vbr,
             bitrate_kbps: 20_000,
+            qp: 22,
             adapter: 0,
             min_update_interval_ms: None,
         }
@@ -227,6 +283,27 @@ mod tests {
         assert_eq!(config.buffer.length_secs, 60);
         assert_eq!(config.buffer.max_memory_mb, 512);
         assert_eq!(config.video, Video::default());
+    }
+
+    #[test]
+    fn presets_scale_with_the_pixel_rate() {
+        let video = Video::default();
+        assert_eq!(video.target_kbps(), 19_906);
+        let ultra_720p30 = Video {
+            width: 1280,
+            height: 720,
+            fps: 30,
+            quality: Quality::Ultra,
+            ..video.clone()
+        };
+        assert_eq!(ultra_720p30.target_kbps(), 6635);
+        let custom = Video {
+            quality: Quality::Custom,
+            bitrate_kbps: 7000,
+            qp: 40,
+            ..video
+        };
+        assert_eq!((custom.target_kbps(), custom.target_qp()), (7000, 40));
     }
 
     #[test]

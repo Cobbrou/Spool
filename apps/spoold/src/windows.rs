@@ -10,10 +10,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, anyhow};
 use jiff::ZonedDateTime;
-use spool_core::config::Config;
+use spool_core::config::{self, Config};
 use spool_core::paths;
 use spool_ipc::{Request, Response, Server, Status};
-use spool_pipeline::{AudioSource, Pipeline, PipelineError, Target, VideoSettings};
+use spool_pipeline::{AudioSource, Pipeline, PipelineError, RateControl, Target, VideoSettings};
 use spool_platform::Notifier;
 use tracing::{error, info, warn};
 
@@ -115,7 +115,11 @@ fn pipeline_config(config: &Config) -> spool_pipeline::Config {
             width: video.width,
             height: video.height,
             fps: video.fps,
-            bitrate: i64::from(video.bitrate_kbps) * 1000,
+            rate: match video.rate_control {
+                config::RateControl::Cbr => RateControl::Cbr(i64::from(video.target_kbps()) * 1000),
+                config::RateControl::Vbr => RateControl::Vbr(i64::from(video.target_kbps()) * 1000),
+                config::RateControl::Cqp => RateControl::Cqp(video.target_qp()),
+            },
         },
         min_update_interval: video
             .min_update_interval_ms

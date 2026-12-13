@@ -5,12 +5,13 @@
 //! copy between devices). Each frame is converted BGRA → NV12 by
 //! [`Nv12Converter`] straight into a surface of FFmpeg's pool, which goes to
 //! the encoder of the device's GPU as is (`h264_nvenc`, `h264_amf`) or mapped
-//! without copy into a derived QSV pool (`h264_qsv`). CBR, 1 s GOP, no B-frames, SPS/PPS in the
-//! stream parameters: packets can be cut on any keyframe and remuxed.
+//! without copy into a derived QSV pool (`h264_qsv`). CBR, VBR or CQP (ENC-08),
+//! 1 s GOP, no B-frames, SPS/PPS in the stream parameters: packets can be cut
+//! on any keyframe and remuxed.
 //!
 //! The frame, the mapped frame and the packet are allocated once and reused.
 
-use std::ffi::{CStr, c_void};
+use std::ffi::{CStr, CString, c_void};
 use std::ptr::{self, NonNull};
 
 use rsmpeg::avcodec::{AVCodec, AVCodecContext, AVCodecParameters, AVPacket};
@@ -31,6 +32,10 @@ pub enum EncodeError {
     Size { width: u32, height: u32 },
     #[error("invalid frame rate: it must be at least 1 fps")]
     Fps,
+    #[error("invalid bitrate: it must be at least 1 kb/s")]
+    Bitrate,
+    #[error("invalid quantizer {0}: it must be between 0 and 51")]
+    Qp(u8),
     #[error(
         "this GPU (PCI vendor {vendor:#06x}) has no supported hardware encoder: Spool needs an NVIDIA, AMD or Intel GPU, check the `adapter` setting"
     )]
@@ -61,8 +66,30 @@ pub struct Settings {
     pub height: u32,
     /// Constant frame rate; the time base is 1/fps, one tick per frame.
     pub fps: u32,
-    /// Constant bitrate, in bits per second.
-    pub bitrate: i64,
+    pub rate: RateControl,
+}
+
+/// Rate control (ENC-08).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RateControl {
+    /// Constant bitrate, in bits per second: the steadiest buffer size.
+    Cbr(i64),
+    /// Variable bitrate: this average, in bits per second, with peaks up to
+    /// 1.5 times it on busy scenes.
+    Vbr(i64),
+    /// Constant quantizer, 0 (best) to 51: constant quality, unbounded size.
+    Cqp(u8),
+}
+
+impl RateControl {
+    /// Target and maximum bitrates, in bits per second; 0 for CQP.
+    fn bitrates(self) -> (i64, i64) {
+        match self {
+            Self::Cbr(bitrate) => (bitrate, bitrate),
+            Self::Vbr(bitrate) => (bitrate, bitrate.saturating_mul(3) / 2),
+            Self::Cqp(_) => (0, 0),
+        }
+    }
 }
 
 impl Settings {
@@ -72,6 +99,13 @@ impl Settings {
         let even = |n: u32| n > 0 && n.is_multiple_of(2) && i32::try_from(n).is_ok();
         if !even(width) || !even(height) {
             return Err(EncodeError::Size { width, height });
+        }
+        match self.rate {
+            RateControl::Cbr(bitrate) | RateControl::Vbr(bitrate) if bitrate < 1000 => {
+                return Err(EncodeError::Bitrate);
+            }
+            RateControl::Cqp(qp) if qp > 51 => return Err(EncodeError::Qp(qp)),
+            _ => {}
         }
         match i32::try_from(self.fps) {
             Ok(fps) if fps > 0 => Ok(fps),
@@ -180,8 +214,9 @@ impl HwEncoder {
             width,
             height,
             fps,
-            bitrate,
+            rate,
         } = *settings;
+        let (bitrate, max_rate) = rate.bitrates();
         let vendor = Vendor::of(device)?;
         let encoder = vendor.name();
         let qsv = vendor == Vendor::Intel;
@@ -269,9 +304,15 @@ impl HwEncoder {
         // SAFETY: plain field writes on an allocated, not yet opened context.
         unsafe {
             let c = codec.as_mut_ptr();
-            // CBR: maxrate = bitrate, 1 s of buffer.
-            (*c).rc_max_rate = bitrate;
-            (*c).rc_buffer_size = i32::try_from(bitrate).unwrap_or(i32::MAX);
+            // 1 s of buffer at the peak rate. QSV picks its mode from these:
+            // CBR when max = target, VBR when above, CQP with QSCALE (NVENC
+            // warns about global_quality, AMF ignores it: they take options).
+            (*c).rc_max_rate = max_rate;
+            (*c).rc_buffer_size = i32::try_from(max_rate).unwrap_or(i32::MAX);
+            if let (true, RateControl::Cqp(qp)) = (qsv, rate) {
+                (*c).flags |= ffi::AV_CODEC_FLAG_QSCALE as i32;
+                (*c).global_quality = i32::from(qp) * ffi::FF_QP2LAMBDA as i32;
+            }
             // What the converter produces.
             (*c).colorspace = ffi::AVCOL_SPC_BT709;
             (*c).color_primaries = ffi::AVCOL_PRI_BT709;
@@ -283,11 +324,31 @@ impl HwEncoder {
         }
         codec.set_hw_frames_ctx(qsv_frames.clone().unwrap_or_else(|| d3d_frames.clone()));
 
-        let options = match vendor {
-            Vendor::Nvidia => AVDictionary::new(c"preset", c"p4", 0).set(c"rc", c"cbr", 0),
-            Vendor::Amd => AVDictionary::new(c"usage", c"lowlatency", 0).set(c"rc", c"cbr", 0),
+        let mut options = match vendor {
+            Vendor::Nvidia => AVDictionary::new(c"preset", c"p4", 0),
+            Vendor::Amd => AVDictionary::new(c"usage", c"lowlatency", 0),
+            // QSV takes its mode from the context fields above.
             Vendor::Intel => AVDictionary::new(c"preset", c"veryfast", 0),
         };
+        let (rc, qp_keys): (Option<&CStr>, &[&CStr]) = match (vendor, rate) {
+            (Vendor::Intel, _) => (None, &[]),
+            (_, RateControl::Cbr(_)) => (Some(c"cbr"), &[]),
+            (Vendor::Nvidia, RateControl::Vbr(_)) => (Some(c"vbr"), &[]),
+            (_, RateControl::Vbr(_)) => (Some(c"vbr_peak"), &[]),
+            (Vendor::Nvidia, RateControl::Cqp(_)) => (Some(c"constqp"), &[c"qp"]),
+            // No B-frames: no qp_b.
+            (_, RateControl::Cqp(_)) => (Some(c"cqp"), &[c"qp_i", c"qp_p"]),
+        };
+        if let Some(rc) = rc {
+            options = options.set(c"rc", rc, 0);
+        }
+        if let RateControl::Cqp(qp) = rate {
+            // Digits hold no NUL: CString::new cannot fail.
+            let qp = CString::new(qp.to_string()).unwrap_or_default();
+            for key in qp_keys {
+                options = options.set(key, &qp, 0);
+            }
+        }
         codec
             .open(Some(options))
             .map_err(|source| EncodeError::Open { encoder, source })?;
@@ -453,7 +514,7 @@ mod tests {
             width: 320,
             height: 180,
             fps: FPS,
-            bitrate: 2_000_000,
+            rate: RateControl::Cbr(2_000_000),
         }
     }
 
@@ -502,11 +563,26 @@ mod tests {
             let s = Settings { fps, ..settings() };
             assert!(matches!(s.check(), Err(EncodeError::Fps)));
         }
+        for (rate, error) in [
+            (RateControl::Cbr(999), "bitrate"),
+            (RateControl::Vbr(0), "bitrate"),
+            (RateControl::Cqp(52), "quantizer 52"),
+        ] {
+            let s = Settings { rate, ..settings() };
+            assert!(s.check().unwrap_err().to_string().contains(error));
+        }
         assert_eq!(settings().check().unwrap(), 60);
     }
 
-    /// Encodes 2 s on every adapter of this machine that has a hardware
-    /// encoder; at least one must.
+    #[test]
+    fn vbr_peaks_at_one_and_a_half_times_its_average() {
+        assert_eq!(RateControl::Cbr(8000).bitrates(), (8000, 8000));
+        assert_eq!(RateControl::Vbr(8000).bitrates(), (8000, 12000));
+        assert_eq!(RateControl::Cqp(23).bitrates(), (0, 0));
+    }
+
+    /// Encodes 2 s, in each rate control mode, on every adapter of this
+    /// machine that has a hardware encoder; at least one must.
     #[test]
     #[ignore = "needs a GPU with a hardware encoder and FFmpeg's DLLs"]
     fn encodes_with_the_hardware_encoders_present() {
@@ -517,12 +593,24 @@ mod tests {
             };
             // A size other than the output's: the converter scales.
             let input = bgra_texture(&device, 640, 360);
-            // Software adapters (Basic Render) have no encoder.
-            if let Ok(mut encoder) = HwEncoder::new(&device, &settings()) {
+            let mut sizes = Vec::new();
+            for rate in [
+                RateControl::Cbr(2_000_000),
+                RateControl::Vbr(2_000_000),
+                RateControl::Cqp(10),
+                RateControl::Cqp(45),
+            ] {
+                // Software adapters (Basic Render) have no encoder.
+                let Ok(mut encoder) = HwEncoder::new(&device, &Settings { rate, ..settings() })
+                else {
+                    break;
+                };
                 let name = encoder.name();
                 let mut packets = Vec::new();
+                let mut bytes = 0;
                 let mut out = |p: EncodedPacket<'_>| {
                     assert!(!p.data.is_empty());
+                    bytes += p.data.len();
                     packets.push((p.pts, p.dts, p.keyframe));
                 };
                 for pts in 0..2 * i64::from(FPS) {
@@ -530,7 +618,7 @@ mod tests {
                 }
                 encoder.flush(&mut out).unwrap();
 
-                assert_eq!(packets.len(), 2 * FPS as usize, "{name}");
+                assert_eq!(packets.len(), 2 * FPS as usize, "{name} {rate:?}");
                 assert!(packets[0].2, "{name}: starts on a keyframe");
                 let keyframes: Vec<i64> = packets.iter().filter(|p| p.2).map(|p| p.0).collect();
                 assert_eq!(keyframes, [0, i64::from(FPS)], "{name}: 1 s GOP");
@@ -541,10 +629,15 @@ mod tests {
                         .all(|w| w[0].0 < w[1].0 && w[0].1 < w[1].1)
                 );
                 assert!(!encoder.parameters().extradata.is_null(), "{name}: SPS/PPS");
-                opened.push(format!("{name} on adapter {adapter}"));
+                opened.push(format!("{name} {rate:?} on adapter {adapter}: {bytes} B"));
+                sizes.push(bytes);
+            }
+            // The quantizer reaches the encoder: a low one costs more bytes.
+            if let [_, _, fine, coarse] = sizes[..] {
+                assert!(fine > 2 * coarse, "{fine} B at QP 10, {coarse} B at QP 45");
             }
         }
-        eprintln!("encoded with: {opened:?}");
+        eprintln!("encoded with: {opened:#?}");
         assert!(!opened.is_empty(), "no hardware encoder opened");
     }
 }

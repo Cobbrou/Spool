@@ -18,8 +18,20 @@ max_memory_mb = 512
 width = 1920
 height = 1080
 fps = 60
-# Constant bitrate, in kb/s.
+# Picture quality: "low", "medium", "high" or "ultra", scaled to the size
+# and fps above (high: about 20 Mb/s at 1080p60); "custom" takes
+# bitrate_kbps or qp below.
+quality = "high"
+# How the encoder spends its bits:
+# - "vbr": more on busy scenes, up to 1.5 times the average;
+# - "cbr": a constant bitrate, the steadiest memory use;
+# - "cqp": a constant quality whatever the size: on busy scenes the buffer
+#   may hit max_memory_mb and keep less than length_secs.
+rate_control = "vbr"
+# With quality = "custom": the average bitrate of vbr and cbr, in kb/s...
 bitrate_kbps = 20000
+# ...and the quantizer of cqp, from 0 (best, biggest) to 51.
+qp = 22
 # The GPU that captures and encodes (DXGI adapter index): pick the one that
 # renders your games.
 adapter = 0

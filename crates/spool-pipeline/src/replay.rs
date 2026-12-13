@@ -25,7 +25,7 @@ use tracing::{info, warn};
 
 pub use spool_audio::wasapi::Endpoint as AudioSource;
 pub use spool_capture::wgc::Target;
-pub use spool_encode::ffmpeg::Settings as VideoSettings;
+pub use spool_encode::ffmpeg::{RateControl, Settings as VideoSettings};
 
 use crate::{HNS, TimeBase, audio_clip, rescale};
 
@@ -268,12 +268,12 @@ fn run_video(
     let mut encoder = HwEncoder::new(&device, &config.video)?;
     let s = &config.video;
     info!(
-        "video: {} {}x{} at {} fps, {} kb/s",
+        "video: {} {}x{} at {} fps, {:?}",
         encoder.name(),
         s.width,
         s.height,
         s.fps,
-        s.bitrate / 1000
+        s.rate
     );
     let _ = ready.send(Opened {
         parameters: encoder.parameters().clone(),
@@ -428,7 +428,7 @@ mod tests {
                 width: 1280,
                 height: 720,
                 fps: 60,
-                bitrate: 8_000_000,
+                rate: RateControl::Vbr(8_000_000),
             },
             min_update_interval: None,
             audio: vec![AudioSource::System],
