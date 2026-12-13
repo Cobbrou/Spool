@@ -52,7 +52,7 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 - [x] Cargo workspace (`spool-core`), shared lints, `rustfmt.toml`, `clippy.toml`, `deny.toml`; the other crates are added when their first code lands
 - [x] CI: fmt, clippy, tests, MSRV, `cargo deny` on Windows and Linux ([`ci.yml`](../.github/workflows/ci.yml))
 - [x] **Spike 1** — Capture: WGC → D3D11 texture, per-frame cost measured ([`tools/spike-wgc`](../tools/spike-wgc/README.md): ~0.3 ms CPU per frame, no measurable FPS loss in game; a GPU-bound game remains to be measured with spike 2)
-- [ ] **Spike 2** — Encoding: D3D11 texture → FFmpeg (NVENC/AMF/QSV) zero-copy → MP4 file
+- [ ] **Spike 2** — Encoding: D3D11 texture → FFmpeg (NVENC/AMF/QSV) zero-copy → MP4 file ([`tools/spike-wgc`](../tools/spike-wgc/README.md#spike-2--d3d11-texture--ffmpeg-hardware-encoder--mp4): zero-copy confirmed with NVENC and QSV, ~1 ms CPU per frame; in-game measurement pending, AMF untested)
 - [ ] **Spike 3** — Buffer: packet ring buffer + clip remux without re-encoding
 - [ ] **Spike 4** — Audio: WASAPI loopback + microphone, synchronized with video
 - [ ] **Spike 5** — UI: Tauri 2 + Svelte, local MP4 playback, memory usage measured

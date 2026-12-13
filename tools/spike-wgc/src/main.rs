@@ -19,6 +19,9 @@ fn main() -> anyhow::Result<()> {
 
 #[cfg(windows)]
 mod imp {
+    #[cfg(feature = "encode")]
+    mod encode;
+
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
@@ -30,7 +33,8 @@ mod imp {
     use windows::Win32::Foundation::{FILETIME, HMODULE, POINT};
     use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
     use windows::Win32::Graphics::Direct3D11::{
-        D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC,
+        D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+        D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC,
         D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
     };
     use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIDevice, IDXGIFactory1};
@@ -49,6 +53,11 @@ mod imp {
         seconds: u64,
         adapter: u32,
         window: Option<String>,
+        /// FFmpeg encoder name (spike 2), e.g. h264_nvenc, h264_qsv, h264_amf.
+        encode: Option<String>,
+        output: String,
+        fps: u32,
+        bitrate_mbps: i64,
     }
 
     fn parse_args() -> Result<Args> {
@@ -56,6 +65,10 @@ mod imp {
             seconds: 10,
             adapter: 0,
             window: None,
+            encode: None,
+            output: "spike.mp4".into(),
+            fps: 60,
+            bitrate_mbps: 20,
         };
         let mut it = std::env::args().skip(1);
         while let Some(flag) = it.next() {
@@ -64,10 +77,20 @@ mod imp {
                 "--seconds" => args.seconds = value()?.parse()?,
                 "--adapter" => args.adapter = value()?.parse()?,
                 "--window" => args.window = Some(value()?),
+                "--encode" => args.encode = Some(value()?),
+                "--output" => args.output = value()?,
+                "--fps" => args.fps = value()?.parse()?,
+                "--bitrate" => args.bitrate_mbps = value()?.parse()?,
                 _ => bail!(
-                    "unknown argument {flag}\nusage: spike-wgc [--seconds N] [--adapter I] [--window \"exact title\"]"
+                    "unknown argument {flag}\nusage: spike-wgc [--seconds N] [--adapter I] [--window \"exact title\"] \
+                     [--encode h264_nvenc|h264_qsv|h264_amf [--output spike.mp4] [--fps 60] [--bitrate 20]]"
                 ),
             }
+        }
+        if args.encode.is_some() && cfg!(not(feature = "encode")) {
+            bail!(
+                "--encode needs the `encode` feature: cargo run -p spike-wgc --release --features encode"
+            );
         }
         Ok(args)
     }
@@ -118,7 +141,8 @@ mod imp {
                 &adapter,
                 D3D_DRIVER_TYPE_UNKNOWN,
                 HMODULE::default(),
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                // Video support: NV12 textures and the video processor (spike 2).
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
                 None,
                 D3D11_SDK_VERSION,
                 Some(&mut device),
@@ -209,7 +233,9 @@ mod imp {
                             s.size_changes += 1;
                         }
                         let own = D3D11_TEXTURE2D_DESC {
-                            BindFlags: 0,
+                            // Input of the video processor (spike 2).
+                            BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0)
+                                as u32,
                             MiscFlags: 0,
                             CPUAccessFlags: 0,
                             ..desc
@@ -239,10 +265,58 @@ mod imp {
             }),
         )?;
 
+        #[cfg(feature = "encode")]
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        #[cfg(feature = "encode")]
+        let encoder = match &args.encode {
+            Some(name) => {
+                // The encoder (and QSV's runtime) use the immediate context from
+                // their own threads.
+                let multithread: windows::Win32::Graphics::Direct3D11::ID3D11Multithread = state
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("state poisoned"))?
+                    .device
+                    .cast()?;
+                // SAFETY: plain flag on a valid device.
+                let _ = unsafe { multithread.SetMultithreadProtected(true) };
+                let settings = encode::Settings {
+                    encoder: name.clone(),
+                    output: args.output.clone(),
+                    fps: args.fps,
+                    bitrate: args.bitrate_mbps * 1_000_000,
+                    // NV12 needs even dimensions.
+                    width: size.Width as u32 & !1,
+                    height: size.Height as u32 & !1,
+                };
+                println!(
+                    "encoding with {name}: {}x{} @ {} fps, {} Mb/s CBR -> {}",
+                    settings.width, settings.height, args.fps, args.bitrate_mbps, args.output
+                );
+                Some(encode::spawn(
+                    Arc::clone(&state),
+                    Arc::clone(&stop),
+                    settings,
+                )?)
+            }
+            None => None,
+        };
+
         let cpu_before = process_cpu()?;
         let wall = Instant::now();
         session.StartCapture()?;
         std::thread::sleep(Duration::from_secs(args.seconds));
+        #[cfg(feature = "encode")]
+        let encode_stats = match encoder {
+            Some(handle) => {
+                stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                Some(
+                    handle
+                        .join()
+                        .map_err(|_| anyhow::anyhow!("encode thread panicked"))??,
+                )
+            }
+            None => None,
+        };
         session.Close()?;
         pool.Close()?;
         let wall = wall.elapsed();
@@ -252,9 +326,46 @@ mod imp {
             .lock()
             .map_err(|_| anyhow::anyhow!("frame callback panicked"))?;
         report(&s, wall, cpu);
+        #[cfg(feature = "encode")]
+        if let Some(e) = encode_stats {
+            report_encode(&e, &args);
+        }
         Ok(())
     }
 
+    #[cfg(feature = "encode")]
+    fn report_encode(e: &encode::Stats, args: &Args) {
+        let secs = e.duration.as_secs_f64();
+        println!(
+            "--- encode ({})",
+            args.encode.as_deref().unwrap_or_default()
+        );
+        println!(
+            "ticks:                 {} ({:.1}/s), skipped {}, before first frame {}",
+            e.ticks,
+            e.ticks as f64 / secs,
+            e.skipped_ticks,
+            e.no_frame_ticks
+        );
+        println!(
+            "tick CPU (us):         {}  (convert + submit + receive + mux)",
+            percentiles(&e.tick_us)
+        );
+        let tick_ms = e.tick_us.iter().sum::<f64>() / 1000.0;
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        println!(
+            "tick CPU total:        {:.3} % of all {cores} cores ({tick_ms:.0} ms)",
+            tick_ms / 1000.0 / secs / cores as f64 * 100.0
+        );
+        println!(
+            "packets:               {} ({} keyframes), {:.1} MB, {:.2} Mb/s",
+            e.packets,
+            e.keyframes,
+            e.bytes as f64 / 1e6,
+            e.bytes as f64 * 8.0 / secs / 1e6
+        );
+        println!("output:                {}", args.output);
+    }
     /// Kernel + user CPU time of this process.
     fn process_cpu() -> Result<Duration> {
         let (mut c, mut e, mut k, mut u) = (

@@ -1,4 +1,4 @@
-# Spike 1 — Windows.Graphics.Capture → D3D11 texture
+# Spikes 1 and 2 — WGC capture → D3D11 texture → hardware encoder
 
 Phase 0 throwaway prototype ([roadmap](../../docs/roadmap.md#phase-0--foundations)). Question: what does WGC capture cost per frame, and does it keep frames on the GPU?
 
@@ -58,3 +58,58 @@ The differences are within run-to-run noise: **capture alone costs no measurable
 
 - The Sims 4 is light on the GPU (~1.7 ms GPU busy per frame): a GPU-bound game, where capture and copy compete with the game for the GPU, still has to be measured, together with spike 2 (encoding).
 - One machine only (laptop, hybrid GPUs); desktop GPUs from the three vendors come with the phase 1 hardware matrix.
+
+---
+
+# Spike 2 — D3D11 texture → FFmpeg hardware encoder → MP4
+
+Question: can the captured texture reach NVENC / QSV / AMF through FFmpeg without ever leaving the GPU, at a constant frame rate, and at what cost? Code: [`src/imp/encode.rs`](./src/imp/encode.rs), behind the `encode` feature.
+
+What it adds to spike 1:
+
+1. an FFmpeg `D3D11VA` device context that **wraps the capture device** (no second device, no copy between devices) and an NV12 frame pool on it;
+2. an `encode-video` thread ticking at a **constant frame rate**: each tick converts the latest captured texture (duplicated when no new frame arrived) BGRA → NV12 BT.709 limited range with `ID3D11VideoProcessor`, straight into a pool surface;
+3. the surface goes to the encoder as is (`h264_nvenc`, `h264_amf`: D3D11 frames) or mapped without copy into a derived QSV frame pool (`h264_qsv`);
+4. CBR, 1 s GOP, no B-frames; packets muxed into an MP4 with `+faststart`.
+
+## Usage
+
+```powershell
+.\tools\fetch-ffmpeg.ps1                      # once: pinned FFmpeg + libclang into .ffmpeg\
+cargo build -p spike-wgc --release --features encode
+$env:PATH = "$PWD\.ffmpeg\bin;$env:PATH"
+.\target\release\spike-wgc.exe --adapter 1 --encode h264_nvenc --output nvenc.mp4 [--fps 60] [--bitrate 20]
+.\target\release\spike-wgc.exe --adapter 0 --encode h264_qsv --output qsv.mp4
+```
+
+The encoder must run on the adapter of the D3D11 device: NVENC needs the NVIDIA adapter, QSV the Intel one.
+
+## Results
+
+Same machine as spike 1. 1080p60, 20 Mb/s CBR, 5 s of the desktop (monitor capture).
+
+| Date | Adapter | Encoder | Ticks/s | Skipped ticks | Tick CPU p50 / p99 (µs) | Tick CPU total | Output |
+|---|---|---|---|---|---|---|---|
+| 2026-12-13 | 1 — RTX 4060 | `h264_nvenc` | 60.2 | 0 | 962 / 1755 | 0.34 % | H.264 Main, 60 fps CFR, 18.9 Mb/s, 1 keyframe/s, BT.709 tv range |
+| 2026-12-13 | 0 — Iris Xe | `h264_qsv` | 60.2 | 0 | 929 / 1703 | 0.35 % | H.264 High, 60 fps CFR, 19.2 Mb/s, 1 keyframe/s, BT.709 tv range |
+
+The tick CPU covers conversion, submission, packet retrieval and the MP4 write (file I/O on the same thread, unlike the target pipeline). Both files were checked with `ffprobe` and by extracting a frame: correct colours, no green or washed-out picture.
+
+## Findings so far
+
+- **Zero-copy works** with FFmpeg 8.1 on both vendors present: the frame goes capture → our texture → NV12 surface → encoder without any CPU copy. NVENC takes D3D11 frames directly; QSV through `av_hwframe_map` onto a derived QSV pool (no copy either).
+- The D3D11 device needs `D3D11_CREATE_DEVICE_VIDEO_SUPPORT` (NV12 surfaces, video processor).
+- **NV12 texture arrays bound as render targets fail** (`E_INVALIDARG`, NVIDIA and Intel): FFmpeg's pool must be dynamic (`initial_pool_size = 0`), one texture per surface, reused after warm-up.
+- The CFR tick loop held 60.2 ticks/s with no skipped tick.
+- `hwcontext_d3d11va.h` is not in rusty_ffmpeg's bindings: the two structs are declared by hand.
+- Tooling: rsmpeg 0.18 pins bindgen 0.71, which generates opaque `AVFormatContext` with libclang ≥ 22; `fetch-ffmpeg.ps1` therefore pins libclang 18. To revisit when rsmpeg moves to a newer bindgen.
+- rsmpeg allocates an `AVPacket` per `receive_packet`: the real pipeline must reuse packets (no per-frame allocation, performance.md §2.2).
+
+## Still to measure (needs a game)
+
+Game FPS and 1 % lows with PresentMon, without capture, with NVENC (RTX, capture crossing GPUs) and with QSV (Iris Xe, everything on the display GPU):
+
+```powershell
+.\tools\spike-wgc\measure.ps1 -PresentMon C:\path\PresentMon.exe -Process <game process> `
+    -Configs '--adapter 1 --encode h264_nvenc', '--adapter 0 --encode h264_qsv'
+```
