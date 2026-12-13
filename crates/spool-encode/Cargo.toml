@@ -1,6 +1,6 @@
 [package]
 name = "spool-encode"
-description = "Video encoders: FFmpeg hardware encoders (NVENC, AMF, QSV) fed with D3D11 textures, zero-copy."
+description = "Video encoders: FFmpeg hardware encoders (NVENC, AMF, QSV) fed with D3D11 textures, zero-copy, and an x264 fallback."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,6 +13,7 @@ publish.workspace = true
 rsmpeg = "0.18"
 spool-gpu = { path = "../spool-gpu" }
 thiserror = "2"
+tracing = "0.1"
 windows = { version = "0.101", features = [
     "Win32_Graphics_Direct3D11",
     "Win32_Graphics_Dxgi",

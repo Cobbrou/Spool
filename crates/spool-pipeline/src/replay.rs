@@ -17,7 +17,7 @@ use spool_audio::wasapi::{AudioError, Endpoint, Samples, WasapiSource, qpc_100ns
 use spool_buffer::{Packet, ReplayBuffer};
 use spool_capture::wgc::{CaptureError, WgcSource};
 use spool_encode::aac::AacEncoder;
-use spool_encode::ffmpeg::{EncodeError, EncodedPacket, HwEncoder};
+use spool_encode::ffmpeg::{EncodeError, EncodedPacket, H264Encoder};
 use spool_gpu::d3d11::{GpuError, create_device};
 use spool_mux::mp4::{self, MuxError};
 use thiserror::Error;
@@ -265,7 +265,7 @@ fn run_video(
 ) -> Result<(), PipelineError> {
     let device = create_device(config.adapter)?;
     let mut source = WgcSource::new(&device, config.target, config.min_update_interval)?;
-    let mut encoder = HwEncoder::new(&device, &config.video)?;
+    let mut encoder = H264Encoder::new(&device, &config.video)?;
     let s = &config.video;
     info!(
         "video: {} {}x{} at {} fps, {:?}",
@@ -402,7 +402,7 @@ fn millis(duration: Duration) -> i64 {
     i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
 }
 
-/// `fps` as FFmpeg's int; HwEncoder::new rejects what does not fit first.
+/// `fps` as FFmpeg's int; H264Encoder::new rejects what does not fit first.
 fn fps(settings: &VideoSettings) -> i32 {
     i32::try_from(settings.fps).unwrap_or(i32::MAX)
 }

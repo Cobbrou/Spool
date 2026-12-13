@@ -1,15 +1,16 @@
-//! FFmpeg hardware encoders fed with D3D11 textures, from phase 0 spike 2
+//! FFmpeg H.264 encoders fed with D3D11 textures, from phase 0 spike 2
 //! (`tools/spike-wgc`).
 //!
 //! FFmpeg's D3D11VA device wraps the capture device (no second device, no
 //! copy between devices). Each frame is converted BGRA → NV12 by
 //! [`Nv12Converter`] straight into a surface of FFmpeg's pool, which goes to
 //! the encoder of the device's GPU as is (`h264_nvenc`, `h264_amf`) or mapped
-//! without copy into a derived QSV pool (`h264_qsv`). CBR, VBR or CQP (ENC-08),
-//! 1 s GOP, no B-frames, SPS/PPS in the stream parameters: packets can be cut
-//! on any keyframe and remuxed.
+//! without copy into a derived QSV pool (`h264_qsv`). Without a hardware
+//! encoder, the surface is downloaded into a CPU frame for `libx264`
+//! (ENC-04). CBR, VBR or CQP (ENC-08), 1 s GOP, no B-frames, SPS/PPS in the
+//! stream parameters: packets can be cut on any keyframe and remuxed.
 //!
-//! The frame, the mapped frame and the packet are allocated once and reused.
+//! The frames and the packet are allocated once and reused.
 
 use std::ffi::{CStr, CString, c_void};
 use std::ptr::{self, NonNull};
@@ -20,6 +21,7 @@ use rsmpeg::error::RsmpegError;
 use rsmpeg::ffi;
 use spool_gpu::d3d11::{GpuError, Nv12Converter};
 use thiserror::Error;
+use tracing::warn;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_RENDER_TARGET, ID3D11Device, ID3D11Multithread, ID3D11Texture2D,
 };
@@ -37,14 +39,12 @@ pub enum EncodeError {
     #[error("invalid quantizer {0}: it must be between 0 and 51")]
     Qp(u8),
     #[error(
-        "this GPU (PCI vendor {vendor:#06x}) has no supported hardware encoder: Spool needs an NVIDIA, AMD or Intel GPU, check the `adapter` setting"
+        "this GPU (PCI vendor {vendor:#06x}) has no supported hardware encoder, only NVIDIA, AMD and Intel GPUs do: check the `adapter` setting"
     )]
     NoHardwareEncoder { vendor: u32 },
     #[error("the bundled FFmpeg lacks the {0} encoder: reinstall Spool")]
     Missing(&'static str),
-    #[error(
-        "cannot open the {encoder} hardware encoder ({source}): updating the graphics driver may help"
-    )]
+    #[error("cannot open the {encoder} encoder ({source}): updating the graphics driver may help")]
     Open {
         encoder: &'static str,
         source: RsmpegError,
@@ -148,16 +148,18 @@ struct AvD3d11vaFramesContext {
     texture_infos: *mut c_void,
 }
 
-/// GPU vendors with a hardware encoder in FFmpeg.
+/// The H.264 encoders: one per GPU vendor, and x264 on the CPU (ENC-04).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Vendor {
+enum Backend {
     Nvidia,
     Amd,
     Intel,
+    Software,
 }
 
-impl Vendor {
-    /// The vendor of the adapter `device` runs on. The encoder follows it:
+impl Backend {
+    /// The hardware encoder of the adapter `device` runs on. It follows the
+    /// adapter's vendor:
     /// opening another vendor's encoder on this device crashes inside FFmpeg
     /// (NVENC on an Intel device, FFmpeg 8.1).
     fn of(device: &ID3D11Device) -> Result<Self, EncodeError> {
@@ -182,6 +184,7 @@ impl Vendor {
             Self::Nvidia => c"h264_nvenc",
             Self::Amd => c"h264_amf",
             Self::Intel => c"h264_qsv",
+            Self::Software => c"libx264",
         }
     }
 
@@ -190,14 +193,16 @@ impl Vendor {
     }
 }
 
-/// A hardware H.264 encoder (ENC-05) on the capture device: NVENC, AMF or
-/// QSV, whichever matches the device's GPU.
-pub struct HwEncoder {
+/// An H.264 encoder (ENC-05) on the capture device: NVENC, AMF or QSV,
+/// whichever matches the device's GPU, else x264 (ENC-04).
+pub struct H264Encoder {
     name: &'static str,
     converter: Nv12Converter,
     d3d_frames: AVHWFramesContext,
     /// Set for QSV: D3D11 frames are mapped into this derived QSV pool.
     qsv_frames: Option<AVHWFramesContext>,
+    /// Set for x264: D3D11 frames are downloaded into this NV12 frame.
+    cpu_frame: Option<AVFrame>,
     codec: AVCodecContext,
     parameters: AVCodecParameters,
     frame: AVFrame,
@@ -205,10 +210,25 @@ pub struct HwEncoder {
     packet: AVPacket,
 }
 
-impl HwEncoder {
-    /// Opens `settings.encoder` on `device` (created by
-    /// [`spool_gpu::d3d11::create_device`], on the encoder's GPU).
+impl H264Encoder {
+    /// Opens the hardware encoder of `device` (created by
+    /// [`spool_gpu::d3d11::create_device`], on the encoder's GPU); when it
+    /// has none, or it fails to open, x264.
     pub fn new(device: &ID3D11Device, settings: &Settings) -> Result<Self, EncodeError> {
+        settings.check()?;
+        Backend::of(device)
+            .and_then(|backend| Self::open(device, settings, backend))
+            .or_else(|e| {
+                warn!("{e}: encoding on the CPU with x264 instead, at a cost in game FPS");
+                Self::open(device, settings, Backend::Software)
+            })
+    }
+
+    fn open(
+        device: &ID3D11Device,
+        settings: &Settings,
+        backend: Backend,
+    ) -> Result<Self, EncodeError> {
         let fps_i32 = settings.check()?;
         let Settings {
             width,
@@ -217,9 +237,9 @@ impl HwEncoder {
             rate,
         } = *settings;
         let (bitrate, max_rate) = rate.bitrates();
-        let vendor = Vendor::of(device)?;
-        let encoder = vendor.name();
-        let qsv = vendor == Vendor::Intel;
+        let encoder = backend.name();
+        let qsv = backend == Backend::Intel;
+        let software = backend == Backend::Software;
 
         // The encoder (and QSV's runtime) use the immediate context from their
         // own threads.
@@ -285,8 +305,8 @@ impl HwEncoder {
             None
         };
 
-        let codec_def =
-            AVCodec::find_encoder_by_name(vendor.encoder()).ok_or(EncodeError::Missing(encoder))?;
+        let codec_def = AVCodec::find_encoder_by_name(backend.encoder())
+            .ok_or(EncodeError::Missing(encoder))?;
         let mut codec = AVCodecContext::new(&codec_def);
         codec.set_width(width as i32);
         codec.set_height(height as i32);
@@ -296,10 +316,10 @@ impl HwEncoder {
         // Short GOP (1 s) for precise cuts without re-encoding (architecture §2.3).
         codec.set_gop_size(fps_i32);
         codec.set_max_b_frames(0);
-        codec.set_pix_fmt(if qsv {
-            ffi::AV_PIX_FMT_QSV
-        } else {
-            ffi::AV_PIX_FMT_D3D11
+        codec.set_pix_fmt(match backend {
+            Backend::Intel => ffi::AV_PIX_FMT_QSV,
+            Backend::Software => ffi::AV_PIX_FMT_NV12,
+            _ => ffi::AV_PIX_FMT_D3D11,
         });
         // SAFETY: plain field writes on an allocated, not yet opened context.
         unsafe {
@@ -322,20 +342,32 @@ impl HwEncoder {
             // buffer get it from the stream parameters.
             (*c).flags |= ffi::AV_CODEC_FLAG_GLOBAL_HEADER as i32;
         }
-        codec.set_hw_frames_ctx(qsv_frames.clone().unwrap_or_else(|| d3d_frames.clone()));
+        if !software {
+            codec.set_hw_frames_ctx(qsv_frames.clone().unwrap_or_else(|| d3d_frames.clone()));
+        }
 
-        let mut options = match vendor {
-            Vendor::Nvidia => AVDictionary::new(c"preset", c"p4", 0),
-            Vendor::Amd => AVDictionary::new(c"usage", c"lowlatency", 0),
+        let mut options = match backend {
+            Backend::Nvidia => AVDictionary::new(c"preset", c"p4", 0),
+            Backend::Amd => AVDictionary::new(c"usage", c"lowlatency", 0),
             // QSV takes its mode from the context fields above.
-            Vendor::Intel => AVDictionary::new(c"preset", c"veryfast", 0),
+            Backend::Intel => AVDictionary::new(c"preset", c"veryfast", 0),
+            // The fastest presets keep the CPU, and the game, free.
+            // ponytail: 4 threads, 1080p60 at 159 frames/s on a 16-thread
+            // laptop CPU (measures_x264_at_1080p60); relative to the core
+            // count if slow CPUs fall behind.
+            Backend::Software => {
+                AVDictionary::new(c"preset", c"superfast", 0).set(c"threads", c"4", 0)
+            }
         };
-        let (rc, qp_keys): (Option<&CStr>, &[&CStr]) = match (vendor, rate) {
-            (Vendor::Intel, _) => (None, &[]),
+        let (rc, qp_keys): (Option<&CStr>, &[&CStr]) = match (backend, rate) {
+            (Backend::Intel, _) => (None, &[]),
+            // Bitrates from the context fields above, like QSV.
+            (Backend::Software, RateControl::Cqp(_)) => (None, &[c"qp"]),
+            (Backend::Software, _) => (None, &[]),
             (_, RateControl::Cbr(_)) => (Some(c"cbr"), &[]),
-            (Vendor::Nvidia, RateControl::Vbr(_)) => (Some(c"vbr"), &[]),
+            (Backend::Nvidia, RateControl::Vbr(_)) => (Some(c"vbr"), &[]),
             (_, RateControl::Vbr(_)) => (Some(c"vbr_peak"), &[]),
-            (Vendor::Nvidia, RateControl::Cqp(_)) => (Some(c"constqp"), &[c"qp"]),
+            (Backend::Nvidia, RateControl::Cqp(_)) => (Some(c"constqp"), &[c"qp"]),
             // No B-frames: no qp_b.
             (_, RateControl::Cqp(_)) => (Some(c"cqp"), &[c"qp_i", c"qp_p"]),
         };
@@ -354,12 +386,23 @@ impl HwEncoder {
             .map_err(|source| EncodeError::Open { encoder, source })?;
         let mut parameters = AVCodecParameters::new();
         parameters.from_context(&codec);
+        let cpu_frame = if software {
+            let mut frame = AVFrame::new();
+            frame.set_format(ffi::AV_PIX_FMT_NV12);
+            frame.set_width(width as i32);
+            frame.set_height(height as i32);
+            frame.get_buffer(0)?;
+            Some(frame)
+        } else {
+            None
+        };
 
         Ok(Self {
             name: encoder,
             converter: Nv12Converter::new(device, width, height, fps)?,
             d3d_frames,
             qsv_frames,
+            cpu_frame,
             codec,
             parameters,
             frame: AVFrame::new(),
@@ -405,9 +448,23 @@ impl HwEncoder {
         self.converter.convert(input, surface, slice)?;
         self.frame.set_pts(pts);
 
-        let sent = match &self.qsv_frames {
-            None => self.codec.send_frame(Some(&self.frame)),
-            Some(qsv_frames) => {
+        let sent = match (&self.qsv_frames, &mut self.cpu_frame) {
+            (None, None) => self.codec.send_frame(Some(&self.frame)),
+            // ENC-04: a GPU → CPU copy of each frame, which only this fallback
+            // makes (performance.md). FFmpeg reuses one staging texture, and
+            // x264 copies the frame it is sent: `cpu` stays writable, so
+            // make_writable allocates nothing.
+            (None, Some(cpu)) => match cpu
+                .make_writable()
+                .and_then(|()| cpu.hwframe_transfer_data(&self.frame))
+            {
+                Ok(()) => {
+                    cpu.set_pts(pts);
+                    self.codec.send_frame(Some(cpu))
+                }
+                Err(e) => Err(e),
+            },
+            (Some(qsv_frames), _) => {
                 // SAFETY: `mapped` is empty (unreferenced after each use); it
                 // gets its own reference to the derived QSV pool, then maps
                 // the D3D11 surface without copy.
@@ -500,7 +557,7 @@ pub(crate) fn drain(
 mod tests {
     use spool_gpu::d3d11::create_device;
     use windows::Win32::Graphics::Direct3D11::{
-        D3D11_BIND_SHADER_RESOURCE, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC,
+        D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC,
         D3D11_USAGE_DEFAULT,
     };
     use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
@@ -519,8 +576,18 @@ mod tests {
     }
 
     fn bgra_texture(device: &ID3D11Device, width: u32, height: u32) -> ID3D11Texture2D {
+        // Gradients and 8×8 blocks of noise: detail, as in a game.
         let pixels: Vec<[u8; 4]> = (0..width * height)
-            .map(|i| [(i % 256) as u8, (i / 7 % 256) as u8, 128, 255])
+            .map(|i| {
+                let (x, y) = (i % width, i / width);
+                let block = (x / 8).wrapping_mul(73_856_093) ^ (y / 8).wrapping_mul(19_349_663);
+                [
+                    (block >> 8) as u8,
+                    ((x + y) % 256) as u8,
+                    (y % 256) as u8,
+                    255,
+                ]
+            })
             .collect();
         let desc = D3D11_TEXTURE2D_DESC {
             Width: width,
@@ -581,11 +648,12 @@ mod tests {
         assert_eq!(RateControl::Cqp(23).bitrates(), (0, 0));
     }
 
-    /// Encodes 2 s, in each rate control mode, on every adapter of this
-    /// machine that has a hardware encoder; at least one must.
+    /// Encodes 2 s, in each rate control mode, with the hardware encoder of
+    /// every adapter of this machine and with x264; at least one hardware
+    /// encoder must open.
     #[test]
     #[ignore = "needs a GPU with a hardware encoder and FFmpeg's DLLs"]
-    fn encodes_with_the_hardware_encoders_present() {
+    fn encodes_with_every_encoder_present() {
         let mut opened = Vec::new();
         for adapter in 0.. {
             let Ok(device) = create_device(adapter) else {
@@ -593,51 +661,105 @@ mod tests {
             };
             // A size other than the output's: the converter scales.
             let input = bgra_texture(&device, 640, 360);
-            let mut sizes = Vec::new();
-            for rate in [
-                RateControl::Cbr(2_000_000),
-                RateControl::Vbr(2_000_000),
-                RateControl::Cqp(10),
-                RateControl::Cqp(45),
-            ] {
-                // Software adapters (Basic Render) have no encoder.
-                let Ok(mut encoder) = HwEncoder::new(&device, &Settings { rate, ..settings() })
-                else {
-                    break;
-                };
-                let name = encoder.name();
-                let mut packets = Vec::new();
-                let mut bytes = 0;
-                let mut out = |p: EncodedPacket<'_>| {
-                    assert!(!p.data.is_empty());
-                    bytes += p.data.len();
-                    packets.push((p.pts, p.dts, p.keyframe));
-                };
-                for pts in 0..2 * i64::from(FPS) {
-                    encoder.encode(&input, pts, &mut out).unwrap();
-                }
-                encoder.flush(&mut out).unwrap();
+            for backend in [Backend::of(&device).ok(), Some(Backend::Software)]
+                .into_iter()
+                .flatten()
+            {
+                let mut sizes = Vec::new();
+                for rate in [
+                    RateControl::Cbr(2_000_000),
+                    RateControl::Vbr(2_000_000),
+                    RateControl::Cqp(10),
+                    RateControl::Cqp(45),
+                ] {
+                    let settings = Settings { rate, ..settings() };
+                    // Basic Render has no video processor, hence no encoder.
+                    let Ok(mut encoder) = H264Encoder::open(&device, &settings, backend) else {
+                        break;
+                    };
+                    let name = encoder.name();
+                    let mut packets = Vec::new();
+                    let mut bytes = 0;
+                    let mut out = |p: EncodedPacket<'_>| {
+                        assert!(!p.data.is_empty());
+                        bytes += p.data.len();
+                        packets.push((p.pts, p.dts, p.keyframe));
+                    };
+                    for pts in 0..2 * i64::from(FPS) {
+                        encoder.encode(&input, pts, &mut out).unwrap();
+                    }
+                    encoder.flush(&mut out).unwrap();
 
-                assert_eq!(packets.len(), 2 * FPS as usize, "{name} {rate:?}");
-                assert!(packets[0].2, "{name}: starts on a keyframe");
-                let keyframes: Vec<i64> = packets.iter().filter(|p| p.2).map(|p| p.0).collect();
-                assert_eq!(keyframes, [0, i64::from(FPS)], "{name}: 1 s GOP");
-                // No B-frames: decoding order is presentation order.
-                assert!(
-                    packets
-                        .windows(2)
-                        .all(|w| w[0].0 < w[1].0 && w[0].1 < w[1].1)
-                );
-                assert!(!encoder.parameters().extradata.is_null(), "{name}: SPS/PPS");
-                opened.push(format!("{name} {rate:?} on adapter {adapter}: {bytes} B"));
-                sizes.push(bytes);
-            }
-            // The quantizer reaches the encoder: a low one costs more bytes.
-            if let [_, _, fine, coarse] = sizes[..] {
-                assert!(fine > 2 * coarse, "{fine} B at QP 10, {coarse} B at QP 45");
+                    assert_eq!(packets.len(), 2 * FPS as usize, "{name} {rate:?}");
+                    assert!(packets[0].2, "{name}: starts on a keyframe");
+                    let keyframes: Vec<i64> = packets.iter().filter(|p| p.2).map(|p| p.0).collect();
+                    assert_eq!(keyframes, [0, i64::from(FPS)], "{name}: 1 s GOP");
+                    // No B-frames: decoding order is presentation order.
+                    assert!(
+                        packets
+                            .windows(2)
+                            .all(|w| w[0].0 < w[1].0 && w[0].1 < w[1].1)
+                    );
+                    assert!(!encoder.parameters().extradata.is_null(), "{name}: SPS/PPS");
+                    opened.push(format!("{name} {rate:?} on adapter {adapter}: {bytes} B"));
+                    sizes.push(bytes);
+                }
+                // The quantizer reaches the encoder: a low one costs more bytes.
+                if let [_, _, fine, coarse] = sizes[..] {
+                    assert!(fine > 2 * coarse, "{fine} B at QP 10, {coarse} B at QP 45");
+                }
             }
         }
         eprintln!("encoded with: {opened:#?}");
-        assert!(!opened.is_empty(), "no hardware encoder opened");
+        assert!(opened.iter().any(|o| o.starts_with("libx264")), "x264");
+        assert!(
+            opened.iter().any(|o| !o.starts_with("libx264")),
+            "no hardware encoder opened"
+        );
+    }
+
+    /// Measures x264 at 1080p60 on this CPU, on a detailed picture panning
+    /// 16 pixels a frame: the fallback keeps up above 60 frames/s.
+    #[test]
+    #[ignore = "a measurement: needs a GPU and FFmpeg's DLLs, takes a few seconds"]
+    fn measures_x264_at_1080p60() {
+        let device = create_device(0).unwrap();
+        let wide = bgra_texture(&device, 3840, 1080);
+        let input = bgra_texture(&device, 1920, 1080);
+        // SAFETY: plain getter on a valid device.
+        let context = unsafe { device.GetImmediateContext() }.unwrap();
+        let settings = Settings {
+            width: 1920,
+            height: 1080,
+            fps: FPS,
+            rate: RateControl::Vbr(20_000_000),
+        };
+        let mut encoder = H264Encoder::open(&device, &settings, Backend::Software).unwrap();
+        let mut bytes = 0;
+        let mut out = |p: EncodedPacket<'_>| bytes += p.data.len();
+        let frames = 5 * i64::from(FPS);
+        let start = std::time::Instant::now();
+        for pts in 0..frames {
+            let left = (pts as u32 * 16) % 1920;
+            let pan = D3D11_BOX {
+                left,
+                top: 0,
+                front: 0,
+                right: left + 1920,
+                bottom: 1080,
+                back: 1,
+            };
+            // SAFETY: both textures are BGRA on `device`; `pan` lies within
+            // `wide` and fits `input`.
+            unsafe { context.CopySubresourceRegion(&input, 0, 0, 0, 0, &wide, 0, Some(&pan)) };
+            encoder.encode(&input, pts, &mut out).unwrap();
+        }
+        encoder.flush(&mut out).unwrap();
+        let seconds = start.elapsed().as_secs_f64();
+        eprintln!(
+            "x264 at 1080p, panning: {:.0} frames/s, {:.1} Mb/s",
+            frames as f64 / seconds,
+            bytes as f64 * 8.0 / 5e6
+        );
     }
 }

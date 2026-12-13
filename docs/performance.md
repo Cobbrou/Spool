@@ -25,7 +25,7 @@ Reference setup: Windows 11, mid-range GPU (RTX 4060 / RX 7600 / Arc A750 class)
 ## 2. Strategies
 
 ### 2.1 GPU critical path
-- **End-to-end zero-copy**: capture → conversion → encoding, with no transfer to CPU RAM.
+- **End-to-end zero-copy**: capture → conversion → encoding, with no transfer to CPU RAM. The one exception is the x264 fallback (ENC-04), used only when the GPU has no hardware encoder or it fails to open: each NV12 frame is downloaded through one reused staging texture, then x264 encodes it on 4 threads (`superfast`, no B-frames). Measured at 1080p60 on a 16-thread laptop CPU, with a detailed picture panning 16 px a frame: 159 frames/s, 2.6 times real time (1 thread: 67, auto with 24 threads: 208). The cost in game FPS is not measured yet: spoold logs a warning when it falls back.
 - Color conversion and scaling in **a single** GPU pass.
 - Hardware encoder configured for low latency, without costly B-frames if they cost FPS (measured per vendor).
 - Pre-allocated texture pool; no GPU resource creation per frame.
