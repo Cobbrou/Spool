@@ -75,6 +75,9 @@ pub struct Settings {
     pub height: u32,
     /// Spike 3: packets go into this buffer, not into `output`.
     pub buffer: Option<Arc<Mutex<ReplayBuffer>>>,
+    /// Spike 4: QPC time (100 ns) of pts 0, shared with the audio tracks.
+    /// None: pts 0 is the first tick.
+    pub origin_100ns: Option<i64>,
 }
 
 #[derive(Default)]
@@ -116,7 +119,7 @@ pub fn spawn(
                     return Err(e);
                 }
             };
-            encoder.run(&state, &stop, settings.fps)
+            encoder.run(&state, &stop, settings.fps, settings.origin_100ns)
         })?;
     let (codecpar, time_base) = ready_rx
         .recv()
@@ -332,11 +335,26 @@ impl Encoder {
         })
     }
 
-    fn run(&mut self, state: &Mutex<State>, stop: &AtomicBool, fps: u32) -> Result<Stats> {
+    fn run(
+        &mut self,
+        state: &Mutex<State>,
+        stop: &AtomicBool,
+        fps: u32,
+        origin_100ns: Option<i64>,
+    ) -> Result<Stats> {
         let period = Duration::from_secs_f64(1.0 / f64::from(fps));
         let start = Instant::now();
         let mut deadline = start;
         let mut pts: i64 = 0;
+        if let Some(origin) = origin_100ns {
+            // First tick: the next multiple of the period after the origin,
+            // so that pts * period is the QPC time of the tick.
+            let fps = i64::from(fps);
+            let elapsed = super::qpc_100ns() - origin;
+            pts = (elapsed.max(0) * fps + 9_999_999) / 10_000_000;
+            let wait_100ns = (pts * 10_000_000 / fps - elapsed).max(0);
+            deadline += Duration::from_nanos(wait_100ns as u64 * 100);
+        }
         while !stop.load(Ordering::Relaxed) {
             let now = Instant::now();
             if now < deadline {

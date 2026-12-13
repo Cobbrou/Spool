@@ -1,4 +1,4 @@
-# Spikes 1, 2 and 3 — WGC capture → D3D11 texture → hardware encoder → replay buffer
+# Spikes 1 to 4 — WGC capture → D3D11 texture → hardware encoder → replay buffer, with WASAPI audio
 
 Phase 0 throwaway prototype ([roadmap](../../docs/roadmap.md#phase-0--foundations)). Question: what does WGC capture cost per frame, and does it keep frames on the GPU?
 
@@ -198,3 +198,63 @@ Encoder side: 60.0 ticks/s, no skipped tick during the saves. Every clip was che
 
 - Video only: audio tracks and their interleaving come with spike 4.
 - Desktop content: the buffer and the remux do not depend on the content at a constant bitrate, but the save time was not measured while a game loads the SSD.
+
+---
+
+# Spike 4 — WASAPI system audio and microphone, in sync with the video
+
+Question: can system audio (loopback) and the microphone be captured, encoded and saved in the same clip as the video, on the same clock, without drift?
+
+Code: [`src/imp/audio.rs`](./src/imp/audio.rs), clip muxing in [`src/imp/clip.rs`](./src/imp/clip.rs), flags `--system-audio` and `--mic` (with `--buffer`).
+
+- One `capture-audio-*` thread per source, registered with MMCSS "Pro Audio": WASAPI shared mode, event-driven, `AUTOCONVERTPCM` to 48 kHz float stereo (WASAPI converts the device format: no resampler of our own).
+- **One timeline for every track**: the origin is a QPC time taken before the threads start. The video encoder ticks on that grid (pts × period = QPC time of the tick); each WASAPI packet carries the QPC time of its first sample, which places its samples on the audio timeline. Gaps over 10 ms are filled with silence (an idle loopback delivers nothing), overlaps over 10 ms are dropped.
+- AAC (FFmpeg `aac`, 160 kb/s) on the capture thread, one replay buffer per track ([`ReplayBuffer::since`](../../crates/spool-buffer/src/lib.rs) cuts the audio at the video's first keyframe).
+- Clips: one MP4 with the video and one AAC stream per source, packets fed to the muxer in time order.
+
+## Usage
+
+```powershell
+# A window that flashes white and beeps once per second, for 60 s:
+Start-Process powershell '-File tools\spike-wgc\av-sync.ps1 -Seconds 60'
+.\target\release\spike-wgc.exe --adapter 1 --window spool-av-sync --encode h264_nvenc --seconds 35 --buffer 30 --clip 20 --save-every 15 --system-audio --mic --output av.mp4
+.\tools\spike-wgc\av-sync-measure.ps1 av-2.mp4   # beep time - flash time, per audio stream
+```
+
+## Results
+
+Same machine; system audio on the Realtek speakers, microphone on the Intel Smart Sound array. Video: window capture of the [`av-sync.ps1`](./av-sync.ps1) pattern, NVENC at 60 fps, 20 Mb/s (the window is 642×392).
+
+| Date | Run | WASAPI packets/s | Offset vs QPC, first → last 10 % of the run | Timeline corrections | Wake-up CPU p50 / p99 | CPU total per track |
+|---|---|---|---|---|---|---|
+| 2026-12-13 | 35 s, system | 100.0 | 0 → 18 µs | 1 insertion (start), 0 dropped | 17 / 3537 µs | 0.09 % |
+| 2026-12-13 | 35 s, microphone | 100.0 | 23 → 51 µs | 1 insertion (start), 0 dropped | 16 / 629 µs | 0.09 % |
+| 2026-12-13 | 300 s, system | 100.0 | 12 → 196 µs | 1 insertion (start), 0 dropped | 17 / 3446 µs | 0.09 % |
+| 2026-12-13 | 300 s, microphone | 100.0 | 30 → 208 µs | 1 insertion (start), 0 dropped | 15 / 635 µs | 0.08 % |
+
+"Offset vs QPC" is the position of each packet on our sample-counted timeline minus its QPC timestamp: its change over the run is the drift between the device clock and QPC.
+
+Clips (2 of 35 s, 3 of 300 s; 30 s each in the long run): all decoded by `ffmpeg -f null` without error, audio streams starting within 15 ms of the video. A/V offset measured by `av-sync-measure.ps1` on the system audio stream (beep start − flash start, 30 pairs per clip):
+
+| Clip | Mean | Min | Max |
+|---|---|---|---|
+| 35 s run, clip 1 | 94.7 ms | 79.3 | 112.7 |
+| 35 s run, clip 2 | 84.6 ms | 62.3 | 102.3 |
+| 300 s run, clip at 95 s | 90.7 ms | 66.3 | 126.3 |
+| 300 s run, clip at 190 s | 66.6 ms | 48.3 | 88.3 |
+| 300 s run, clip at 285 s | 103.0 ms | 76.3 | 119.7 |
+
+## Findings
+
+- **No measurable drift**: WASAPI's sample clock stays within ~0.2 ms of QPC over 5 min (~0.6 ppm, i.e. ~9 ms over 4 h, under the 20 ms budget of [performance.md](../../docs/performance.md)). The 10 ms gap/overlap correction never triggered after the start, so no resampling-based drift correction is needed at this scale; the endurance test (24 h) will tell.
+- **The idle loopback must be filled**: a render device with no stream delivers no packet; the timeline-based silence keeps the audio track continuous and aligned.
+- **The pattern's A/V offset (67–103 ms) is the test pattern's own latency**, not the pipeline's: it changes from clip to clip, not along the run (the audio clock does not drift), and `SoundPlayer` (winmm) starts each beep with a variable delay. The jitter within a clip (±20–30 ms) adds the video quantization (one 16.7 ms tick plus up to one capture interval). A calibrated source (a game or a video with known sync) is needed for the absolute figure.
+- **Cost**: ~0.09 % of the CPU per track; a wake-up costs ~16 µs, up to 3.5 ms when it encodes a burst of AAC frames.
+- `AV_CODEC_FLAG_GLOBAL_HEADER` is needed for AAC as for H.264 (MP4 `esds`). Every AAC packet is a cut point; the first packet of a cut clip decodes without its predecessor's overlap (one 21 ms frame, inaudible here).
+- Showing the endpoint's name, volume and mute state helps diagnose a silent track (the product should warn about a muted microphone).
+
+## Limits
+
+- **The microphone delivered digital silence** (−91 dB) on this laptop, through our code and through `ffmpeg -f dshow` alike, while Windows reports it unmuted at 76 %: a hardware or driver mute. Its timing was measured, its content and the acoustic path were not.
+- Both sources at 48 kHz stereo: a mono microphone track, per-application capture (AUD-04) and device changes (headset plugged in during a session) are left for phase 1.
+- Still one allocation and copy per AAC packet into the buffer, as for video.

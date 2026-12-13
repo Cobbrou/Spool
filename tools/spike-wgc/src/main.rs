@@ -1,4 +1,4 @@
-//! Phase 0, spikes 1-3: Windows.Graphics.Capture -> D3D11 texture -> encoder -> replay buffer.
+//! Phase 0, spikes 1-4: Windows.Graphics.Capture -> D3D11 texture -> encoder -> replay buffer.
 //!
 //! Captures a monitor (or a window) through WGC on a free-threaded frame pool,
 //! copies each frame GPU-to-GPU into a texture we own (what the pipeline will
@@ -19,6 +19,8 @@ fn main() -> anyhow::Result<()> {
 
 #[cfg(windows)]
 mod imp {
+    #[cfg(feature = "encode")]
+    mod audio;
     #[cfg(feature = "encode")]
     mod clip;
     #[cfg(feature = "encode")]
@@ -69,6 +71,9 @@ mod imp {
         buffer_secs: Option<u32>,
         clip_secs: u32,
         save_every_secs: u64,
+        /// Spike 4: audio tracks recorded into the buffer with the video.
+        system_audio: bool,
+        microphone: bool,
     }
 
     fn parse_args() -> Result<Args> {
@@ -85,6 +90,8 @@ mod imp {
             buffer_secs: None,
             clip_secs: 30,
             save_every_secs: 20,
+            system_audio: false,
+            microphone: false,
         };
         let mut it = std::env::args().skip(1);
         while let Some(flag) = it.next() {
@@ -103,16 +110,21 @@ mod imp {
                 "--buffer" => args.buffer_secs = Some(value()?.parse()?),
                 "--clip" => args.clip_secs = value()?.parse()?,
                 "--save-every" => args.save_every_secs = value()?.parse()?,
+                "--system-audio" => args.system_audio = true,
+                "--mic" => args.microphone = true,
                 _ => bail!(
                     "unknown argument {flag}\nusage: spike-wgc [--seconds N] [--adapter I] [--window \"exact title\"] \
                      [--monitor] [--min-interval-us N] [--pool N] \
                      [--encode h264_nvenc|h264_qsv|h264_amf [--output spike.mp4] [--fps 60] [--bitrate 20] \
-                     [--buffer SECS [--clip 30] [--save-every 20]]]"
+                     [--buffer SECS [--clip 30] [--save-every 20] [--system-audio] [--mic]]]"
                 ),
             }
         }
         if args.buffer_secs.is_some() && args.encode.is_none() {
             bail!("--buffer needs --encode");
+        }
+        if (args.system_audio || args.microphone) && args.buffer_secs.is_none() {
+            bail!("--system-audio and --mic need --buffer");
         }
         if args.encode.is_some() && cfg!(not(feature = "encode")) {
             bail!(
@@ -329,7 +341,29 @@ mod imp {
                             usize::MAX,
                         )))
                     }),
+                    // Buffer mode: all tracks on the QPC timeline from now.
+                    origin_100ns: args.buffer_secs.map(|_| qpc_100ns()),
                 };
+                let mut audio_threads = Vec::new();
+                let mut audio_tracks = Vec::new();
+                for (enabled, source) in [
+                    (args.system_audio, audio::Source::System),
+                    (args.microphone, audio::Source::Microphone),
+                ] {
+                    if let (true, Some(origin), Some(secs)) =
+                        (enabled, settings.origin_100ns, args.buffer_secs)
+                    {
+                        let (handle, track) =
+                            audio::spawn(source, origin, secs, Arc::clone(&stop))?;
+                        println!(
+                            "audio: {} track ({}), AAC 48 kHz stereo 160 kb/s",
+                            source.name(),
+                            track.device
+                        );
+                        audio_threads.push((source, handle));
+                        audio_tracks.push(track);
+                    }
+                }
                 let buffer = settings.buffer.clone();
                 let target = match args.buffer_secs {
                     Some(secs) => format!(
@@ -356,12 +390,13 @@ mod imp {
                                 prefix: args.output.trim_end_matches(".mp4").into(),
                                 codecpar,
                                 time_base,
+                                audio: audio_tracks,
                             },
                         )?,
                     )),
                     None => None,
                 };
-                Some((handle, saver))
+                Some((handle, saver, audio_threads))
             }
             None => None,
         };
@@ -372,11 +407,18 @@ mod imp {
         std::thread::sleep(Duration::from_secs(args.seconds));
         #[cfg(feature = "encode")]
         let encode_stats = match encoder {
-            Some((handle, saver)) => {
+            Some((handle, saver, audio_threads)) => {
                 stop.store(true, std::sync::atomic::Ordering::Relaxed);
                 let stats = handle
                     .join()
                     .map_err(|_| anyhow::anyhow!("encode thread panicked"))??;
+                let mut audio_stats = Vec::new();
+                for (source, handle) in audio_threads {
+                    let s = handle
+                        .join()
+                        .map_err(|_| anyhow::anyhow!("audio thread panicked"))??;
+                    audio_stats.push((source, s));
+                }
                 let saves = match saver {
                     Some((buffer, saver)) => {
                         let saves = saver
@@ -389,7 +431,7 @@ mod imp {
                     }
                     None => None,
                 };
-                Some((stats, saves))
+                Some((stats, saves, audio_stats))
             }
             None => None,
         };
@@ -403,13 +445,70 @@ mod imp {
             .map_err(|_| anyhow::anyhow!("frame callback panicked"))?;
         report(&s, wall, cpu);
         #[cfg(feature = "encode")]
-        if let Some((e, saves)) = encode_stats {
+        if let Some((e, saves, audio_stats)) = encode_stats {
             report_encode(&e, &args);
+            for (source, a) in &audio_stats {
+                report_audio(*source, a);
+            }
             if let Some((saves, bytes, ticks)) = saves {
                 report_buffer(&e, &saves, bytes, ticks, &args);
             }
         }
         Ok(())
+    }
+
+    /// QPC time in 100 ns units: the clock of WGC and WASAPI timestamps.
+    #[cfg(feature = "encode")]
+    fn qpc_100ns() -> i64 {
+        let (mut now, mut freq) = (0, 0);
+        // SAFETY: valid out-pointers; neither call fails on Windows XP and later.
+        unsafe {
+            let _ = QueryPerformanceCounter(&mut now);
+            let _ = QueryPerformanceFrequency(&mut freq);
+        }
+        (i128::from(now) * 10_000_000 / i128::from(freq.max(1))) as i64
+    }
+
+    #[cfg(feature = "encode")]
+    fn report_audio(source: audio::Source, a: &audio::Stats) {
+        println!("--- audio ({})", source.name());
+        println!(
+            "WASAPI packets:        {} ({:.1}/s), {} frames, {} silent, {} discontinuities",
+            a.packets,
+            a.packets as f64 / a.seconds,
+            a.frames,
+            a.silent_packets,
+            a.discontinuities
+        );
+        println!(
+            "timeline:              {} silence insertions ({:.1} s), {:.1} ms dropped",
+            a.insertions,
+            a.inserted as f64 / 48_000.0,
+            a.dropped as f64 / 48.0
+        );
+        // Offset of the first and last tenth: the difference is the drift.
+        let tenth = (a.offset_us.len() / 10).max(1);
+        let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len().max(1) as f64;
+        if a.offset_us.len() >= 2 * tenth {
+            println!(
+                "offset vs QPC (us):    {}  first 10 % {:.0}, last 10 % {:.0}",
+                percentiles(&a.offset_us),
+                mean(&a.offset_us[..tenth]),
+                mean(&a.offset_us[a.offset_us.len() - tenth..])
+            );
+        }
+        let busy_ms = a.wake_us.iter().sum::<f64>() / 1000.0;
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        println!(
+            "wake CPU (us):         {}  total {:.3} % of all {cores} cores",
+            percentiles(&a.wake_us),
+            busy_ms / 1000.0 / a.seconds / cores as f64 * 100.0
+        );
+        println!(
+            "AAC:                   {} packets, {:.0} kb/s",
+            a.aac_packets,
+            a.aac_bytes as f64 * 8.0 / a.seconds / 1000.0
+        );
     }
 
     #[cfg(feature = "encode")]
