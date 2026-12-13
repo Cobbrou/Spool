@@ -1,7 +1,18 @@
-//! Video sources: the Windows.Graphics.Capture backend and a synthetic test
-//! pattern. DXGI Desktop Duplication (CAP-03) comes next; the `VideoSource`
-//! trait (`docs/architecture.md` §5) is settled once it has two GPU backends.
+//! Video sources: the [`VideoSource`] backends, Windows.Graphics.Capture
+//! (monitor or game window) and DXGI Desktop Duplication (monitor), and a
+//! synthetic test pattern.
 
+#[cfg(target_os = "windows")]
+pub mod dxgi;
+#[cfg(target_os = "windows")]
+mod source;
 pub mod synthetic;
 #[cfg(target_os = "windows")]
 pub mod wgc;
+#[cfg(target_os = "windows")]
+mod window;
+
+#[cfg(target_os = "windows")]
+pub use source::{Backend, CaptureError, Frame, Target, VideoSource, open};
+#[cfg(target_os = "windows")]
+pub use window::find_window;

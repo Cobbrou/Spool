@@ -1,7 +1,7 @@
 //! Windows.Graphics.Capture backend (CAP-01 monitor, CAP-02 window), from
 //! phase 0 spike 1 (`tools/spike-wgc`).
 //!
-//! Pull model: the thread that encodes calls [`WgcSource::next_frame`] on
+//! Pull model: the thread that encodes calls [`VideoSource::next_frame`] on
 //! every tick. It takes the newest frame WGC delivered, copies it GPU-to-GPU
 //! into a texture the source owns (the frame pool buffer goes straight back to
 //! WGC) and returns it. No CPU readback, no allocation once the texture exists,
@@ -16,7 +16,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::time::{Duration, Instant};
 
-use thiserror::Error;
 use windows::Foundation::{TimeSpan, TypedEventHandler};
 use windows::Graphics::Capture::{
     Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
@@ -24,11 +23,8 @@ use windows::Graphics::Capture::{
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
-use windows::Win32::Foundation::{HWND, POINT};
-use windows::Win32::Graphics::Direct3D11::{
-    D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_TEXTURE2D_DESC, ID3D11Device,
-    ID3D11DeviceContext, ID3D11Texture2D,
-};
+use windows::Win32::Foundation::POINT;
+use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D};
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint};
 use windows::Win32::System::WinRT::Direct3D11::{
@@ -38,49 +34,11 @@ use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemIntero
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
 use windows::core::{IInspectable, Interface, factory};
 
+use crate::source::{CaptureError, Frame, Target, VideoSource, copy_into};
+
 /// Buffers of the WGC frame pool. Phase 0: 4 buffers change nothing.
 const POOL_BUFFERS: i32 = 2;
 const FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
-
-#[derive(Debug, Error)]
-pub enum CaptureError {
-    #[error(
-        "screen capture is not supported on this system: Spool needs Windows 10 version 2004 or later"
-    )]
-    Unsupported,
-    #[error("the captured window or monitor was closed")]
-    Closed,
-    #[error("screen capture failed: {0}")]
-    Windows(#[from] windows::core::Error),
-}
-
-/// What to capture.
-#[derive(Clone, Copy, Debug)]
-pub enum Target {
-    PrimaryMonitor,
-    /// A game in independent flip bypasses the compositor: monitor capture
-    /// misses it, window capture does not (phase 0, spike 2).
-    Window(HWND),
-}
-
-// SAFETY: a window handle is an opaque identifier, usable from any thread;
-// CreateForWindow validates it, so a stale one fails cleanly.
-unsafe impl Send for Target {}
-
-/// The newest captured frame.
-#[derive(Debug)]
-pub struct Frame {
-    /// BGRA texture owned by the source, bindable as a video processor input
-    /// (render target + shader resource). Overwritten by the next
-    /// [`WgcSource::next_frame`] that finds a new frame; recreated (a new
-    /// pointer) when the captured size changes.
-    pub texture: ID3D11Texture2D,
-    pub width: u32,
-    pub height: u32,
-    /// Composition time of the frame, in 100 ns units of QPC: the clock of
-    /// WASAPI timestamps too.
-    pub time_100ns: i64,
-}
 
 /// A running WGC capture session.
 pub struct WgcSource {
@@ -111,7 +69,7 @@ impl WgcSource {
         // SAFETY: no preconditions. Fails harmlessly (S_FALSE or
         // RPC_E_CHANGED_MODE) if this thread is already initialized.
         let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
-        if !GraphicsCaptureSession::IsSupported().unwrap_or(false) {
+        if !is_supported() {
             return Err(CaptureError::Unsupported);
         }
 
@@ -186,9 +144,37 @@ impl WgcSource {
         })
     }
 
-    /// The newest frame captured since the last call, waiting up to `timeout`
-    /// for one; `None` if none came. Older pending frames are dropped.
-    pub fn next_frame(&mut self, timeout: Duration) -> Result<Option<&Frame>, CaptureError> {
+    fn try_next(&self) -> Result<Option<Direct3D11CaptureFrame>, CaptureError> {
+        match self.pool.TryGetNextFrame() {
+            Ok(frame) => Ok(Some(frame)),
+            // An empty pool returns null, which windows-rs maps to an error
+            // with a success code.
+            Err(e) if e.code().is_ok() => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Copies `frame` into our texture; false if it was dropped because the
+    /// captured size changed (the pool is recreated at the new size).
+    fn copy(&mut self, frame: &Direct3D11CaptureFrame) -> Result<bool, CaptureError> {
+        let size = frame.ContentSize()?;
+        if size != self.pool_size {
+            self.pool
+                .Recreate(&self.rt_device, FORMAT, POOL_BUFFERS, size)?;
+            self.pool_size = size;
+            return Ok(false);
+        }
+        let access: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
+        // SAFETY: the surface of a D3D11 frame pool is an ID3D11Texture2D.
+        let surface: ID3D11Texture2D = unsafe { access.GetInterface()? };
+        let time = frame.SystemRelativeTime()?.duration;
+        copy_into(&self.device, &self.context, &mut self.frame, &surface, time)?;
+        Ok(true)
+    }
+}
+
+impl VideoSource for WgcSource {
+    fn next_frame(&mut self, timeout: Duration) -> Result<Option<&Frame>, CaptureError> {
         let deadline = Instant::now() + timeout;
         loop {
             if self.closed.load(Ordering::Acquire) {
@@ -213,64 +199,6 @@ impl WgcSource {
             }
         }
     }
-
-    fn try_next(&self) -> Result<Option<Direct3D11CaptureFrame>, CaptureError> {
-        match self.pool.TryGetNextFrame() {
-            Ok(frame) => Ok(Some(frame)),
-            // An empty pool returns null, which windows-rs maps to an error
-            // with a success code.
-            Err(e) if e.code().is_ok() => Ok(None),
-            Err(e) => Err(e.into()),
-        }
-    }
-
-    /// Copies `frame` into our texture; false if it was dropped because the
-    /// captured size changed (the pool is recreated at the new size).
-    fn copy(&mut self, frame: &Direct3D11CaptureFrame) -> Result<bool, CaptureError> {
-        let size = frame.ContentSize()?;
-        if size != self.pool_size {
-            self.pool
-                .Recreate(&self.rt_device, FORMAT, POOL_BUFFERS, size)?;
-            self.pool_size = size;
-            return Ok(false);
-        }
-        let access: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
-        // SAFETY: the surface of a D3D11 frame pool is an ID3D11Texture2D.
-        let surface: ID3D11Texture2D = unsafe { access.GetInterface()? };
-        let mut desc = D3D11_TEXTURE2D_DESC::default();
-        // SAFETY: valid texture and out-pointer.
-        unsafe { surface.GetDesc(&mut desc) };
-
-        let reuse =
-            matches!(&self.frame, Some(f) if (f.width, f.height) == (desc.Width, desc.Height));
-        if !reuse {
-            let own = D3D11_TEXTURE2D_DESC {
-                BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
-                MiscFlags: 0,
-                CPUAccessFlags: 0,
-                ..desc
-            };
-            let mut texture = None;
-            // SAFETY: valid descriptor and out-pointer.
-            unsafe {
-                self.device
-                    .CreateTexture2D(&own, None, Some(&mut texture))?
-            };
-            self.frame = texture.map(|texture| Frame {
-                texture,
-                width: desc.Width,
-                height: desc.Height,
-                time_100ns: 0,
-            });
-        }
-        let Some(own) = &mut self.frame else {
-            return Err(windows::core::Error::empty().into());
-        };
-        // SAFETY: same size and format, both on our device: a GPU-to-GPU copy.
-        unsafe { self.context.CopyResource(&own.texture, &surface) };
-        own.time_100ns = frame.SystemRelativeTime()?.duration;
-        Ok(true)
-    }
 }
 
 impl Drop for WgcSource {
@@ -279,6 +207,11 @@ impl Drop for WgcSource {
         let _ = self.session.Close();
         let _ = self.pool.Close();
     }
+}
+
+/// Whether this Windows has Windows.Graphics.Capture.
+pub fn is_supported() -> bool {
+    GraphicsCaptureSession::IsSupported().unwrap_or(false)
 }
 
 fn wake(signal: &SyncSender<()>) {

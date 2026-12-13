@@ -55,6 +55,7 @@ Rules:
 - **A single encoding session** for the buffer; manual recording and the buffer share the same encoded stream when settings match.
 - **Constant frame rate**: we encode at a fixed FPS (duplicating the last frame if the game presents no new one), which simplifies muxing and A/V sync. VFR option to be studied.
 - **Timestamps**: every source (video, audio) is stamped on the same monotonic clock (QPC on Windows).
+- **Source**: the game window through WGC (CAP-02), named by its executable in `config.toml` and looked for every second while it is not captured (nothing is encoded meanwhile); otherwise the main monitor through WGC, or DXGI Desktop Duplication where WGC is unavailable (CAP-03). Both copy the frame GPU-to-GPU into a texture they own.
 
 ### 2.2 Audio path
 
@@ -168,11 +169,11 @@ Dependency rules:
 ## 5. Main abstractions (sketch)
 
 ```rust
-/// Video source: produces timestamped GPU frames.
-pub trait VideoSource: Send {
-    fn start(&mut self, cfg: &CaptureConfig) -> Result<(), CaptureError>;
-    fn next_frame(&mut self, timeout: Duration) -> Result<Option<GpuFrame>, CaptureError>;
-    fn stop(&mut self);
+/// Video source (settled in phase 1): a running capture, started by its
+/// constructor, stopped when dropped. Pull model: the encode thread asks for
+/// the newest frame, a GPU texture the source owns, on every tick.
+pub trait VideoSource {
+    fn next_frame(&mut self, timeout: Duration) -> Result<Option<&Frame>, CaptureError>;
 }
 
 /// Video encoder: consumes GPU frames, produces encoded packets.

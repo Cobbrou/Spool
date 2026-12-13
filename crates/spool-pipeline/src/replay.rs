@@ -1,4 +1,4 @@
-//! The running pipeline on Windows: one `encode-video` thread (WGC → NV12 →
+//! The running pipeline on Windows: one `encode-video` thread (capture → NV12 →
 //! hardware encoder, at a constant frame rate) and one `capture-audio-*`
 //! thread per audio source (WASAPI → AAC), each pushing its packets into its
 //! own replay buffer. [`Pipeline::save`] cuts the buffers under short locks
@@ -9,13 +9,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rsmpeg::avcodec::AVCodecParameters;
 use rsmpeg::ffi::AVRational;
 use spool_audio::wasapi::{AudioError, Endpoint, Samples, WasapiSource, qpc_100ns};
 use spool_buffer::{Packet, ReplayBuffer};
-use spool_capture::wgc::{CaptureError, WgcSource};
+use spool_capture::{CaptureError, Target, find_window, open, wgc};
 use spool_encode::aac::AacEncoder;
 use spool_encode::ffmpeg::{EncodeError, EncodedPacket, H264Encoder};
 use spool_gpu::d3d11::{GpuError, create_device};
@@ -24,7 +24,7 @@ use thiserror::Error;
 use tracing::{info, warn};
 
 pub use spool_audio::wasapi::Endpoint as AudioSource;
-pub use spool_capture::wgc::Target;
+pub use spool_capture::Backend as CaptureBackend;
 pub use spool_encode::ffmpeg::{RateControl, Settings as VideoSettings};
 
 use crate::{HNS, TimeBase, audio_clip, rescale};
@@ -33,6 +33,8 @@ use crate::{HNS, TimeBase, audio_clip, rescale};
 const AUDIO_WAIT: Duration = Duration::from_millis(20);
 /// Delay between attempts to reopen a lost audio device.
 const AUDIO_RETRY: Duration = Duration::from_secs(1);
+/// How often to look for the game window while it is not captured.
+const WINDOW_SEARCH: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Error)]
 pub enum PipelineError {
@@ -59,7 +61,10 @@ pub enum PipelineError {
 
 #[derive(Clone, Debug)]
 pub struct Config {
-    pub target: Target,
+    /// Executable name of the game whose window is captured (CAP-02); `None`:
+    /// the main monitor.
+    pub window: Option<String>,
+    pub backend: CaptureBackend,
     /// DXGI adapter index: the GPU that captures and encodes.
     pub adapter: u32,
     pub video: VideoSettings,
@@ -264,7 +269,21 @@ fn run_video(
     ready: &Sender<Opened>,
 ) -> Result<(), PipelineError> {
     let device = create_device(config.adapter)?;
-    let mut source = WgcSource::new(&device, config.target, config.min_update_interval)?;
+    let interval = config.min_update_interval;
+    let mut source = match &config.window {
+        None => Some(open(
+            &device,
+            Target::PrimaryMonitor,
+            config.backend,
+            interval,
+        )?),
+        // Opened once the game runs: fail now if it never could be.
+        Some(_) if config.backend == CaptureBackend::Dxgi => {
+            return Err(CaptureError::DxgiWindow.into());
+        }
+        Some(_) if !wgc::is_supported() => return Err(CaptureError::Unsupported.into()),
+        Some(_) => None,
+    };
     let mut encoder = H264Encoder::new(&device, &config.video)?;
     let s = &config.video;
     info!(
@@ -287,6 +306,9 @@ fn run_video(
     let elapsed = || qpc_100ns() - origin;
     let mut pts = rescale(elapsed(), HNS, tb) + 1;
     let mut texture = None;
+    let mut searched: Option<Instant> = None;
+    // A window that could not be captured: not tried again.
+    let mut refused = None;
     while !stop.load(Ordering::Relaxed) {
         let wait = rescale(pts, tb, HNS) - elapsed();
         if wait > 0 {
@@ -297,8 +319,33 @@ fn run_video(
             skipped.fetch_add((due - pts) as u64, Ordering::Relaxed);
             pts = due;
         }
-        if let Some(frame) = source.next_frame(Duration::ZERO)? {
-            texture = Some(frame.texture.clone());
+        // CAP-02: the game window is looked for while it is not captured,
+        // that is while nothing is encoded.
+        if let (None, Some(exe)) = (&source, &config.window)
+            && searched.is_none_or(|at| at.elapsed() >= WINDOW_SEARCH)
+        {
+            searched = Some(Instant::now());
+            if let Some(hwnd) = find_window(exe).filter(|&hwnd| Some(hwnd) != refused) {
+                match open(&device, Target::Window(hwnd), config.backend, interval) {
+                    Ok(opened) => {
+                        info!("capturing the window of {exe}");
+                        source = Some(opened);
+                    }
+                    Err(e) => {
+                        warn!("cannot capture the window of {exe}: {e}");
+                        refused = Some(hwnd);
+                    }
+                }
+            }
+        }
+        match source.as_mut().map(|s| s.next_frame(Duration::ZERO)) {
+            Some(Ok(Some(frame))) => texture = Some(frame.texture.clone()),
+            Some(Err(CaptureError::Closed)) if config.window.is_some() => {
+                info!("the game window closed: waiting for it to come back");
+                (source, texture) = (None, None);
+            }
+            Some(Err(e)) => return Err(e.into()),
+            Some(Ok(None)) | None => {}
         }
         // Nothing captured yet: WGC sends the first frame right after start.
         if let Some(texture) = &texture {
@@ -416,13 +463,31 @@ mod tests {
 
     use super::*;
 
-    /// Captures the primary monitor and the system audio for 3 s, saves the
-    /// last 2 s and reads the clip back.
     #[test]
     #[ignore = "needs a GPU with a hardware encoder, an audio output and a desktop session"]
     fn saves_a_clip_of_the_primary_monitor() {
+        record(None, CaptureBackend::Auto);
+    }
+
+    /// Explorer stands in for a game: its taskbar is a visible top-level window.
+    #[test]
+    #[ignore = "needs a GPU with a hardware encoder, an audio output and a desktop session"]
+    fn saves_a_clip_of_a_window() {
+        record(Some("explorer.exe".into()), CaptureBackend::Auto);
+    }
+
+    #[test]
+    #[ignore = "needs the GPU of the main monitor as adapter 0, with a hardware encoder, an audio output and a desktop session"]
+    fn saves_a_clip_through_desktop_duplication() {
+        record(None, CaptureBackend::Dxgi);
+    }
+
+    /// Captures with `window` and `backend` and the system audio for 3 s,
+    /// saves the last 2 s and reads the clip back.
+    fn record(window: Option<String>, backend: CaptureBackend) {
         let config = Config {
-            target: Target::PrimaryMonitor,
+            window,
+            backend,
             adapter: 0,
             video: VideoSettings {
                 width: 1280,
@@ -438,7 +503,8 @@ mod tests {
         };
         let pipeline = Pipeline::start(&config).unwrap();
         thread::sleep(Duration::from_secs(3));
-        let dir = std::env::temp_dir().join(format!("spool-pipeline-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("spool-pipeline-{}-{backend:?}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("clip.mp4");
         let length = pipeline.save(&path, Duration::from_secs(2)).unwrap();

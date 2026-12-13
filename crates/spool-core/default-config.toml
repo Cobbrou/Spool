@@ -13,6 +13,17 @@ length_secs = 30
 # 30 s of 1080p60 at 20 Mb/s take about 75 MB.
 max_memory_mb = 512
 
+[capture]
+# The game to capture, by its executable name (Task Manager, Details tab),
+# e.g. "eldenring.exe": only its window is recorded, without notifications
+# or other windows, and nothing while it is not running. Unset: the whole
+# main monitor, which misses some full-screen games.
+# window = "eldenring.exe"
+# How: "auto" (Windows.Graphics.Capture; for the monitor, DXGI Desktop
+# Duplication where it is unavailable), "wgc", or "dxgi" (the main monitor
+# only, with `adapter` set to the GPU it is plugged into).
+backend = "auto"
+
 [video]
 # Size of the clips: the screen is scaled to it.
 width = 1920

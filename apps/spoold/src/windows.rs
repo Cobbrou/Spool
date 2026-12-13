@@ -14,7 +14,9 @@ use jiff::ZonedDateTime;
 use spool_core::config::{self, Config};
 use spool_core::paths;
 use spool_ipc::{Request, Response, Server, Status};
-use spool_pipeline::{AudioSource, Pipeline, PipelineError, RateControl, Target, VideoSettings};
+use spool_pipeline::{
+    AudioSource, CaptureBackend, Pipeline, PipelineError, RateControl, VideoSettings,
+};
 use spool_platform::{Action, Notifier};
 use tracing::{error, info, warn};
 
@@ -153,9 +155,12 @@ fn pipeline_config(config: &Config) -> spool_pipeline::Config {
         (audio.microphone, AudioSource::Microphone),
     ];
     spool_pipeline::Config {
-        // ponytail: the whole screen until window capture (CAP-02) has a way
-        // to pick the game's window.
-        target: Target::PrimaryMonitor,
+        window: config.capture.window.clone(),
+        backend: match config.capture.backend {
+            config::CaptureBackend::Auto => CaptureBackend::Auto,
+            config::CaptureBackend::Wgc => CaptureBackend::Wgc,
+            config::CaptureBackend::Dxgi => CaptureBackend::Dxgi,
+        },
         adapter: video.adapter,
         video: VideoSettings {
             width: video.width,

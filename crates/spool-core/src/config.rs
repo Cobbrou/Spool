@@ -44,6 +44,7 @@ pub enum ConfigError {
 pub struct Config {
     pub hotkeys: Hotkeys,
     pub buffer: Buffer,
+    pub capture: Capture,
     pub video: Video,
     pub audio: Audio,
     pub storage: Storage,
@@ -63,6 +64,25 @@ pub struct Hotkeys {
 pub struct Buffer {
     pub length_secs: u32,
     pub max_memory_mb: u32,
+}
+
+/// What and how to capture (CAP-01, CAP-02, CAP-03).
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Capture {
+    /// Executable name of the game whose window is captured; `None`: the
+    /// main monitor.
+    pub window: Option<String>,
+    pub backend: CaptureBackend,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CaptureBackend {
+    #[default]
+    Auto,
+    Wgc,
+    Dxgi,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]

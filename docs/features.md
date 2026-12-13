@@ -15,7 +15,7 @@ Identifiers (`CAP-01`, `BUF-02`…) are reused in issues, PRs and commits.
 | ID | Feature | Description | Inspired by | Prio | Phase |
 |---|---|---|---|---|---|
 | CAP-01 | Full-monitor capture | Capture a monitor via Windows.Graphics.Capture | All | M | P1 |
-| CAP-02 | Window / target-game capture | Capture only the game window (ignores notifications and other windows) | OBS, Medal | M | P1 |
+| CAP-02 | Window / target-game capture | Capture only the game window (ignores notifications and other windows); phase 1: the game is named by its executable in `config.toml` | OBS, Medal | M | P1 |
 | CAP-03 | DXGI Desktop Duplication fallback | When WGC is unavailable (old Windows builds, edge cases) | OBS | S | P1 |
 | CAP-04 | Automatic source selection | Follows the detected foreground game | Medal, Outplayed | S | P2 |
 | CAP-05 | Configurable resolution and FPS | 720p → 4K, 30 → 240 fps, GPU scaling | All | M | P1 (≤1440p60) / P4 (4K, 120+) |
