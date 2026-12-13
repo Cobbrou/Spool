@@ -46,8 +46,7 @@ jobs:
         with:
           tool: cargo-nextest
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      # ponytail: --no-tests=warn while the workspace has no tests yet; drop it with the first test.
-      - run: cargo nextest run --workspace --no-tests=warn
+      - run: cargo nextest run --workspace
       - run: cargo test --workspace --doc
 
   msrv:
