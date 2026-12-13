@@ -44,7 +44,11 @@ mod imp {
     use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIDevice, IDXGIFactory1};
     use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint};
     use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
-    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+    use windows::Win32::System::Threading::{
+        GetCurrentProcess, GetProcessTimes, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE,
+        ProcessPowerThrottling, SetProcessInformation,
+    };
     use windows::Win32::System::WinRT::Direct3D11::{
         CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess,
     };
@@ -74,6 +78,9 @@ mod imp {
         /// Spike 4: audio tracks recorded into the buffer with the video.
         system_audio: bool,
         microphone: bool,
+        /// EcoQoS for the whole process: Windows runs it on efficiency cores at
+        /// low clocks, leaving the performance cores and the power budget to the game.
+        eco: bool,
     }
 
     fn parse_args() -> Result<Args> {
@@ -92,6 +99,7 @@ mod imp {
             save_every_secs: 20,
             system_audio: false,
             microphone: false,
+            eco: false,
         };
         let mut it = std::env::args().skip(1);
         while let Some(flag) = it.next() {
@@ -112,9 +120,10 @@ mod imp {
                 "--save-every" => args.save_every_secs = value()?.parse()?,
                 "--system-audio" => args.system_audio = true,
                 "--mic" => args.microphone = true,
+                "--eco" => args.eco = true,
                 _ => bail!(
                     "unknown argument {flag}\nusage: spike-wgc [--seconds N] [--adapter I] [--window \"exact title\"] \
-                     [--monitor] [--min-interval-us N] [--pool N] \
+                     [--monitor] [--min-interval-us N] [--pool N] [--eco] \
                      [--encode h264_nvenc|h264_qsv|h264_amf [--output spike.mp4] [--fps 60] [--bitrate 20] \
                      [--buffer SECS [--clip 30] [--save-every 20] [--system-audio] [--mic]]]"
                 ),
@@ -151,6 +160,9 @@ mod imp {
 
     pub fn run() -> Result<()> {
         let args = parse_args()?;
+        if args.eco {
+            set_eco_qos()?;
+        }
 
         // SAFETY: initializes WinRT on this thread; no preconditions. Fails
         // harmlessly if the thread is already initialized.
@@ -577,6 +589,29 @@ mod imp {
             );
         }
     }
+
+    /// Opts the process into EcoQoS (Windows 11): efficiency cores, low clocks.
+    fn set_eco_qos() -> Result<()> {
+        let state = PROCESS_POWER_THROTTLING_STATE {
+            Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+            StateMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+        };
+        // SAFETY: pseudo-handle of the current process; the pointer and size
+        // describe a valid PROCESS_POWER_THROTTLING_STATE for this class.
+        unsafe {
+            SetProcessInformation(
+                GetCurrentProcess(),
+                ProcessPowerThrottling,
+                std::ptr::from_ref(&state).cast(),
+                size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+            )
+        }
+        .context("SetProcessInformation(ProcessPowerThrottling)")?;
+        println!("EcoQoS on");
+        Ok(())
+    }
+
     /// Kernel + user CPU time of this process.
     fn process_cpu() -> Result<Duration> {
         let (mut c, mut e, mut k, mut u) = (
