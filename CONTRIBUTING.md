@@ -49,7 +49,8 @@ Security issues must **not** be reported in a public issue: use GitHub's private
 
 Prerequisites (from phase 0 onwards):
 
-- Rust stable (edition 2024) with `rustfmt` and `clippy`;
+- Rust stable (edition 2024) with `rustfmt` and `clippy`, MSVC toolchain (`x86_64-pc-windows-msvc`) on Windows;
+- Visual Studio Build Tools with the "Desktop development with C++" workload (MSVC linker and Windows SDK);
 - Windows 10 2004+ or Windows 11 for the capture backends (portable crates also build on Linux);
 - FFmpeg 7+ shared libraries (GPL build);
 - Node.js + pnpm for the UI (`apps/spool-app`);
