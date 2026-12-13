@@ -47,8 +47,10 @@ qp = 22
 # renders your games.
 adapter = 0
 # Shortest time between two captured frames, in ms (Windows 11 24H2+). Unset,
-# Windows decides. Each captured frame costs the game a little.
-# min_update_interval_ms = 13
+# Spool matches it to the refresh rate of the display and to fps, capturing
+# no more frames than the clip needs (e.g. 72 a second on a 144 Hz display
+# for 60 fps clips). Each captured frame costs the game a little.
+# min_update_interval_ms = 12
 
 [audio]
 # One audio track each, in this order.

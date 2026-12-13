@@ -117,7 +117,8 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 
 **Cross-cutting**
 - [x] Documented TOML configuration, logs, minimal IPC (`spool clip`, `spool status`)
-- [ ] Capture cost: bring the FPS impact of true 60 fps capture under 2 % (~9 % measured in phase 0 on a hybrid laptop, where WGC's default rate gives only ~52 frames/s and duplicated frames; see [spike-wgc](../tools/spike-wgc/README.md#phase-0-exit-criterion-power-budget-ecoqos-and-the-capture-rate)). Leads: a capture rate matched exactly to the encoding rate, discrete-GPU (MUX) mode, DXGI Desktop Duplication (CAP-03), measurements on desktop GPUs and a GPU-bound game
+- [x] Capture rate matched to the display: every frame of a 60 fps clip, no duplicates (72 captured frames/s at 144 Hz, 60 at 60, 120 or 240 Hz; WGC's default gave ~50/s at 144 Hz and repeated about one frame in eight)
+- [ ] Capture cost: FPS impact of 60 fps capture under 2 % on the reference setup (display plugged into the dedicated GPU), not measured yet. On the phase 0 hybrid laptop, whose display runs on the integrated GPU, [`tools/bench-game`](../tools/bench-game/README.md) measures 7–8 %. That cost comes from the work Windows does for each captured frame, which contends with the game for the CPU's uncore, not from Spool: encoding, our GPU and DXGI Desktop Duplication change nothing or make it worse ([Q17](./open-questions.md))
 
 ### Deliverables
 - [x] `spoold` (daemon + tray icon) and `spool` (CLI)

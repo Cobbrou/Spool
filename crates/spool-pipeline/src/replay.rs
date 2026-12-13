@@ -69,7 +69,8 @@ pub struct Config {
     pub adapter: u32,
     pub video: VideoSettings,
     /// Lower bound between two captured frames, passed to WGC (Windows 11
-    /// 24H2+); `None` leaves WGC's default (16 ms, snapped to the refresh).
+    /// 24H2+); `None` matches it to the refresh rate of the captured display
+    /// and the frame rate ([`wgc::update_interval`]).
     pub min_update_interval: Option<Duration>,
     /// One AAC track per source, in this order.
     pub audio: Vec<AudioSource>,
@@ -104,6 +105,8 @@ struct Opened {
 pub struct Pipeline {
     stop: Arc<AtomicBool>,
     skipped: Arc<AtomicU64>,
+    duplicated: Arc<AtomicU64>,
+    encoded: Arc<AtomicU64>,
     video: Option<Track>,
     audio: Vec<Track>,
     threads: Vec<(String, JoinHandle<Result<(), PipelineError>>)>,
@@ -117,6 +120,8 @@ impl Pipeline {
         let mut pipeline = Self {
             stop: Arc::new(AtomicBool::new(false)),
             skipped: Arc::new(AtomicU64::new(0)),
+            duplicated: Arc::new(AtomicU64::new(0)),
+            encoded: Arc::new(AtomicU64::new(0)),
             video: None,
             audio: Vec::new(),
             threads: Vec::new(),
@@ -129,8 +134,13 @@ impl Pipeline {
         )));
         let opened = pipeline.spawn("encode-video".into(), {
             let (config, buffer) = (config.clone(), Arc::clone(&buffer));
-            let (stop, skipped) = (Arc::clone(&pipeline.stop), Arc::clone(&pipeline.skipped));
-            move |ready| run_video(&config, origin, &buffer, &stop, &skipped, ready)
+            let stop = Arc::clone(&pipeline.stop);
+            let counters = Counters {
+                skipped: Arc::clone(&pipeline.skipped),
+                duplicated: Arc::clone(&pipeline.duplicated),
+                encoded: Arc::clone(&pipeline.encoded),
+            };
+            move |ready| run_video(&config, origin, &buffer, &stop, &counters, ready)
         })?;
         pipeline.video = Some(Track {
             parameters: opened.parameters,
@@ -205,6 +215,17 @@ impl Pipeline {
         self.skipped.load(Ordering::Relaxed)
     }
 
+    /// Video frames encoded again because capture brought no new one in time:
+    /// the clip shows them as stutters.
+    pub fn duplicated_frames(&self) -> u64 {
+        self.duplicated.load(Ordering::Relaxed)
+    }
+
+    /// Video frames handed to the encoder, duplicates included.
+    pub fn encoded_frames(&self) -> u64 {
+        self.encoded.load(Ordering::Relaxed)
+    }
+
     /// Stops every thread; returns the first error one of them stopped on.
     pub fn stop(mut self) -> Result<(), PipelineError> {
         self.shutdown()
@@ -258,6 +279,13 @@ impl Drop for Pipeline {
     }
 }
 
+/// What the `encode-video` thread reports.
+struct Counters {
+    skipped: Arc<AtomicU64>,
+    duplicated: Arc<AtomicU64>,
+    encoded: Arc<AtomicU64>,
+}
+
 /// The `encode-video` thread: owns the device's immediate context, so the
 /// capture copy, the NV12 conversion and the encoder all run here.
 fn run_video(
@@ -265,17 +293,25 @@ fn run_video(
     origin: i64,
     buffer: &Mutex<ReplayBuffer>,
     stop: &AtomicBool,
-    skipped: &AtomicU64,
+    counters: &Counters,
     ready: &Sender<Opened>,
 ) -> Result<(), PipelineError> {
     let device = create_device(config.adapter)?;
-    let interval = config.min_update_interval;
+    // WGC's capture rate: as set, or matched to the display and the frame rate.
+    let interval = |target| {
+        config.min_update_interval.or_else(|| {
+            let hz = wgc::refresh_rate(target)?;
+            let interval = wgc::update_interval(hz, config.video.fps);
+            info!("capture: a frame every {interval:?} or more, on a {hz} Hz display");
+            Some(interval)
+        })
+    };
     let mut source = match &config.window {
         None => Some(open(
             &device,
             Target::PrimaryMonitor,
             config.backend,
-            interval,
+            interval(Target::PrimaryMonitor),
         )?),
         // Opened once the game runs: fail now if it never could be.
         Some(_) if config.backend == CaptureBackend::Dxgi => {
@@ -316,7 +352,9 @@ fn run_video(
         }
         let due = rescale(elapsed(), HNS, tb);
         if due > pts {
-            skipped.fetch_add((due - pts) as u64, Ordering::Relaxed);
+            counters
+                .skipped
+                .fetch_add((due - pts) as u64, Ordering::Relaxed);
             pts = due;
         }
         // CAP-02: the game window is looked for while it is not captured,
@@ -326,7 +364,8 @@ fn run_video(
         {
             searched = Some(Instant::now());
             if let Some(hwnd) = find_window(exe).filter(|&hwnd| Some(hwnd) != refused) {
-                match open(&device, Target::Window(hwnd), config.backend, interval) {
+                let target = Target::Window(hwnd);
+                match open(&device, target, config.backend, interval(target)) {
                     Ok(opened) => {
                         info!("capturing the window of {exe}");
                         source = Some(opened);
@@ -340,6 +379,9 @@ fn run_video(
         }
         match source.as_mut().map(|s| s.next_frame(Duration::ZERO)) {
             Some(Ok(Some(frame))) => texture = Some(frame.texture.clone()),
+            Some(Ok(None)) if texture.is_some() => {
+                counters.duplicated.fetch_add(1, Ordering::Relaxed);
+            }
             Some(Err(CaptureError::Closed)) if config.window.is_some() => {
                 info!("the game window closed: waiting for it to come back");
                 (source, texture) = (None, None);
@@ -350,6 +392,7 @@ fn run_video(
         // Nothing captured yet: WGC sends the first frame right after start.
         if let Some(texture) = &texture {
             encoder.encode(texture, pts, &mut |p| push(buffer, &p))?;
+            counters.encoded.fetch_add(1, Ordering::Relaxed);
         }
         pts += 1;
     }

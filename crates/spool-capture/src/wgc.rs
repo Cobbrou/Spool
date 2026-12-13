@@ -26,13 +26,16 @@ use windows::Graphics::SizeInt32;
 use windows::Win32::Foundation::POINT;
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D};
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
-use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint};
+use windows::Win32::Graphics::Gdi::{
+    DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW, GetMonitorInfoW,
+    MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MONITORINFOEXW, MonitorFromPoint, MonitorFromWindow,
+};
 use windows::Win32::System::WinRT::Direct3D11::{
     CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess,
 };
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
-use windows::core::{IInspectable, Interface, factory};
+use windows::core::{IInspectable, Interface, PCWSTR, factory};
 
 use crate::source::{CaptureError, Frame, Target, VideoSource, copy_into};
 
@@ -209,6 +212,58 @@ impl Drop for WgcSource {
     }
 }
 
+/// The update interval at which WGC captures at least `fps` frames a second,
+/// and no more than needed, on a display refreshing `refresh_hz` times a
+/// second. WGC captures on refreshes and rounds the interval up to whole
+/// refreshes: at 144 Hz its default 16 ms gives mostly one frame every 3
+/// refreshes (~50 frames/s measured), and a 60 fps clip then repeats about
+/// one frame in eight. This asks for `refresh_hz / fps` refreshes a frame,
+/// a quarter of a refresh early: 72 frames/s at 144 Hz, 60 at 60, 120 or
+/// 240 Hz. Every captured frame costs the game FPS (`tools/bench-game`),
+/// hence no more than needed.
+pub fn update_interval(refresh_hz: u32, fps: u32) -> Duration {
+    let refresh = Duration::from_secs(1) / refresh_hz.max(1);
+    refresh * (refresh_hz / fps.max(1)).max(1) - refresh / 4
+}
+
+/// Refresh rate of the monitor that shows `target`, if Windows reports one.
+pub fn refresh_rate(target: Target) -> Option<u32> {
+    // SAFETY: both calls return a monitor whatever the input (the primary one
+    // by default); a stale window handle gives the primary monitor.
+    let monitor = unsafe {
+        match target {
+            Target::Window(hwnd) => MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY),
+            Target::PrimaryMonitor => {
+                MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY)
+            }
+        }
+    };
+    let mut info = MONITORINFOEXW {
+        monitorInfo: MONITORINFO {
+            cbSize: size_of::<MONITORINFOEXW>() as u32,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut mode = DEVMODEW {
+        dmSize: size_of::<DEVMODEW>() as u16,
+        ..Default::default()
+    };
+    // SAFETY: `info` is a MONITORINFOEXW whose cbSize says so; szDevice is a
+    // NUL-terminated device name; `mode` has its dmSize set.
+    let found = unsafe {
+        GetMonitorInfoW(monitor, (&raw mut info).cast()).as_bool()
+            && EnumDisplaySettingsW(
+                PCWSTR(info.szDevice.as_ptr()),
+                ENUM_CURRENT_SETTINGS,
+                &mut mode,
+            )
+            .as_bool()
+    };
+    // 0 and 1 stand for the hardware default: unknown.
+    (found && mode.dmDisplayFrequency > 1).then_some(mode.dmDisplayFrequency)
+}
+
 /// Whether this Windows has Windows.Graphics.Capture.
 pub fn is_supported() -> bool {
     GraphicsCaptureSession::IsSupported().unwrap_or(false)
@@ -222,6 +277,31 @@ fn wake(signal: &SyncSender<()>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_interval_captures_whole_refreshes() {
+        let ms = |refresh, fps| update_interval(refresh, fps).as_secs_f64() * 1000.0;
+        // 2 refreshes of 6.94 ms at 144 Hz: 72 frames/s.
+        assert!((ms(144, 60) - 12.15).abs() < 0.01, "{}", ms(144, 60));
+        // One refresh at 60 Hz, 2 at 120 Hz, 4 at 240 Hz: 60 frames/s.
+        for refresh in [60, 120, 240] {
+            assert!(
+                (ms(refresh, 60) - (1000.0 / 60.0 - 1000.0 / 4.0 / refresh as f64)).abs() < 0.01
+            );
+        }
+        // 2 refreshes at 165 Hz (82.5 frames/s), 4 at 144 Hz for 30 fps.
+        assert!((ms(165, 60) - 1000.0 * 1.75 / 165.0).abs() < 0.01);
+        assert!((ms(144, 30) - 1000.0 * 3.75 / 144.0).abs() < 0.01);
+        // A display slower than the clip: every refresh.
+        assert!((ms(59, 60) - 1000.0 * 0.75 / 59.0).abs() < 0.01);
+    }
+
+    #[test]
+    #[ignore = "needs a desktop session"]
+    fn reads_the_refresh_rate() {
+        let hz = refresh_rate(Target::PrimaryMonitor).unwrap();
+        assert!((24..=1000).contains(&hz), "{hz}");
+    }
 
     #[test]
     #[ignore = "needs a GPU and an interactive desktop session"]

@@ -98,6 +98,7 @@ pub struct Video {
     /// `Quality::Custom` only.
     pub qp: u8,
     pub adapter: u32,
+    /// `None`: matched to the display's refresh rate and `fps`.
     pub min_update_interval_ms: Option<u32>,
 }
 

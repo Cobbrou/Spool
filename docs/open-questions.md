@@ -9,6 +9,7 @@ Decisions still to be made. Every settled question becomes an ADR (see [adr/](./
 | Q9 | **Name and trademark** | "Spool" · something else | Check availability (trademark, domain, crates.io, winget) | Public `v0.1` |
 | Q11 | **Funding code signing and the OAuth apps** | Donations · sponsors · nothing at first | Unsigned winget/Scoop distribution at first, signing before `v1.0` | Phase 4 |
 | Q13 | **Opt-in diagnostics** | None ever · anonymous opt-in (crashes, hardware) | None for now; revisit after the public beta, opt-in only | Phase 2 |
+| Q17 | **FPS budget on hybrid laptops whose display is driven by the integrated GPU** | Same < 2 % budget · a separate, documented budget for this setup · recommend the dedicated-GPU (MUX) mode where the laptop has one | Budgets apply to the reference setup (display on the dedicated GPU); document the hybrid cost (~6–8 % at 60 captured frames/s, from uncore contention Spool cannot remove, [bench-game](../tools/bench-game/README.md#findings)) and recommend MUX mode in the user guide | Public `v0.1` |
 
 ## Resolved
 
