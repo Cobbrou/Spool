@@ -149,10 +149,33 @@ Without PresentMon, capture only on the RTX, 6 s each: default interval → 45 f
 - **Monitor capture misses games in independent flip** (they bypass DWM): window capture is required.
 - **QSV on the integrated GPU is the costliest option** (−14.6 %, game CPU +1.2 ms per frame): on a laptop the iGPU shares the CPU's power budget and memory bandwidth. Hence [ADR-0012](../../docs/adr/0012-capture-and-encode-on-the-game-gpu.md): capture and encode on the GPU that renders the game.
 
+## Phase 0 exit criterion: power budget, EcoQoS and the capture rate
+
+Hypothesis tested: on a laptop the CPU, the integrated GPU and the encoders share one power budget, so our work lowers the clocks the game runs at. [`measure.ps1`](./measure.ps1) now also samples the effective CPU clock (all cores) and reports the game's CPU and GPU busy time per frame; `--eco` puts the spike process under EcoQoS (efficiency cores, low clocks).
+
+Same game, another busy scene (~150 FPS without capture), window capture 1920×1032, NVENC 1080p60 20 Mb/s on the RTX 4060 unless stated, 2026-12-13. Two series of 3 rounds of 20 s, each against its own baseline; all runs in *Hardware Composed: Independent Flip*, the encoder at 60.0 ticks/s with no skipped tick.
+
+| Configuration | Captured frames/s | Average FPS | 1 % low FPS | Game CPU busy | Game GPU busy | CPU clock |
+|---|---|---|---|---|---|---|
+| Series A — without capture | — | 152.7 | 116.3 | 6.46 ms | 4.43 ms | 3288 MHz |
+| NVENC, `MinUpdateInterval` 13 ms | 68.8 | 139.5 (−8.7 %) | 113.8 | 7.08 ms | 5.00 ms | 3210 MHz |
+| NVENC, 13 ms, `--eco` | 68.4 | 138.8 (−9.1 %) | 109.9 | 7.12 ms | 5.00 ms | 3143 MHz |
+| Series B — without capture | — | 150.6 | 109.4 (*) | 6.55 ms | 4.45 ms | 3172 MHz |
+| Capture only on the RTX 4060, 13 ms | 69.1 | 140.7 (−6.6 %) | 110.2 | 7.02 ms | 4.94 ms | 3204 MHz |
+| Capture only on the Iris Xe, 13 ms | 71.6 | 143.9 (−4.5 %) | 114.1 | 6.86 ms | 4.58 ms | 3242 MHz |
+| **NVENC, default interval** | 52.3 | **144.7 (−3.9 %)** | 115.6 | 6.82 ms | 4.80 ms | 3166 MHz |
+
+(*) one baseline round had 1 % lows of 81.3 (120.8 and 126.0 in the others).
+
+- **The phase 0 exit criterion is met**: the full prototype (window capture, zero-copy NVENC, 60 fps CFR output) costs 3.9 % of average FPS with WGC's default update interval. But WGC then delivers ~52 frames/s, so about one frame in eight of the 60 fps clip is a duplicate.
+- **Power budget rejected**: the CPU clock drops by ~2 % while the game loses ~9 %; **EcoQoS changes nothing** (−9.1 % vs −8.7 %).
+- **The cost follows the captured frames/s**, as in spike 2: ~0.5–0.6 ms more game CPU time per game frame at ~70 captured frames/s. On a 144 Hz display the interval snaps to the refresh grid: 13 ms gives ~70 frames/s (2 refreshes), more than the 60 fps we encode, and the default gives ~52.
+- Across these runs, the cross-GPU copy costs ~2 % (capture only: −6.6 % on the RTX, −4.5 % on the Iris Xe) and NVENC ~2 % (−8.7 % vs −6.6 %), close to the round-to-round noise (baselines 147.8–154.8 FPS).
+
 ## To investigate next
 
 1. The same measurements in "discrete GPU" (MUX) mode, where the RTX drives the display like on a desktop: is the per-frame WGC cost a hybrid-laptop artefact?
-2. A cheaper capture path for true 60 fps clips: at 13 ms (65 captured frames/s, every frame of a 60 fps clip is new) the cost is 7.4 %, above the phase 0 exit criterion.
+2. Phase 1 budget (< 2 %) with true 60 fps clips: the per-captured-frame cost of WGC must come down, or the capture rate must match the encoding rate exactly (e.g. a 120 Hz display gives 60 frames/s at 2 refreshes).
 3. DXGI Desktop Duplication (CAP-03) on the same scene.
 4. A GPU-bound game.
 

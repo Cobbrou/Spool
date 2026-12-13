@@ -59,7 +59,7 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 - [x] Synthetic sources (test pattern + sine) for GPU-less tests ([`spool-capture::synthetic`](../crates/spool-capture/src/synthetic.rs), [`spool-audio::synthetic`](../crates/spool-audio/src/synthetic.rs): NV12 animated pattern and 1 kHz beeps, flash and beep at the same instants; encoded with `libx264` + AAC into an MP4, [`av-sync-measure.ps1`](../tools/spike-wgc/av-sync-measure.ps1) reads a 0.0 ms offset; the `VideoSource` / `AudioSource` traits come with the phase 1 backends)
 
 ### Exit criteria
-- A command-line prototype records 30 s of a game at 1080p60 through a hardware encoder with a measured FPS impact < 5 %.
+- A command-line prototype records 30 s of a game at 1080p60 through a hardware encoder with a measured FPS impact < 5 %. Met on 2026-12-13: window capture + zero-copy NVENC, 60 fps CFR output, −3.9 % average FPS in a CPU-bound scene of The Sims 4 on the hybrid laptop, with WGC delivering ~52 frames/s ([`tools/spike-wgc`](../tools/spike-wgc/README.md#phase-0-exit-criterion-power-budget-ecoqos-and-the-capture-rate)); true 60 captured frames/s costs ~9 %, for phase 1 to bring under its 2 % budget.
 - The spikes confirm ADR-0003 (Tauri) and ADR-0004 (FFmpeg), or replacement ADRs are written.
 - CI is green on a minimal workspace.
 
