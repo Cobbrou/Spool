@@ -6,8 +6,7 @@
 //! the A/V offset of a produced clip is the beep time minus the flash time.
 //! Same format as the captured audio: 48 kHz, stereo, `f32`.
 
-pub const SAMPLE_RATE: u32 = 48_000;
-pub const CHANNELS: usize = 2;
+pub use crate::{CHANNELS, SAMPLE_RATE};
 /// Length of the beep at the start of every second.
 pub const BEEP_MS: i64 = 100;
 pub const BEEP_HZ: u32 = 1_000;

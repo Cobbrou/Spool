@@ -1,0 +1,345 @@
+//! WASAPI backend: system audio (AUD-01, loopback of the default render
+//! device) and microphone (AUD-02, the default capture device), from phase 0
+//! spike 4 (`tools/spike-wgc`).
+//!
+//! Shared mode, event-driven, 48 kHz float stereo: WASAPI converts the
+//! device's format (`AUTOCONVERTPCM`), so there is no resampler of our own.
+//! Every WASAPI packet carries the QPC time of its first sample, which places
+//! it on the [`Timeline`] shared with the video: what [`WasapiSource::read`]
+//! hands out follows on without gap from the origin.
+
+use std::time::{Duration, Instant};
+
+use thiserror::Error;
+use tracing::{debug, info, warn};
+use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
+use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+use windows::Win32::Media::Audio::{
+    AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY, AUDCLNT_BUFFERFLAGS_SILENT,
+    AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
+    AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_LOOPBACK,
+    AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, IAudioCaptureClient, IAudioClient,
+    IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEX, eCapture, eConsole, eRender,
+};
+use windows::Win32::Media::Multimedia::WAVE_FORMAT_IEEE_FLOAT;
+use windows::Win32::System::Com::{
+    CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, STGM_READ,
+};
+use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+use windows::Win32::System::Threading::{
+    AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW, CreateEventW,
+    WaitForSingleObject,
+};
+use windows::core::w;
+
+use crate::timeline::Timeline;
+use crate::{CHANNELS, SAMPLE_RATE};
+
+/// WASAPI's buffer: room for a late wake-up (100 ns units, 200 ms).
+const BUFFER_100NS: i64 = 2_000_000;
+/// A source silent this long is idle: an idle loopback sends no packet.
+const IDLE: Duration = Duration::from_millis(100);
+/// Silence for an idle source stops this far behind now, leaving room for
+/// packets still in flight (100 ns units, 50 ms).
+const IN_FLIGHT_100NS: i64 = 500_000;
+
+#[derive(Debug, Error)]
+pub enum AudioError {
+    #[error("no {0} device found: check the sound settings of Windows")]
+    NoDevice(&'static str),
+    #[error("the {0} device was disconnected or reconfigured")]
+    Invalidated(&'static str),
+    #[error("audio capture failed: {0}")]
+    Windows(#[from] windows::core::Error),
+}
+
+/// What to capture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Endpoint {
+    /// Loopback of the default output device: what the user hears.
+    System,
+    /// The default input device.
+    Microphone,
+}
+
+impl Endpoint {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::System => "system audio",
+            Self::Microphone => "microphone",
+        }
+    }
+
+    fn check<T>(self, result: windows::core::Result<T>) -> Result<T, AudioError> {
+        result.map_err(|e| {
+            if e.code() == AUDCLNT_E_DEVICE_INVALIDATED {
+                AudioError::Invalidated(self.name())
+            } else {
+                e.into()
+            }
+        })
+    }
+}
+
+/// The next samples of the timeline.
+#[derive(Debug)]
+pub enum Samples<'a> {
+    /// One `[left, right]` per sample.
+    Data(&'a [[f32; CHANNELS]]),
+    Silence(usize),
+}
+
+/// A running WASAPI capture stream.
+pub struct WasapiSource {
+    endpoint: Endpoint,
+    name: String,
+    client: IAudioClient,
+    capture: IAudioCaptureClient,
+    event: HANDLE,
+    mmcss: Option<HANDLE>,
+    timeline: Timeline,
+    last_packet: Instant,
+}
+
+impl WasapiSource {
+    /// Opens the default device of `endpoint` and starts capturing, on a
+    /// timeline whose sample 0 is `origin_100ns` (see [`qpc_100ns`]).
+    ///
+    /// Registers the calling thread with MMCSS ("Pro Audio") until the source
+    /// is dropped: open, read and drop it on the thread dedicated to it.
+    pub fn open(endpoint: Endpoint, origin_100ns: i64) -> Result<Self, AudioError> {
+        // SAFETY: COM initialization of this thread, harmless if already done
+        // (S_FALSE or RPC_E_CHANGED_MODE). Never undone: the thread is ours.
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let (flow, loopback) = match endpoint {
+            Endpoint::System => (eRender, AUDCLNT_STREAMFLAGS_LOOPBACK),
+            Endpoint::Microphone => (eCapture, 0),
+        };
+        // SAFETY: plain COM calls on valid objects; `format` outlives
+        // Initialize, which copies it.
+        let (name, client, capture) = unsafe {
+            let devices: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            let device = devices
+                .GetDefaultAudioEndpoint(flow, eConsole)
+                .map_err(|_| AudioError::NoDevice(endpoint.name()))?;
+            let name = device
+                .OpenPropertyStore(STGM_READ)
+                .and_then(|store| store.GetValue(&PKEY_Device_FriendlyName))
+                .map(|value| value.to_string())
+                .unwrap_or_default();
+            // A muted microphone records silence: worth a line in the logs.
+            if let Ok(volume) = device.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) {
+                let level = volume.GetMasterVolumeLevelScalar().unwrap_or(-1.0);
+                info!("{}: {name}, volume {:.0} %", endpoint.name(), level * 100.0);
+                if volume.GetMute().is_ok_and(|muted| muted.as_bool()) {
+                    warn!("{}: {name} is muted", endpoint.name());
+                }
+            }
+            let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
+            let block = (CHANNELS * size_of::<f32>()) as u16;
+            let format = WAVEFORMATEX {
+                wFormatTag: WAVE_FORMAT_IEEE_FLOAT as u16,
+                nChannels: CHANNELS as u16,
+                nSamplesPerSec: SAMPLE_RATE,
+                nAvgBytesPerSec: SAMPLE_RATE * u32::from(block),
+                nBlockAlign: block,
+                wBitsPerSample: 32,
+                cbSize: 0,
+            };
+            endpoint.check(client.Initialize(
+                AUDCLNT_SHAREMODE_SHARED,
+                AUDCLNT_STREAMFLAGS_EVENTCALLBACK
+                    | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
+                    | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY
+                    | loopback,
+                BUFFER_100NS,
+                0,
+                &format,
+                None,
+            ))?;
+            let capture: IAudioCaptureClient = client.GetService()?;
+            (name, client, capture)
+        };
+        // SAFETY: an auto-reset event with no name or security attributes.
+        let event = unsafe { CreateEventW(None, false, false, None)? };
+        let mut source = Self {
+            endpoint,
+            name,
+            client,
+            capture,
+            event,
+            mmcss: None,
+            timeline: Timeline::new(origin_100ns),
+            last_packet: Instant::now(),
+        };
+        // SAFETY: valid client and event; the event outlives the stream
+        // (closed in Drop, after Stop).
+        unsafe {
+            endpoint.check(source.client.SetEventHandle(source.event))?;
+            endpoint.check(source.client.Start())?;
+        }
+        let mut task = 0;
+        // SAFETY: registers this thread; reverted in Drop.
+        match unsafe { AvSetMmThreadCharacteristicsW(w!("Pro Audio"), &mut task) } {
+            Ok(handle) => source.mmcss = Some(handle),
+            Err(e) => warn!("{}: MMCSS registration failed: {e}", endpoint.name()),
+        }
+        Ok(source)
+    }
+
+    /// Friendly name of the device.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Waits up to `timeout` for audio and hands what is ready to `out`, in
+    /// order, continuing the timeline without gap.
+    pub fn read(
+        &mut self,
+        timeout: Duration,
+        out: &mut dyn FnMut(Samples<'_>),
+    ) -> Result<(), AudioError> {
+        let ms = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX);
+        // SAFETY: valid event handle.
+        if unsafe { WaitForSingleObject(self.event, ms) } == WAIT_OBJECT_0
+            && self.read_packets(out)?
+        {
+            self.last_packet = Instant::now();
+        } else if self.last_packet.elapsed() > IDLE {
+            let silence = self.timeline.silence_until(qpc_100ns() - IN_FLIGHT_100NS);
+            if silence > 0 {
+                out(Samples::Silence(silence));
+            }
+        }
+        Ok(())
+    }
+
+    /// Hands out every pending WASAPI packet. False if there was none.
+    fn read_packets(&mut self, out: &mut dyn FnMut(Samples<'_>)) -> Result<bool, AudioError> {
+        let endpoint = self.endpoint;
+        let mut got = false;
+        loop {
+            // SAFETY: valid capture client.
+            if endpoint.check(unsafe { self.capture.GetNextPacketSize() })? == 0 {
+                return Ok(got);
+            }
+            let (mut data, mut count, mut flags, mut qpc) = (std::ptr::null_mut(), 0, 0, 0);
+            // SAFETY: valid out-pointers; the buffer stays valid until ReleaseBuffer.
+            endpoint.check(unsafe {
+                self.capture
+                    .GetBuffer(&mut data, &mut count, &mut flags, None, Some(&mut qpc))
+            })?;
+            got = true;
+            if flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32 != 0 {
+                debug!("{}: discontinuity", endpoint.name());
+            }
+            let frames = count as usize;
+            let placement = self.timeline.place(qpc as i64, frames);
+            if placement.silence > 0 {
+                debug!(
+                    "{}: {} samples of silence inserted",
+                    endpoint.name(),
+                    placement.silence
+                );
+                out(Samples::Silence(placement.silence));
+            }
+            if placement.skip > 0 {
+                debug!(
+                    "{}: {} overlapping samples dropped",
+                    endpoint.name(),
+                    placement.skip
+                );
+            }
+            if placement.skip < frames {
+                if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null() {
+                    out(Samples::Silence(frames - placement.skip));
+                } else {
+                    // SAFETY: WASAPI hands `frames` frames of interleaved f32
+                    // stereo (the format asked for), valid until
+                    // ReleaseBuffer; [f32; 2] has the alignment of f32.
+                    let samples = unsafe {
+                        std::slice::from_raw_parts(data.cast::<[f32; CHANNELS]>(), frames)
+                    };
+                    out(Samples::Data(&samples[placement.skip..]));
+                }
+            }
+            // SAFETY: releases what GetBuffer returned.
+            endpoint.check(unsafe { self.capture.ReleaseBuffer(count) })?;
+        }
+    }
+}
+
+impl Drop for WasapiSource {
+    fn drop(&mut self) {
+        // SAFETY: valid client and handles, each released once; the stream
+        // is stopped before its event is closed.
+        unsafe {
+            let _ = self.client.Stop();
+            let _ = CloseHandle(self.event);
+            if let Some(task) = self.mmcss {
+                let _ = AvRevertMmThreadCharacteristics(task);
+            }
+        }
+    }
+}
+
+/// Now, in 100 ns units of QPC: the clock of WASAPI timestamps and of WGC
+/// frame times.
+pub fn qpc_100ns() -> i64 {
+    let (mut now, mut frequency) = (0, 0);
+    // SAFETY: valid out-pointers; neither call fails since Windows XP.
+    unsafe {
+        let _ = QueryPerformanceCounter(&mut now);
+        let _ = QueryPerformanceFrequency(&mut frequency);
+    }
+    (i128::from(now) * 10_000_000 / i128::from(frequency.max(1))) as i64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::timeline::TOLERANCE;
+
+    /// Captures 500 ms and checks the samples handed out cover the time
+    /// since the origin, less what WASAPI may still hold.
+    fn capture(endpoint: Endpoint) {
+        let origin = qpc_100ns();
+        let mut source = match WasapiSource::open(endpoint, origin) {
+            Err(AudioError::NoDevice(_)) if endpoint == Endpoint::Microphone => return,
+            source => source.unwrap(),
+        };
+        let mut total = 0;
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(500) {
+            source
+                .read(Duration::from_millis(20), &mut |samples| {
+                    total += match samples {
+                        Samples::Data(data) => data.len(),
+                        Samples::Silence(count) => count,
+                    } as i64;
+                })
+                .unwrap();
+        }
+        let elapsed = (qpc_100ns() - origin) * i64::from(SAMPLE_RATE) / 10_000_000;
+        let held = (BUFFER_100NS + IN_FLIGHT_100NS) * i64::from(SAMPLE_RATE) / 10_000_000;
+        assert!(
+            total <= elapsed + TOLERANCE && total >= elapsed - held,
+            "{}: {total} samples in {elapsed}",
+            source.name()
+        );
+    }
+
+    #[test]
+    #[ignore = "needs an audio output device"]
+    fn captures_the_system_audio_on_the_timeline() {
+        capture(Endpoint::System);
+    }
+
+    #[test]
+    #[ignore = "needs an audio input device, if any"]
+    fn captures_the_microphone_on_the_timeline() {
+        capture(Endpoint::Microphone);
+    }
+}

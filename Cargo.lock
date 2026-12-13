@@ -343,6 +343,11 @@ dependencies = [
 [[package]]
 name = "spool-audio"
 version = "0.0.0"
+dependencies = [
+ "thiserror",
+ "tracing",
+ "windows",
+]
 
 [[package]]
 name = "spool-buffer"
