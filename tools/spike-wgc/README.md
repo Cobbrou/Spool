@@ -51,7 +51,7 @@ The differences are within run-to-run noise: **capture alone costs no measurable
 
 - **No CPU readback is needed**: the frame arrives as an `ID3D11Texture2D` and is copied GPU-to-GPU; the callback costs ~0.2–0.4 ms of CPU per frame (p50), about 1 ms at p99 in game, 0.1 % of the CPU in total at 56 fps.
 - **Capture does not cost game FPS** (The Sims 4, ~183 FPS): differences stay below 0.5 % on average and around 1 % on the 1 % lows, within noise.
-- **Hybrid GPUs (laptops)**: the device should live on the adapter that drives the captured monitor. On another adapter WGC copies each frame across GPUs: latency +2.6 ms in game on the RTX, +7 ms on the desktop. The pipeline must pick the adapter from the monitor (`IDXGIAdapter::EnumOutputs`), and encoding on a different GPU (NVENC while the display is on the iGPU) needs its own measurement in spike 2 ([performance.md §4](../../docs/performance.md#4-known-pitfalls)).
+- **Hybrid GPUs (laptops)**: a device on the adapter that drives the monitor has the lowest latency; on another adapter WGC copies each frame across GPUs: latency +2.6 ms in game on the RTX, +7 ms on the desktop, with no measurable FPS loss. Decision: capture and encode on the GPU that renders the game (the dedicated one), as on a desktop where the monitor is plugged into it; the integrated GPU (QSV) is only a fallback ([performance.md §4](../../docs/performance.md#4-known-pitfalls)).
 - **Frame rate**: WGC delivers frames when the content changes, capped by the composition rate (~56 fps here while the game ran at 183 FPS), with an irregular interval (p50 20.8 ms, p99 27.8 ms). The constant-frame-rate encoder input (architecture §2.1) must duplicate or drop frames itself.
 
 ## Limits

@@ -80,6 +80,6 @@ debug = true
 
 - **NVENC session limit** on consumer GPUs: a single session for Spool, shared between buffer and recording.
 - **Exclusive fullscreen**: increasingly rare (DX12 *flip model*), but can prevent the overlay and some captures; document it and recommend borderless windowed mode when needed.
-- **Hybrid GPUs (laptops)**: capture happens on the display GPU, encoding ideally on the same one; beware of cross-GPU copies.
+- **Hybrid GPUs (laptops)**: capture and encoding run on the GPU that renders the game (the dedicated one: NVENC / AMF), as on a desktop. When the display is driven by the integrated GPU (Optimus without a MUX switch), WGC copies each frame from the iGPU to our device on the dedicated GPU: +2.6 ms of latency and no measurable FPS loss ([spike 1](../tools/spike-wgc/README.md)). The integrated GPU encoder (QSV) is only a fallback.
 - **Variable refresh rates (VRR, 144/240 Hz)**: capture at the target rate, not the display's.
 - **HDR**: poor handling produces washed-out clips; test on real HDR displays.
