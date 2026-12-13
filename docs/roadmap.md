@@ -49,8 +49,8 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 - [x] `LICENSE` file (GPL-3.0)
 - [x] Contribution guide and commit rules ([CONTRIBUTING.md](../CONTRIBUTING.md)), commit-message hook and CI check
 - [x] Release workflow: version tag → validated → notes generated from commits → GitHub Release ([ADR-0010](./adr/0010-versioning-and-releases.md))
-- [ ] Empty Cargo workspace with the base crates, shared lints, `rustfmt.toml`, `deny.toml`
-- [ ] CI: fmt, clippy, tests, `cargo deny` on Windows and Linux
+- [x] Cargo workspace (`spool-core`), shared lints, `rustfmt.toml`, `clippy.toml`, `deny.toml`; the other crates are added when their first code lands
+- [x] CI: fmt, clippy, tests, MSRV, `cargo deny` on Windows and Linux ([`ci.yml`](../.github/workflows/ci.yml))
 - [ ] **Spike 1** — Capture: WGC → D3D11 texture, per-frame cost measured
 - [ ] **Spike 2** — Encoding: D3D11 texture → FFmpeg (NVENC/AMF/QSV) zero-copy → MP4 file
 - [ ] **Spike 3** — Buffer: packet ring buffer + clip remux without re-encoding

@@ -14,7 +14,7 @@ Guide for Claude (and any AI assistant) working on this repository.
 
 ## Current state
 
-**Phase 0 — design.** There is **no code yet**. The repository only contains documentation and the license. Next steps: create the Cargo workspace and run the technical spikes listed in [docs/roadmap.md](./docs/roadmap.md#phase-0--foundations).
+**Phase 0 — foundations.** The Cargo workspace exists with a single, empty crate (`spool-core`) and CI (`.github/workflows/ci.yml`). The other crates of the target layout are created when their first code lands. Next steps: the technical spikes listed in [docs/roadmap.md](./docs/roadmap.md#phase-0--foundations).
 
 Before any task, read at least:
 - [docs/roadmap.md](./docs/roadmap.md) — which phase we are in and what is in scope;
@@ -61,7 +61,7 @@ Dependency rules (see `docs/architecture.md` §4):
 
 Settled in [ADR-0009](./docs/adr/0009-technology-stack.md). Key points: Rust 2024, `windows` crate (WGC, D3D11, WASAPI), FFmpeg via `rsmpeg` (dynamic, GPL build), `tokio` for I/O only, `crossbeam-channel` / `rtrb` in the critical path, `rusqlite`, Apache OpenDAL, `interprocess` + JSON IPC, `tracing`, `thiserror` / `anyhow`, Tauri 2 + Svelte 5 + TypeScript. Do not introduce an alternative to a listed crate without a new ADR.
 
-## Commands (once the workspace exists)
+## Commands
 
 ```bash
 cargo build --workspace

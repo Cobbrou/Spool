@@ -1,0 +1,35 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+# MSRV = latest stable - 2 (ADR-0009). Bump it with each new stable release.
+rust-version = "1.98"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/Cobbrou/Spool"
+publish = false
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+# No unwrap()/expect() outside tests (allowed in tests by clippy.toml).
+unwrap_used = "warn"
+expect_used = "warn"
+# Every unsafe block needs a `// SAFETY:` comment.
+undocumented_unsafe_blocks = "warn"
+dbg_macro = "warn"
+todo = "warn"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+opt-level = 3
+debug = "line-tables-only" # symbols for crash reports
+strip = "none"             # separate symbols (PDB) published apart
+
+[profile.profiling]
+inherits = "release"
+debug = true

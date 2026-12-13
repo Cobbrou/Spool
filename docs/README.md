@@ -1,6 +1,6 @@
 # Spool documentation
 
-> Project status: **phase 0 — design**. No code is written yet; this documentation lays the groundwork.
+> Project status: **phase 0 — foundations**. The Cargo workspace and CI exist; the technical spikes are next.
 
 ## Where to start?
 

@@ -2,7 +2,7 @@
 
 Thank you for your interest in Spool! This guide explains how to contribute and the rules every change has to follow, commit messages included.
 
-> **Project status: phase 0 — design.** There is no code yet. The most useful contributions right now are feedback on the [documentation](./docs/README.md), the [roadmap](./docs/roadmap.md) and the [open questions](./docs/open-questions.md).
+> **Project status: phase 0 — foundations.** The Cargo workspace and CI exist; the technical spikes are next. The most useful contributions right now are feedback on the [documentation](./docs/README.md), the [roadmap](./docs/roadmap.md) and the [open questions](./docs/open-questions.md).
 
 ## Table of contents
 

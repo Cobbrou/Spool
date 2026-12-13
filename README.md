@@ -4,7 +4,7 @@
 
 Spool is a game capture and clipping tool written in **Rust**, designed as a lightweight, free (GPL-3.0) and privacy-respecting alternative to Medal, ShadowPlay, AMD ReLive, Xbox Game Bar and Outplayed.
 
-> 🚧 **Status: phase 0 — design.** The project is at the planning and documentation stage. Nothing is usable yet. See the [roadmap](./docs/roadmap.md).
+> 🚧 **Status: phase 0 — foundations.** The workspace and CI are set up; technical spikes are next. Nothing is usable yet. See the [roadmap](./docs/roadmap.md).
 
 ---
 
@@ -79,7 +79,7 @@ Everything is in [`docs/`](./docs/README.md): vision, brainstorm, competitive an
 
 ## Development
 
-There is no code yet. Once the workspace exists (phase 0), the commands will be:
+The Cargo workspace is being set up (phase 0). Commands:
 
 ```bash
 cargo build --workspace
