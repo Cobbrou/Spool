@@ -51,8 +51,8 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 - [x] Release workflow: version tag → validated → notes generated from commits → GitHub Release ([ADR-0010](./adr/0010-versioning-and-releases.md))
 - [x] Cargo workspace (`spool-core`), shared lints, `rustfmt.toml`, `clippy.toml`, `deny.toml`; the other crates are added when their first code lands
 - [x] CI: fmt, clippy, tests, MSRV, `cargo deny` on Windows and Linux ([`ci.yml`](../.github/workflows/ci.yml))
-- [x] **Spike 1** — Capture: WGC → D3D11 texture, per-frame cost measured ([`tools/spike-wgc`](../tools/spike-wgc/README.md): ~0.3 ms CPU per frame, no measurable FPS loss in game; a GPU-bound game remains to be measured with spike 2)
-- [ ] **Spike 2** — Encoding: D3D11 texture → FFmpeg (NVENC/AMF/QSV) zero-copy → MP4 file ([`tools/spike-wgc`](../tools/spike-wgc/README.md#spike-2--d3d11-texture--ffmpeg-hardware-encoder--mp4): zero-copy confirmed with NVENC and QSV, ~1 ms CPU per frame; in-game measurement pending, AMF untested)
+- [x] **Spike 1** — Capture: WGC → D3D11 texture, per-frame cost measured ([`tools/spike-wgc`](../tools/spike-wgc/README.md): ~0.3 ms CPU per frame in our process, but WGC costs the game ~4–5 % of FPS in a CPU-bound scene and delivers only ~46 frames/s; to investigate before phase 1)
+- [x] **Spike 2** — Encoding: D3D11 texture → FFmpeg (NVENC/AMF/QSV) zero-copy → MP4 file ([`tools/spike-wgc`](../tools/spike-wgc/README.md#spike-2--d3d11-texture--ffmpeg-hardware-encoder--mp4): zero-copy confirmed with NVENC and QSV, ~1 ms CPU per frame; full pipeline ~6 % of game FPS on a hybrid laptop, above the exit criterion; AMF untested)
 - [ ] **Spike 3** — Buffer: packet ring buffer + clip remux without re-encoding
 - [ ] **Spike 4** — Audio: WASAPI loopback + microphone, synchronized with video
 - [ ] **Spike 5** — UI: Tauri 2 + Svelte, local MP4 playback, memory usage measured

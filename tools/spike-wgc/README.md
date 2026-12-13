@@ -105,11 +105,34 @@ The tick CPU covers conversion, submission, packet retrieval and the MP4 write (
 - Tooling: rsmpeg 0.18 pins bindgen 0.71, which generates opaque `AVFormatContext` with libclang ≥ 22; `fetch-ffmpeg.ps1` therefore pins libclang 18. To revisit when rsmpeg moves to a newer bindgen.
 - rsmpeg allocates an `AVPacket` per `receive_packet`: the real pipeline must reuse packets (no per-frame allocation, performance.md §2.2).
 
-## Still to measure (needs a game)
 
-Game FPS and 1 % lows with PresentMon, without capture, with NVENC (RTX, capture crossing GPUs) and with QSV (Iris Xe, everything on the display GPU):
+## In-game results (PresentMon 2.6.1)
 
-```powershell
-.\tools\spike-wgc\measure.ps1 -PresentMon C:\path\PresentMon.exe -Process <game process> `
-    -Configs '--adapter 1 --encode h264_nvenc', '--adapter 0 --encode h264_qsv'
-```
+The Sims 4, windowed, 1920×1032, a busier and CPU-bound scene than spike 1 (~7 ms of CPU and ~4 ms of GPU per frame), display at 144 Hz driven by the Iris Xe, laptop on mains power. Window capture, 1080p60 20 Mb/s CBR. Rounds of 20 s alternated; the first round of each series is left out (the game was still partly in *Composed: Flip* mode, 67–80 % of its frames). The game stayed in *Hardware Composed: Independent Flip* in every other run, with and without capture.
+
+| Configuration | Rounds | Average FPS | 1 % low FPS | Game GPU busy / frame | Game CPU busy / frame |
+|---|---|---|---|---|---|
+| Without capture | 3 | 142.4 | 122.2 | 4.07 ms | 6.94 ms |
+| Capture only, device on the Iris Xe | 3 | 136.4 (−4.2 %) | 112.3 (−8 %) | 4.09 ms | 7.24 ms |
+| Capture only, device on the RTX 4060 | 3 | 135.1 (−5.1 %) | 112.7 (−8 %) | 4.46 ms | 7.32 ms |
+| Without capture (other series) | 3 | 137.5 | 105.4 (*) | 4.06 ms | 7.18 ms |
+| Capture only, RTX 4060 (same series) | 3 | 130.5 (−5.1 %) | 109.4 | 4.49 ms | 7.58 ms |
+| Capture + `h264_nvenc`, RTX 4060 (same series) | 3 | 128.8 (−6.3 %) | 103.5 | 4.50 ms | 7.68 ms |
+
+(*) one round of that baseline had 1 % lows of 83.2 (115.9 and 117.2 in the others): 1 % lows are noisier than averages.
+
+Encoder side, in game: 60.0 ticks/s, no skipped tick, tick CPU p50 ~0.75 ms / p99 ~1.6–2.3 ms, 19.7 Mb/s, 1 keyframe/s.
+
+## In-game findings
+
+- **The full pipeline costs ~6 % of average FPS in this scene**: above the phase 0 exit criterion (< 5 %) and well above the phase 1 budget (< 2 %).
+- **Most of it is WGC itself (~4–5 %)**, whatever GPU our device is on: while its window is captured, the game spends ~0.3 ms more CPU per frame. The cross-GPU copy adds ~1 % (+0.4 ms of GPU per game frame on the RTX), encoding ~1 %.
+- **WGC delivers only ~46 frames/s** (≈ 20.8 ms between frames) of a game running at 135 FPS on a 144 Hz display: a "60 fps" clip then holds duplicated frames.
+- Spike 1's first run (lighter scene, 183 FPS, GPU busy 1.7 ms) showed no measurable cost: the cost shows up when the game is CPU-bound.
+
+## To investigate next
+
+1. Monitor capture instead of window capture (different DWM path).
+2. `GraphicsCaptureSession.MinUpdateInterval` (Windows 11 24H2+) and a larger frame pool, against the 46 frames/s ceiling.
+3. DXGI Desktop Duplication (CAP-03) on the same scene.
+4. The same measurements in "discrete GPU" (MUX) mode, where the display is driven by the RTX like on a desktop, and on a GPU-bound game.
