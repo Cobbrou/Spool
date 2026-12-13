@@ -335,8 +335,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "spool-audio"
+version = "0.0.0"
+
+[[package]]
 name = "spool-buffer"
 version = "0.0.0"
+
+[[package]]
+name = "spool-capture"
+version = "0.0.0"
+dependencies = [
+ "thiserror",
+]
 
 [[package]]
 name = "spool-core"

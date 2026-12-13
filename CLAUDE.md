@@ -14,7 +14,7 @@ Guide for Claude (and any AI assistant) working on this repository.
 
 ## Current state
 
-**Phase 0 — foundations.** The Cargo workspace holds `spool-core` (empty), `spool-buffer` (replay buffer, spike 3) and the `tools/spike-wgc` prototype (spikes 1–4), with CI (`.github/workflows/ci.yml`); `tools/spike-tauri` (spike 5, Tauri + Svelte) lives outside the workspace. The other crates of the target layout are created when their first code lands. Next steps: the remaining phase 0 items listed in [docs/roadmap.md](./docs/roadmap.md#phase-0--foundations).
+**Phase 0 — foundations.** The Cargo workspace holds `spool-core` (empty), `spool-buffer` (replay buffer, spike 3), `spool-capture` and `spool-audio` (synthetic test sources only, for GPU-less tests) and the `tools/spike-wgc` prototype (spikes 1–4), with CI (`.github/workflows/ci.yml`); `tools/spike-tauri` (spike 5, Tauri + Svelte) lives outside the workspace. The other crates of the target layout are created when their first code lands. Next steps: the remaining phase 0 items listed in [docs/roadmap.md](./docs/roadmap.md#phase-0--foundations).
 
 Before any task, read at least:
 - [docs/roadmap.md](./docs/roadmap.md) — which phase we are in and what is in scope;
