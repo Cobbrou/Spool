@@ -1,0 +1,114 @@
+//! The tray icon and the global hotkey, on a Win32 message loop.
+
+use std::str::FromStr;
+
+use fluent_bundle::FluentArgs;
+use global_hotkey::hotkey::{HotKey, HotKeyParseError};
+use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
+use thiserror::Error;
+use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::{BadIcon, Icon, TrayIconBuilder, TrayIconEvent};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, GetMessageW, MSG, TranslateMessage,
+};
+
+use crate::i18n::Strings;
+
+#[derive(Debug, Error)]
+pub enum PlatformError {
+    #[error("the hotkey \"{hotkey}\" is not valid: {source}")]
+    Hotkey {
+        hotkey: String,
+        source: HotKeyParseError,
+    },
+    #[error(
+        "cannot register the hotkey \"{hotkey}\": another application (or another Spool) may \
+         use it; pick another one in the configuration ({source})"
+    )]
+    Register {
+        hotkey: String,
+        source: global_hotkey::Error,
+    },
+    #[error("cannot set up global hotkeys: {0}")]
+    Hotkeys(#[from] global_hotkey::Error),
+    #[error("cannot create the tray menu: {0}")]
+    Menu(#[from] tray_icon::menu::Error),
+    #[error("cannot create the tray icon: {0}")]
+    Tray(#[from] tray_icon::Error),
+    #[error("cannot create the tray icon: {0}")]
+    Icon(#[from] BadIcon),
+}
+
+/// Shows the tray icon and registers `hotkey`, then runs the message loop on
+/// the calling thread until the user picks "Quit". `on_save` runs on this
+/// thread for each press of `hotkey` or click on "Save clip": it must return
+/// quickly.
+pub fn run(hotkey: &str, mut on_save: impl FnMut()) -> Result<(), PlatformError> {
+    let parsed = HotKey::from_str(hotkey).map_err(|source| PlatformError::Hotkey {
+        hotkey: hotkey.to_owned(),
+        source,
+    })?;
+    let manager = GlobalHotKeyManager::new()?;
+    manager
+        .register(parsed)
+        .map_err(|source| PlatformError::Register {
+            hotkey: hotkey.to_owned(),
+            source,
+        })?;
+
+    let strings = Strings::system();
+    let mut args = FluentArgs::new();
+    args.set("hotkey", hotkey);
+    let save = MenuItem::new(strings.get("tray-save-clip", Some(&args)), true, None);
+    let quit = MenuItem::new(strings.get("tray-quit", None), true, None);
+    let menu = Menu::with_items(&[&save, &PredefinedMenuItem::separator(), &quit])?;
+    let _tray = TrayIconBuilder::new()
+        .with_menu(Box::new(menu))
+        .with_tooltip(strings.get("tray-tooltip", None))
+        .with_icon(icon()?)
+        .build()?;
+    tracing::info!("ready: {hotkey} saves a clip");
+
+    // The hotkey and the menu send their events to channels while a message
+    // is dispatched; they are read after each one. Their event handlers are
+    // not used: they can be set only once per process.
+    let mut msg = MSG::default();
+    // SAFETY: `msg` is a valid MSG for the call; 0 means WM_QUIT, -1 an error.
+    while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
+        // SAFETY: `msg` was just filled by GetMessageW.
+        unsafe {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        for event in GlobalHotKeyEvent::receiver().try_iter() {
+            if event.id == parsed.id() && event.state == HotKeyState::Pressed {
+                on_save();
+            }
+        }
+        for event in MenuEvent::receiver().try_iter() {
+            if event.id == *save.id() {
+                on_save();
+            } else if event.id == *quit.id() {
+                return Ok(());
+            }
+        }
+        // Unused (clicks, mouse moves), but queued without bound.
+        while TrayIconEvent::receiver().try_recv().is_ok() {}
+    }
+    Ok(())
+}
+
+/// A red disc. ponytail: drawn here until Spool has a logo.
+fn icon() -> Result<Icon, BadIcon> {
+    const SIZE: u32 = 32;
+    let center = (SIZE - 1) as f32 / 2.0;
+    let rgba = (0..SIZE * SIZE)
+        .flat_map(|i| {
+            let x = (i % SIZE) as f32 - center;
+            let y = (i / SIZE) as f32 - center;
+            let alpha = if x * x + y * y <= 14.0 * 14.0 { 255 } else { 0 };
+            [0xe5, 0x48, 0x4d, alpha]
+        })
+        .collect();
+    Icon::from_rgba(rgba, SIZE, SIZE)
+}

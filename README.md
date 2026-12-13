@@ -4,7 +4,7 @@
 
 Spool is a game capture and clipping tool written in **Rust**, designed as a lightweight, free (GPL-3.0) and privacy-respecting alternative to Medal, ShadowPlay, AMD ReLive, Xbox Game Bar and Outplayed.
 
-> 🚧 **Status: phase 1 — MVP "Instant Replay".** Phase 0 (foundations: workspace, CI, technical spikes, synthetic test sources) is done. Nothing is usable yet. See the [roadmap](./docs/roadmap.md).
+> 🚧 **Status: phase 1 — MVP "Instant Replay".** Phase 0 (foundations: workspace, CI, technical spikes, synthetic test sources) is done. A first daemon, `spoold`, keeps a replay buffer of the screen and saves clips on a hotkey; no installer yet. See the [roadmap](./docs/roadmap.md).
 
 ---
 
@@ -79,7 +79,7 @@ Everything is in [`docs/`](./docs/README.md): vision, brainstorm, competitive an
 
 ## Development
 
-The Cargo workspace is being set up (phase 0). Commands:
+Commands:
 
 ```bash
 cargo build --workspace
@@ -89,7 +89,9 @@ cargo fmt --all
 cargo deny check
 ```
 
-Planned prerequisites: Rust stable (edition 2024), Windows 10 2004+ or Windows 11, FFmpeg shared libraries, Node.js + pnpm for the UI.
+Prerequisites: Rust stable (edition 2024), Windows 10 2004+ or Windows 11, the FFmpeg shared libraries (`tools/fetch-ffmpeg.ps1` fetches them into `.ffmpeg/`); later Node.js + pnpm for the UI.
+
+Run the daemon with `cargo run -p spoold`: it writes a documented `%APPDATA%\Spool\config.toml` on first run, logs to `%LOCALAPPDATA%\Spool\logs\`, and saves the last 30 s to `Videos\Spool\` on **Alt+F10** or from its tray icon.
 
 ## Contributing
 

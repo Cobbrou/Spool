@@ -1,0 +1,39 @@
+# Spool configuration. Spool reads it at startup: restart Spool after a change.
+# Delete this file to get the defaults back.
+
+[hotkeys]
+# Saves the replay buffer as a clip. Modifiers: Ctrl, Alt, Shift, Super; then
+# one key: A-Z, 0-9, F1-F24, Space, Home, PageUp… (e.g. "Ctrl+Shift+S").
+save_clip = "Alt+F10"
+
+[buffer]
+# Seconds kept in memory, and saved by save_clip: 15 to 600.
+length_secs = 30
+# Memory cap of the video buffer, in MB; it wins over length_secs.
+# 30 s of 1080p60 at 20 Mb/s take about 75 MB.
+max_memory_mb = 512
+
+[video]
+# Size of the clips: the screen is scaled to it.
+width = 1920
+height = 1080
+fps = 60
+# Constant bitrate, in kb/s.
+bitrate_kbps = 20000
+# The GPU that captures and encodes (DXGI adapter index): pick the one that
+# renders your games.
+adapter = 0
+# Shortest time between two captured frames, in ms (Windows 11 24H2+). Unset,
+# Windows decides. Each captured frame costs the game a little.
+# min_update_interval_ms = 13
+
+[audio]
+# One audio track each, in this order.
+system = true
+microphone = false
+# Bitrate of each track, in kb/s.
+bitrate_kbps = 160
+
+[storage]
+# Where clips go, as <folder>\<game>\<YYYY-MM>\. Unset: Videos\Spool.
+# folder = 'D:\Clips'
