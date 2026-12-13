@@ -145,7 +145,7 @@ Same scene, NVENC on the RTX 4060 unless stated, 3 rounds of 20 s (baseline: las
 Without PresentMon, capture only on the RTX, 6 s each: default interval → 45 frames/s (one every 20.8 ms); 1 ms → 116 frames/s; a 4-buffer pool changes nothing; **monitor capture → 15 frames/s**, with or without a shorter interval.
 
 - **The ~46 frames/s ceiling is WGC's default `MinUpdateInterval` (16 ms)**, which snaps to the 144 Hz refresh grid: the next frame comes 3 refreshes later (20.8 ms). Lowering it lifts the ceiling.
-- **Every captured frame costs the game** (~5.7 % at 47 frames/s, 7.4 % at 65, 9.2 % at 90): the interval must follow the encoding rate and the refresh rate (e.g. 13 ms on a 144 Hz display for ≥ 60 fps: one frame every 2 refreshes, 72 fps), never "as fast as possible".
+- **Every captured frame costs the game** (~5.7 % at 47 frames/s, 7.4 % at 65, 9.2 % at 90): the interval must follow the encoding rate and the refresh rate (e.g. 13 ms on a 144 Hz display: 65 frames/s measured, enough for 60 fps), never "as fast as possible".
 - **Monitor capture misses games in independent flip** (they bypass DWM): window capture is required.
 - **QSV on the integrated GPU is the costliest option** (−14.6 %, game CPU +1.2 ms per frame): on a laptop the iGPU shares the CPU's power budget and memory bandwidth. Hence [ADR-0012](../../docs/adr/0012-capture-and-encode-on-the-game-gpu.md): capture and encode on the GPU that renders the game.
 
