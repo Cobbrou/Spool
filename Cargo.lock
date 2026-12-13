@@ -398,6 +398,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "spool-pipeline"
+version = "0.0.0"
+dependencies = [
+ "rsmpeg",
+ "spool-audio",
+ "spool-buffer",
+ "spool-capture",
+ "spool-encode",
+ "spool-gpu",
+ "spool-mux",
+ "thiserror",
+ "tracing",
+]
+
+[[package]]
 name = "strsim"
 version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

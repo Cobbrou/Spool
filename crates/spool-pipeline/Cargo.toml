@@ -1,0 +1,26 @@
+[package]
+name = "spool-pipeline"
+description = "Wires capture, encoding and the replay buffers together, and saves clips from them."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+spool-buffer = { path = "../spool-buffer" }
+
+# The backends are Windows-only for now (WGC, D3D11, WASAPI, FFmpeg).
+[target.'cfg(target_os = "windows")'.dependencies]
+rsmpeg = "0.18"
+spool-audio = { path = "../spool-audio" }
+spool-capture = { path = "../spool-capture" }
+spool-encode = { path = "../spool-encode" }
+spool-gpu = { path = "../spool-gpu" }
+spool-mux = { path = "../spool-mux" }
+thiserror = "2"
+tracing = "0.1"
+
+[lints]
+workspace = true

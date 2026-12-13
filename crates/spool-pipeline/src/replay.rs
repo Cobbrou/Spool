@@ -1,0 +1,465 @@
+//! The running pipeline on Windows: one `encode-video` thread (WGC → NV12 →
+//! hardware encoder, at a constant frame rate) and one `capture-audio-*`
+//! thread per audio source (WASAPI → AAC), each pushing its packets into its
+//! own replay buffer. [`Pipeline::save`] cuts the buffers under short locks
+//! and remuxes the clip on the calling thread.
+
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use rsmpeg::avcodec::AVCodecParameters;
+use rsmpeg::ffi::AVRational;
+use spool_audio::wasapi::{AudioError, Endpoint, Samples, WasapiSource, qpc_100ns};
+use spool_buffer::{Packet, ReplayBuffer};
+use spool_capture::wgc::{CaptureError, WgcSource};
+use spool_encode::aac::AacEncoder;
+use spool_encode::ffmpeg::{EncodeError, EncodedPacket, HwEncoder};
+use spool_gpu::d3d11::{GpuError, create_device};
+use spool_mux::mp4::{self, MuxError};
+use thiserror::Error;
+use tracing::{info, warn};
+
+pub use spool_audio::wasapi::Endpoint as AudioSource;
+pub use spool_capture::wgc::Target;
+pub use spool_encode::ffmpeg::Settings as VideoSettings;
+
+use crate::{HNS, TimeBase, audio_clip, rescale};
+
+/// How long an audio thread waits for WASAPI before checking the stop flag.
+const AUDIO_WAIT: Duration = Duration::from_millis(20);
+/// Delay between attempts to reopen a lost audio device.
+const AUDIO_RETRY: Duration = Duration::from_secs(1);
+
+#[derive(Debug, Error)]
+pub enum PipelineError {
+    #[error(transparent)]
+    Gpu(#[from] GpuError),
+    #[error(transparent)]
+    Capture(#[from] CaptureError),
+    #[error(transparent)]
+    Encode(#[from] EncodeError),
+    #[error(transparent)]
+    Audio(#[from] AudioError),
+    #[error(transparent)]
+    Mux(#[from] MuxError),
+    #[error("nothing to save yet: the replay buffer is still empty")]
+    Empty,
+    #[error("cannot start the {name} thread: {source}")]
+    Spawn {
+        name: String,
+        source: std::io::Error,
+    },
+    #[error("the {0} thread stopped unexpectedly")]
+    Thread(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub target: Target,
+    /// DXGI adapter index: the GPU that captures and encodes.
+    pub adapter: u32,
+    pub video: VideoSettings,
+    /// Lower bound between two captured frames, passed to WGC (Windows 11
+    /// 24H2+); `None` leaves WGC's default (16 ms, snapped to the refresh).
+    pub min_update_interval: Option<Duration>,
+    /// One AAC track per source, in this order.
+    pub audio: Vec<AudioSource>,
+    /// AAC bitrate of each audio track, in bits per second.
+    pub audio_bitrate: i64,
+    /// Length of the replay buffer (BUF-01).
+    pub buffer: Duration,
+    /// Memory cap of the video buffer: it wins over `buffer`.
+    pub max_buffer_bytes: usize,
+}
+
+/// One track: its encoder's stream parameters and its replay buffer.
+struct Track {
+    parameters: AVCodecParameters,
+    time_base: AVRational,
+    buffer: Arc<Mutex<ReplayBuffer>>,
+}
+
+impl Track {
+    fn time_base(&self) -> TimeBase {
+        (self.time_base.num, self.time_base.den)
+    }
+}
+
+/// Stream parameters a thread hands back once its encoder is open.
+struct Opened {
+    parameters: AVCodecParameters,
+    time_base: AVRational,
+}
+
+/// The running capture → encode → buffer pipeline. Dropping it stops it.
+pub struct Pipeline {
+    stop: Arc<AtomicBool>,
+    skipped: Arc<AtomicU64>,
+    video: Option<Track>,
+    audio: Vec<Track>,
+    threads: Vec<(String, JoinHandle<Result<(), PipelineError>>)>,
+}
+
+impl Pipeline {
+    /// Starts every thread and returns once all encoders are open, or with
+    /// the first error (the threads already started are stopped).
+    pub fn start(config: &Config) -> Result<Self, PipelineError> {
+        let origin = qpc_100ns();
+        let mut pipeline = Self {
+            stop: Arc::new(AtomicBool::new(false)),
+            skipped: Arc::new(AtomicU64::new(0)),
+            video: None,
+            audio: Vec::new(),
+            threads: Vec::new(),
+        };
+
+        let ticks = rescale(millis(config.buffer), (1, 1000), (1, fps(&config.video)));
+        let buffer = Arc::new(Mutex::new(ReplayBuffer::new(
+            ticks,
+            config.max_buffer_bytes,
+        )));
+        let opened = pipeline.spawn("encode-video".into(), {
+            let (config, buffer) = (config.clone(), Arc::clone(&buffer));
+            let (stop, skipped) = (Arc::clone(&pipeline.stop), Arc::clone(&pipeline.skipped));
+            move |ready| run_video(&config, origin, &buffer, &stop, &skipped, ready)
+        })?;
+        pipeline.video = Some(Track {
+            parameters: opened.parameters,
+            time_base: opened.time_base,
+            buffer,
+        });
+
+        for &endpoint in &config.audio {
+            let samples = rescale(millis(config.buffer), (1, 1000), (1, 48_000));
+            // ponytail: no byte cap, 160 kb/s is ~1.2 MB a minute.
+            let buffer = Arc::new(Mutex::new(ReplayBuffer::new(samples, usize::MAX)));
+            let name = format!("capture-audio-{}", endpoint.name().replace(' ', "-"));
+            let opened = pipeline.spawn(name, {
+                let (stop, buffer) = (Arc::clone(&pipeline.stop), Arc::clone(&buffer));
+                let bitrate = config.audio_bitrate;
+                move |ready| run_audio(endpoint, origin, bitrate, &buffer, &stop, ready)
+            })?;
+            pipeline.audio.push(Track {
+                parameters: opened.parameters,
+                time_base: opened.time_base,
+                buffer,
+            });
+        }
+        Ok(pipeline)
+    }
+
+    /// Saves the last `length` of every track to the MP4 at `path` (BUF-02),
+    /// on the calling thread; the capture threads are only held for the time
+    /// it takes to copy packet references. Returns the clip's length, which
+    /// starts on the keyframe at or before the requested start, or on the
+    /// oldest one if the buffer is shorter.
+    pub fn save(&self, path: &Path, length: Duration) -> Result<Duration, PipelineError> {
+        let video = self.video.as_ref().ok_or(PipelineError::Empty)?;
+        let vtb = video.time_base();
+        let packets = lock(&video.buffer).clip(rescale(millis(length), (1, 1000), vtb));
+        let (Some(first), Some(last)) = (packets.first(), packets.last()) else {
+            return Err(PipelineError::Empty);
+        };
+        let span = first.pts..last.dts + last.duration;
+
+        let audio: Vec<(Vec<Packet>, i64)> = self
+            .audio
+            .iter()
+            .map(|track| {
+                let tb = track.time_base();
+                let span = rescale(span.start, vtb, tb)..rescale(span.end, vtb, tb);
+                (audio_clip(&lock(&track.buffer), span.clone()), span.start)
+            })
+            .collect();
+
+        let mut tracks = vec![mp4::Track {
+            parameters: &video.parameters,
+            time_base: video.time_base,
+            packets: &packets,
+            origin: first.dts,
+        }];
+        for (track, (packets, origin)) in self.audio.iter().zip(&audio) {
+            tracks.push(mp4::Track {
+                parameters: &track.parameters,
+                time_base: track.time_base,
+                packets,
+                origin: *origin,
+            });
+        }
+        mp4::write(path, &tracks)?;
+        let length = rescale(span.end - span.start, vtb, HNS);
+        Ok(Duration::from_nanos(length.max(0) as u64 * 100))
+    }
+
+    /// Video frames dropped because the encode thread fell behind.
+    pub fn skipped_frames(&self) -> u64 {
+        self.skipped.load(Ordering::Relaxed)
+    }
+
+    /// Stops every thread; returns the first error one of them stopped on.
+    pub fn stop(mut self) -> Result<(), PipelineError> {
+        self.shutdown()
+    }
+
+    fn shutdown(&mut self) -> Result<(), PipelineError> {
+        self.stop.store(true, Ordering::Relaxed);
+        let mut first = Ok(());
+        for (name, handle) in self.threads.drain(..) {
+            let result = handle.join().unwrap_or(Err(PipelineError::Thread(name)));
+            if first.is_ok() {
+                first = result;
+            }
+        }
+        first
+    }
+
+    /// Starts `run` on a thread called `name` and waits for it to send its
+    /// stream parameters; if it stops first, returns its error.
+    fn spawn(
+        &mut self,
+        name: String,
+        run: impl FnOnce(&Sender<Opened>) -> Result<(), PipelineError> + Send + 'static,
+    ) -> Result<Opened, PipelineError> {
+        let (ready, opened) = mpsc::channel();
+        let handle = thread::Builder::new()
+            .name(name.clone())
+            .spawn(move || run(&ready))
+            .map_err(|source| PipelineError::Spawn {
+                name: name.clone(),
+                source,
+            })?;
+        match opened.recv() {
+            Ok(opened) => {
+                self.threads.push((name, handle));
+                Ok(opened)
+            }
+            Err(_) => match handle.join() {
+                Ok(Err(e)) => Err(e),
+                _ => Err(PipelineError::Thread(name)),
+            },
+        }
+    }
+}
+
+impl Drop for Pipeline {
+    fn drop(&mut self) {
+        if let Err(e) = self.shutdown() {
+            warn!("pipeline stopped on an error: {e}");
+        }
+    }
+}
+
+/// The `encode-video` thread: owns the device's immediate context, so the
+/// capture copy, the NV12 conversion and the encoder all run here.
+fn run_video(
+    config: &Config,
+    origin: i64,
+    buffer: &Mutex<ReplayBuffer>,
+    stop: &AtomicBool,
+    skipped: &AtomicU64,
+    ready: &Sender<Opened>,
+) -> Result<(), PipelineError> {
+    let device = create_device(config.adapter)?;
+    let mut source = WgcSource::new(&device, config.target, config.min_update_interval)?;
+    let mut encoder = HwEncoder::new(&device, &config.video)?;
+    let s = &config.video;
+    info!(
+        "video: {} {}x{} at {} fps, {} kb/s",
+        encoder.name(),
+        s.width,
+        s.height,
+        s.fps,
+        s.bitrate / 1000
+    );
+    let _ = ready.send(Opened {
+        parameters: encoder.parameters().clone(),
+        time_base: encoder.time_base(),
+    });
+
+    // Constant frame rate: tick `pts` is due at origin + pts / fps. A late
+    // tick skips to the latest one due (explicit back-pressure, §3); a tick
+    // with no new frame encodes the last one again.
+    let tb = (1, fps(s));
+    let elapsed = || qpc_100ns() - origin;
+    let mut pts = rescale(elapsed(), HNS, tb) + 1;
+    let mut texture = None;
+    while !stop.load(Ordering::Relaxed) {
+        let wait = rescale(pts, tb, HNS) - elapsed();
+        if wait > 0 {
+            thread::sleep(Duration::from_nanos(wait as u64 * 100));
+        }
+        let due = rescale(elapsed(), HNS, tb);
+        if due > pts {
+            skipped.fetch_add((due - pts) as u64, Ordering::Relaxed);
+            pts = due;
+        }
+        if let Some(frame) = source.next_frame(Duration::ZERO)? {
+            texture = Some(frame.texture.clone());
+        }
+        // Nothing captured yet: WGC sends the first frame right after start.
+        if let Some(texture) = &texture {
+            encoder.encode(texture, pts, &mut |p| push(buffer, &p))?;
+        }
+        pts += 1;
+    }
+    Ok(())
+}
+
+/// A `capture-audio-*` thread: WASAPI (MMCSS "Pro Audio") → AAC → buffer.
+/// A lost device (unplugged headset, new default device) is reopened; the
+/// timeline goes on where it stopped, the outage filled with silence.
+fn run_audio(
+    endpoint: Endpoint,
+    origin: i64,
+    bitrate: i64,
+    buffer: &Mutex<ReplayBuffer>,
+    stop: &AtomicBool,
+    ready: &Sender<Opened>,
+) -> Result<(), PipelineError> {
+    let mut encoder = AacEncoder::new(bitrate)?;
+    let mut source = Some(WasapiSource::open(endpoint, origin)?);
+    if let Some(source) = &source {
+        info!("{}: {}", endpoint.name(), source.name());
+    }
+    let _ = ready.send(Opened {
+        parameters: encoder.parameters().clone(),
+        time_base: encoder.time_base(),
+    });
+
+    let tb = encoder.time_base();
+    let tb = (tb.num, tb.den);
+    // Samples handed to the encoder: the timeline's position.
+    let mut written: i64 = 0;
+    while !stop.load(Ordering::Relaxed) {
+        let Some(current) = &mut source else {
+            // Sample `written` is due at this instant: a new timeline from
+            // there continues the old one.
+            match WasapiSource::open(endpoint, origin + rescale(written, tb, HNS)) {
+                Ok(reopened) => {
+                    info!("{}: reopened on {}", endpoint.name(), reopened.name());
+                    source = Some(reopened);
+                }
+                Err(e) => {
+                    warn!("{}: {e}", endpoint.name());
+                    thread::sleep(AUDIO_RETRY);
+                }
+            }
+            continue;
+        };
+        let mut encoded = Ok(());
+        let read = current.read(AUDIO_WAIT, &mut |samples| {
+            if encoded.is_err() {
+                return;
+            }
+            let out = &mut |p: EncodedPacket<'_>| push(buffer, &p);
+            encoded = match samples {
+                Samples::Data(data) => {
+                    written += data.len() as i64;
+                    encoder.encode(data, out)
+                }
+                Samples::Silence(count) => {
+                    written += count as i64;
+                    encoder.encode_silence(count, out)
+                }
+            };
+        });
+        encoded?;
+        match read {
+            Err(e @ AudioError::Invalidated(_)) => {
+                warn!("{e}: reopening the default device");
+                // Dropped before the next one opens: one MMCSS registration.
+                source = None;
+            }
+            read => read?,
+        }
+    }
+    Ok(())
+}
+
+fn push(buffer: &Mutex<ReplayBuffer>, p: &EncodedPacket<'_>) {
+    // ponytail: one allocation per packet; a slab allocator (architecture
+    // §2.3) once endurance tests show fragmentation.
+    let packet = Packet {
+        pts: p.pts,
+        dts: p.dts,
+        duration: p.duration,
+        keyframe: p.keyframe,
+        data: p.data.into(),
+    };
+    lock(buffer).push(packet);
+}
+
+/// A poisoned buffer is still usable: a push either happened or not.
+fn lock(buffer: &Mutex<ReplayBuffer>) -> MutexGuard<'_, ReplayBuffer> {
+    buffer.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn millis(duration: Duration) -> i64 {
+    i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
+}
+
+/// `fps` as FFmpeg's int; HwEncoder::new rejects what does not fit first.
+fn fps(settings: &VideoSettings) -> i32 {
+    i32::try_from(settings.fps).unwrap_or(i32::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::CString;
+
+    use rsmpeg::avformat::AVFormatContextInput;
+    use rsmpeg::ffi;
+
+    use super::*;
+
+    /// Captures the primary monitor and the system audio for 3 s, saves the
+    /// last 2 s and reads the clip back.
+    #[test]
+    #[ignore = "needs a GPU with a hardware encoder, an audio output and a desktop session"]
+    fn saves_a_clip_of_the_primary_monitor() {
+        let config = Config {
+            target: Target::PrimaryMonitor,
+            adapter: 0,
+            video: VideoSettings {
+                width: 1280,
+                height: 720,
+                fps: 60,
+                bitrate: 8_000_000,
+            },
+            min_update_interval: None,
+            audio: vec![AudioSource::System],
+            audio_bitrate: 160_000,
+            buffer: Duration::from_secs(10),
+            max_buffer_bytes: 64 << 20,
+        };
+        let pipeline = Pipeline::start(&config).unwrap();
+        thread::sleep(Duration::from_secs(3));
+        let dir = std::env::temp_dir().join(format!("spool-pipeline-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("clip.mp4");
+        let length = pipeline.save(&path, Duration::from_secs(2)).unwrap();
+        assert!(
+            pipeline.skipped_frames() < 10,
+            "{}",
+            pipeline.skipped_frames()
+        );
+        pipeline.stop().unwrap();
+        // Cut on the keyframe (1 s GOP) at or before 2 s back.
+        assert!((2.0..3.1).contains(&length.as_secs_f64()), "{length:?}");
+
+        let mut input =
+            AVFormatContextInput::open(&CString::new(path.to_str().unwrap()).unwrap()).unwrap();
+        assert_eq!(input.streams().len(), 2);
+        let first = std::iter::from_fn(|| input.read_packet().unwrap())
+            .find(|p| p.stream_index == 0)
+            .unwrap();
+        assert_eq!(first.pts, 0);
+        assert!(first.flags & ffi::AV_PKT_FLAG_KEY as i32 != 0);
+        drop(input);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

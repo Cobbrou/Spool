@@ -63,6 +63,10 @@ pub enum Target {
     Window(HWND),
 }
 
+// SAFETY: a window handle is an opaque identifier, usable from any thread;
+// CreateForWindow validates it, so a stale one fails cleanly.
+unsafe impl Send for Target {}
+
 /// The newest captured frame.
 #[derive(Debug)]
 pub struct Frame {
