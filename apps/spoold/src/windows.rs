@@ -13,12 +13,13 @@ use anyhow::{Context, anyhow};
 use jiff::ZonedDateTime;
 use spool_core::config::{self, Config};
 use spool_core::paths;
+use spool_gpu::adapters::adapters;
 use spool_ipc::{Request, Response, Server, Status};
 use spool_pipeline::{
     AudioSource, CaptureBackend, Pipeline, PipelineError, RateControl, VideoSettings,
 };
 use spool_platform::{Action, Notifier};
-use tracing::{error, info, warn};
+use tracing::{Level, debug, error, info, warn};
 
 /// The `<game>` folder of every clip. ponytail: fixed until game detection
 /// (GAM-*) names the game being played.
@@ -44,10 +45,11 @@ enum UpdateCommand {
 const FIRST_CHECK: Duration = Duration::from_secs(60);
 const CHECK_EVERY: Duration = Duration::from_secs(24 * 3600);
 
-pub fn run() -> anyhow::Result<()> {
-    let path = paths::config_file().context("cannot find the user's configuration folder")?;
-    let config = Config::load(&path)?;
-    info!("configuration: {}", path.display());
+/// How often the debug logs give the pipeline's frame counters.
+const COUNTERS_EVERY: Duration = Duration::from_secs(10);
+
+pub fn run(config: Config, path: PathBuf) -> anyhow::Result<()> {
+    report(&config, &path);
     let folder = match &config.storage.folder {
         Some(folder) => folder.clone(),
         None => paths::default_clips_dir().with_context(|| {
@@ -118,6 +120,17 @@ pub fn run() -> anyhow::Result<()> {
         .join()
         .map_err(|_| anyhow!("the controller thread panicked"))?;
     Ok(result?)
+}
+
+/// What a bug report needs first: the machine, its GPUs and displays, and
+/// the configuration (no secrets in it, CLAUDE.md rule 4).
+fn report(config: &Config, path: &Path) {
+    info!("{}", spool_platform::system());
+    match adapters() {
+        Ok(adapters) => adapters.iter().for_each(|adapter| info!("{adapter}")),
+        Err(e) => warn!("cannot list the GPUs: {e}"),
+    }
+    info!("configuration {}: {config:?}", path.display());
 }
 
 /// Matches the start at login to the configuration (UX-07), on this very
@@ -205,7 +218,23 @@ fn control(
     let _ = started.send(Ok(()));
     let since = Instant::now();
     info!("replay buffer on: {buffer_secs} s");
-    for command in inbox {
+    let counters = tracing::enabled!(Level::DEBUG);
+    let (mut next, mut last) = (Instant::now() + COUNTERS_EVERY, [0; 3]);
+    loop {
+        let command = if counters {
+            inbox.recv_timeout(next.saturating_duration_since(Instant::now()))
+        } else {
+            inbox.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        };
+        let command = match command {
+            Ok(command) => command,
+            Err(RecvTimeoutError::Timeout) => {
+                next += COUNTERS_EVERY;
+                last = log_counters(&pipeline, last);
+                continue;
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
         let Command::Request(request, reply) = command else {
             break;
         };
@@ -251,9 +280,33 @@ fn control(
     if skipped > 0 {
         warn!("{skipped} video frames skipped: the encoder fell behind");
     }
+    let (duplicated, encoded) = (pipeline.duplicated_frames(), pipeline.encoded_frames());
+    info!("{duplicated} of {encoded} video frames were repeated: no new captured frame in time");
     if let Err(e) = pipeline.stop() {
         warn!("the pipeline stopped on an error: {e}");
     }
+}
+
+/// Logs the frame counters since `last` (what it returns) and the video
+/// buffer: a capture that falls short of the frame rate shows as
+/// duplicates, an encoder that falls behind as skips.
+fn log_counters(pipeline: &Pipeline, last: [u64; 3]) -> [u64; 3] {
+    let now = [
+        pipeline.encoded_frames(),
+        pipeline.duplicated_frames(),
+        pipeline.skipped_frames(),
+    ];
+    let (length, bytes) = pipeline.video_buffer();
+    debug!(
+        "last {} s: {} video frames encoded, {} repeated, {} skipped; video buffer {:.1} s, {:.1} MB",
+        COUNTERS_EVERY.as_secs(),
+        now[0] - last[0],
+        now[1] - last[1],
+        now[2] - last[2],
+        length.as_secs_f64(),
+        bytes as f64 / f64::from(1 << 20),
+    );
+    now
 }
 
 fn save(

@@ -1,6 +1,7 @@
 //! Desktop integration: global hotkeys and tray icon (UX-01, UX-02), run on
 //! the platform's message loop, the "clip saved" feedback (UX-03) and the
-//! start with the system (UX-07). Windows only for now (ADR-0008).
+//! start with the system (UX-07), what the logs say about the machine and
+//! opening a folder. Windows only for now (ADR-0008).
 
 #[cfg(target_os = "windows")]
 mod autostart;
@@ -9,10 +10,14 @@ mod i18n;
 #[cfg(target_os = "windows")]
 mod notify;
 #[cfg(target_os = "windows")]
+mod system;
+#[cfg(target_os = "windows")]
 mod windows;
 #[cfg(target_os = "windows")]
 pub use autostart::set_autostart;
 #[cfg(target_os = "windows")]
 pub use notify::Notifier;
+#[cfg(target_os = "windows")]
+pub use system::{open_folder, system};
 #[cfg(target_os = "windows")]
 pub use windows::*;

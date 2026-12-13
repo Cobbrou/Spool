@@ -226,6 +226,19 @@ impl Pipeline {
         self.encoded.load(Ordering::Relaxed)
     }
 
+    /// Length and size in bytes of the video in the replay buffer.
+    pub fn video_buffer(&self) -> (Duration, usize) {
+        let Some(video) = &self.video else {
+            return (Duration::ZERO, 0);
+        };
+        let buffer = lock(&video.buffer);
+        let length = rescale(buffer.duration(), video.time_base(), HNS);
+        (
+            Duration::from_nanos(length.max(0) as u64 * 100),
+            buffer.bytes(),
+        )
+    }
+
     /// Stops every thread; returns the first error one of them stopped on.
     pub fn stop(mut self) -> Result<(), PipelineError> {
         self.shutdown()
@@ -551,6 +564,11 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("clip.mp4");
         let length = pipeline.save(&path, Duration::from_secs(2)).unwrap();
+        let (buffered, bytes) = pipeline.video_buffer();
+        assert!(
+            bytes > 0 && buffered >= Duration::from_secs(2),
+            "{buffered:?}"
+        );
         assert!(
             pipeline.skipped_frames() < 10,
             "{}",

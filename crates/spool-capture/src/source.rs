@@ -89,10 +89,19 @@ pub fn open(
     backend: Backend,
     min_update_interval: Option<Duration>,
 ) -> Result<Box<dyn VideoSource>, CaptureError> {
-    let wgc = || WgcSource::new(device, target, min_update_interval);
+    let wgc = || {
+        let source = WgcSource::new(device, target, min_update_interval)?;
+        tracing::info!("capture: Windows.Graphics.Capture");
+        Ok::<_, CaptureError>(source)
+    };
+    let dxgi = || {
+        let source = DxgiSource::new(device)?;
+        tracing::info!("capture: DXGI Desktop Duplication");
+        Ok::<_, CaptureError>(source)
+    };
     Ok(match (backend, target) {
         (Backend::Dxgi, Target::Window(_)) => return Err(CaptureError::DxgiWindow),
-        (Backend::Dxgi, Target::PrimaryMonitor) => Box::new(DxgiSource::new(device)?),
+        (Backend::Dxgi, Target::PrimaryMonitor) => Box::new(dxgi()?),
         (Backend::Wgc, _) | (Backend::Auto, Target::Window(_)) => Box::new(wgc()?),
         // CAP-03.
         (Backend::Auto, Target::PrimaryMonitor) => match wgc() {
@@ -101,7 +110,7 @@ pub fn open(
                 tracing::warn!(
                     "Windows.Graphics.Capture unavailable ({e}): falling back to DXGI Desktop Duplication"
                 );
-                Box::new(DxgiSource::new(device)?)
+                Box::new(dxgi()?)
             }
         },
     })

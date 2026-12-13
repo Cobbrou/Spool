@@ -1,5 +1,6 @@
 //! Where Spool keeps its files (`docs/architecture.md` §7.1, STO-01).
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use directories::{BaseDirs, UserDirs};
@@ -24,6 +25,60 @@ pub fn logs_dir() -> Option<PathBuf> {
     })
 }
 
+/// The user's home folder, which [`redact_home`] keeps out of the logs.
+pub fn home_dir() -> Option<PathBuf> {
+    BaseDirs::new().map(|d| d.home_dir().to_owned())
+}
+
+/// What [`redact_home`] writes instead of the home folder.
+pub const HOME: &str = if cfg!(target_os = "windows") {
+    "%USERPROFILE%"
+} else {
+    "~"
+};
+
+/// `text` with every occurrence of `home` replaced by [`HOME`], so logs
+/// handed over in a bug report do not carry the user's account name. Case is
+/// ignored (Windows paths), the `\\` form that `{:?}` writes is caught too,
+/// and `C:\Users\tom` leaves `C:\Users\tomas` alone.
+pub fn redact_home<'a>(text: &'a str, home: &str) -> Cow<'a, str> {
+    let mut text = Cow::Borrowed(text);
+    if home.is_empty() {
+        return text;
+    }
+    for pattern in [home.replace('\\', "\\\\"), home.to_owned()] {
+        if let Some(replaced) = replace_ignoring_case(&text, &pattern) {
+            text = Cow::Owned(replaced);
+        }
+    }
+    text
+}
+
+fn replace_ignoring_case(text: &str, pattern: &str) -> Option<String> {
+    // ASCII lowercasing keeps byte offsets: they index `text` too.
+    let (lower, pattern) = (text.to_ascii_lowercase(), pattern.to_ascii_lowercase());
+    let mut out = String::new();
+    let mut last = 0;
+    for (at, _) in lower.match_indices(&pattern) {
+        let end = at + pattern.len();
+        let name_goes_on = lower[end..]
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_alphanumeric() || "._-".contains(c));
+        if name_goes_on {
+            continue;
+        }
+        out.push_str(&text[last..at]);
+        out.push_str(HOME);
+        last = end;
+    }
+    if last == 0 {
+        return None;
+    }
+    out.push_str(&text[last..]);
+    Some(out)
+}
+
 /// The default clips folder: `Videos\Spool`.
 pub fn default_clips_dir() -> Option<PathBuf> {
     UserDirs::new()?.video_dir().map(|d| d.join("Spool"))
@@ -46,6 +101,23 @@ pub fn clip_path(folder: &Path, game: &str, at: &ZonedDateTime) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn redacts_the_home_folder() {
+        let home = r"C:\Users\Tom";
+        assert_eq!(
+            redact_home(r"clip saved: c:\users\tom\Videos\a.mp4, C:\Users\Tom", home),
+            format!(r"clip saved: {HOME}\Videos\a.mp4, {HOME}")
+        );
+        assert_eq!(
+            redact_home(r#"folder: Some("C:\\Users\\Tom\\Clips")"#, home),
+            format!(r#"folder: Some("{HOME}\\Clips")"#)
+        );
+        // Another account whose name starts the same, and nothing to redact.
+        assert_eq!(redact_home(r"C:\Users\Tomas\x", home), r"C:\Users\Tomas\x");
+        assert!(matches!(redact_home("no path", home), Cow::Borrowed(_)));
+        assert_eq!(redact_home("C:\\x", ""), "C:\\x");
+    }
 
     #[test]
     fn clip_path_never_reuses_a_name() {

@@ -91,7 +91,7 @@ cargo deny check
 
 Prerequisites: Rust stable (edition 2024), Windows 10 2004+ or Windows 11, the FFmpeg shared libraries (`tools/fetch-ffmpeg.ps1` fetches them into `.ffmpeg/`); later Node.js + pnpm for the UI.
 
-Run the daemon with `cargo run -p spoold`: it writes a documented `%APPDATA%\Spool\config.toml` on first run, logs to `%LOCALAPPDATA%\Spool\logs\`, and saves the last 30 s to `Videos\Spool\` on **Alt+F10** or from its tray icon, with a sound and a notification. Release builds of `spoold` start at login (`startup.at_login`). With the daemon running, `cargo run -p spool-cli -- clip` saves a clip, `-- status` shows its state and `-- update check` asks GitHub for a newer version (also in the tray menu, which can turn on a daily check: off by default).
+Run the daemon with `cargo run -p spoold`: it writes a documented `%APPDATA%\Spool\config.toml` on first run, logs to `%LOCALAPPDATA%\Spool\logs\`, and saves the last 30 s to `Videos\Spool\` on **Alt+F10** or from its tray icon, with a sound and a notification. Release builds of `spoold` start at login (`startup.at_login`). With the daemon running, `cargo run -p spool-cli -- clip` saves a clip, `-- status` shows its state, `-- logs` opens the logs folder (set `level = "debug"` under `[logs]` in the configuration to reproduce a problem before attaching the log to a bug report) and `-- update check` asks GitHub for a newer version (also in the tray menu, which can turn on a daily check: off by default).
 
 ## Contributing
 

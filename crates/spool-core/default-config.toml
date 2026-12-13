@@ -80,3 +80,11 @@ at_login = true
 # GitHub, which sees your IP address, as for any download. "Check for
 # updates" in the tray menu, or `spool update check`, checks once.
 check_automatically = false
+
+[logs]
+# What Spool writes to its logs, one file a day in %LOCALAPPDATA%\Spool\logs
+# (`spool logs` opens the folder): "info", or "debug" to reproduce a problem
+# before sending the logs with a bug report (adds the capture's frame
+# counters every 10 s). Your Windows user folder shows as %USERPROFILE%.
+# Restart Spool after a change.
+level = "info"

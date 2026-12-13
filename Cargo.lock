@@ -2079,7 +2079,9 @@ name = "spool-cli"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "spool-core",
  "spool-ipc",
+ "spool-platform",
 ]
 
 [[package]]
@@ -2183,6 +2185,7 @@ dependencies = [
  "anyhow",
  "jiff",
  "spool-core",
+ "spool-gpu",
  "spool-ipc",
  "spool-pipeline",
  "spool-platform",

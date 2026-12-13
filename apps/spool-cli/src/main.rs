@@ -3,7 +3,7 @@
 
 use std::process::ExitCode;
 
-use anyhow::bail;
+use anyhow::{Context, bail};
 use spool_ipc::{Client, Request, Response};
 
 const USAGE: &str = "\
@@ -12,6 +12,7 @@ Usage: spool <command>
 Commands:
   clip      Save the replay buffer as a clip
   status    Show what spoold is doing
+  logs      Open the folder of spoold's logs, to attach to a bug report
   update check
             Ask GitHub whether a newer Spool is out
   help      Show this help
@@ -41,6 +42,7 @@ fn run(args: &[&str]) -> anyhow::Result<()> {
             println!("spoold {}", daemon.unwrap_or_else(|e| format!("({e})")));
             return Ok(());
         }
+        ["logs"] => return logs(),
         ["clip"] => Request::SaveClip,
         ["status"] => Request::GetStatus,
         ["update", "check"] => Request::CheckUpdate,
@@ -73,5 +75,18 @@ fn run(args: &[&str]) -> anyhow::Result<()> {
         Response::Error { message } => bail!("{message}"),
         Response::Hello { .. } => bail!("spoold answered out of turn"),
     }
+    Ok(())
+}
+
+/// Shows where the logs are and opens their folder: they work even when
+/// spoold does not start.
+fn logs() -> anyhow::Result<()> {
+    let dir = spool_core::paths::logs_dir().context("cannot find the user's local data folder")?;
+    if !dir.exists() {
+        bail!("no logs yet in {}: start spoold first", dir.display());
+    }
+    println!("{}", dir.display());
+    #[cfg(target_os = "windows")]
+    spool_platform::open_folder(&dir).with_context(|| format!("cannot open {}", dir.display()))?;
     Ok(())
 }

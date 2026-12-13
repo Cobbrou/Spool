@@ -51,6 +51,7 @@ pub struct Config {
     pub feedback: Feedback,
     pub startup: Startup,
     pub updates: Updates,
+    pub logs: Logs,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -185,6 +186,26 @@ pub struct Startup {
 #[serde(default, deny_unknown_fields)]
 pub struct Updates {
     pub check_automatically: bool,
+}
+
+/// What spoold writes to its logs.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Logs {
+    pub level: LogLevel,
+}
+
+/// `Debug` adds the pipeline's frame counters every 10 s: the mode to
+/// reproduce a problem in before sending the logs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LogLevel {
+    Error,
+    Warn,
+    #[default]
+    Info,
+    Debug,
+    Trace,
 }
 
 // The defaults below are the values of TEMPLATE (checked by a test).
@@ -326,6 +347,13 @@ mod tests {
     #[test]
     fn the_template_holds_the_defaults() {
         assert_eq!(parse(TEMPLATE).unwrap(), Config::default());
+    }
+
+    #[test]
+    fn reads_the_log_level() {
+        let config = parse("[logs]\nlevel = \"debug\"").unwrap();
+        assert_eq!(config.logs.level, LogLevel::Debug);
+        assert!(parse("[logs]\nlevel = \"loud\"").is_err());
     }
 
     #[test]

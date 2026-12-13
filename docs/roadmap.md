@@ -109,6 +109,7 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 - [x] UX-07 — Start at login
 - [x] UX-10 — CLI (`spool clip`, `spool status`)
 - [x] UX-14 — Update check (opt-in)
+- [x] UX-16 — Logs for bug reports: machine report, `debug` level, `spool logs`
 
 **Platform / privacy**
 - [x] PLT-01 — Windows 10 (2004+) / 11

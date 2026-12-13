@@ -12,6 +12,7 @@ publish.workspace = true
 anyhow = "1"
 jiff = "1.1"
 spool-core = { path = "../../crates/spool-core" }
+spool-gpu = { path = "../../crates/spool-gpu" }
 spool-ipc = { path = "../../crates/spool-ipc" }
 spool-pipeline = { path = "../../crates/spool-pipeline" }
 spool-platform = { path = "../../crates/spool-platform" }

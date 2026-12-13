@@ -14,7 +14,9 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1"
+spool-core = { path = "../../crates/spool-core" }
 spool-ipc = { path = "../../crates/spool-ipc" }
+spool-platform = { path = "../../crates/spool-platform" }
 
 [lints]
 workspace = true

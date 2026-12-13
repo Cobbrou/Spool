@@ -50,7 +50,7 @@ Synthetic sources (test `VideoSource` / `AudioSource`) let the whole pipeline be
 
 ## 5. Observability
 
-- Structured `tracing` logs, file rotation, configurable level.
+- Structured `tracing` logs, daily rotation (7 days kept), level set in `config.toml` (UX-16). Each start logs the machine, its GPUs, the display each one drives and the configuration; at `debug` level the daemon adds the pipeline's frame counters (encoded, repeated, skipped) and the video buffer every 10 s. The home folder is written `%USERPROFILE%`, so logs can be attached to a bug report as they are; `spool logs` opens their folder.
 - "Diagnostics" page in the UI: active encoder, captured FPS, dropped frames, buffer size, upload state.
 - Export of a **diagnostic bundle** (logs + anonymized config + hardware info) for bug reports.
 - Crash reports (minidumps) kept locally; sent only on user action.

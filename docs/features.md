@@ -171,6 +171,7 @@ Identifiers (`CAP-01`, `BUF-02`…) are reused in issues, PRs and commits.
 | UX-13 | Accessibility | Keyboard navigation, screen-reader support in the UI | — | S | P2 |
 | UX-14 | Update check | Checks GitHub Releases for a newer version: manual (tray, `spool update check`) or automatic every 24 h if the user opted in; notification with a link to the release notes, never during a game ([ADR-0011](./adr/0011-update-delivery.md)) | All | S | P1 |
 | UX-15 | Update channels | Stable (releases) or beta (pre-releases too) | Discord, OBS | C | P2 |
+| UX-16 | Logs for bug reports | Daily logs opening with the machine, its GPUs, the display each one drives and the configuration; a `debug` level (`[logs] level` in `config.toml`) adds the capture's frame counters every 10 s; the home folder shows as `%USERPROFILE%`; `spool logs` opens the folder. Nothing is sent: the user attaches the file to a bug report | OBS | S | P1 |
 
 ## PLT — Platforms & ecosystem
 
