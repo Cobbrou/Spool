@@ -6,19 +6,21 @@ No dates for now: order and scope matter more than the calendar at this stage.
 
 Each phase ends with a release tagged with the version below; big features can ship earlier as pre-releases (`-beta.N`) and fixes as patch releases. See [ADR-0010](./adr/0010-versioning-and-releases.md).
 
+Progress is tracked with checkboxes: `[x]` done, `[ ]` to do. A phase is ✅ done, 🚧 in progress or ⬜ planned.
+
 ## Overview
 
-| Phase | Name | Goal | Version |
-|---|---|---|---|
-| **0** | Foundations | Frame the project, prototype technical risks, set up the skeleton | — |
-| **1** | MVP "Instant Replay" | Clip the last 30 seconds with one key, on Windows, with no FPS loss | `v0.1` |
-| **2** | Library & interface | Find, watch, sort and trim your clips | `v0.2` |
-| **3** | External storage & sharing | Google Drive, S3/R2, WebDAV… and one-click sharing | `v0.3` |
-| **4** | Advanced capture & quality | Multi-track, per-app audio, HDR/AV1, long timeline, overlay | `v1.0` |
-| **5** | Linux & Steam Deck | First-class Linux support | `v1.1` |
-| **6** | Editor & creation | Editor, montage, vertical formats, export to social networks | `v1.2` |
-| **7** | Auto-clip & intelligence | Game integrations, auto-clip, local AI | `v1.3` |
-| **8** | Ecosystem | Plugins, macOS, self-hosted share server, API | `v2.0` |
+| Status | Phase | Name | Goal | Version |
+|---|---|---|---|---|
+| ✅ | **0** | [Foundations](#phase-0--foundations) | Frame the project, prototype technical risks, set up the skeleton | — |
+| 🚧 | **1** | [MVP "Instant Replay"](#phase-1--mvp-instant-replay-v01) | Clip the last 30 seconds with one key, on Windows, with no FPS loss | `v0.1` |
+| ⬜ | **2** | [Library & interface](#phase-2--library--interface-v02) | Find, watch, sort and trim your clips | `v0.2` |
+| ⬜ | **3** | [External storage & sharing](#phase-3--external-storage--sharing-v03) | Google Drive, S3/R2, WebDAV… and one-click sharing | `v0.3` |
+| ⬜ | **4** | [Advanced capture & quality](#phase-4--advanced-capture--quality-v10) | Multi-track, per-app audio, HDR/AV1, long timeline, overlay | `v1.0` |
+| ⬜ | **5** | [Linux & Steam Deck](#phase-5--linux--steam-deck-v11) | First-class Linux support | `v1.1` |
+| ⬜ | **6** | [Editor & creation](#phase-6--editor--creation-v12) | Editor, montage, vertical formats, export to social networks | `v1.2` |
+| ⬜ | **7** | [Auto-clip & intelligence](#phase-7--auto-clip--intelligence-v13) | Game integrations, auto-clip, local AI | `v1.3` |
+| ⬜ | **8** | [Ecosystem](#phase-8--ecosystem-v20) | Plugins, macOS, self-hosted share server, API | `v2.0` |
 
 ```mermaid
 flowchart LR
@@ -40,7 +42,7 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 
 ## Phase 0 — Foundations
 
-**Status**: done, closed on 2026-12-13: every exit criterion is met.
+**Status**: ✅ done, closed on 2026-12-13: every exit criterion is met.
 
 **Goal**: reduce the major technical risks before building the product.
 
@@ -61,154 +63,201 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 - [x] Synthetic sources (test pattern + sine) for GPU-less tests ([`spool-capture::synthetic`](../crates/spool-capture/src/synthetic.rs), [`spool-audio::synthetic`](../crates/spool-audio/src/synthetic.rs): NV12 animated pattern and 1 kHz beeps, flash and beep at the same instants; encoded with `libx264` + AAC into an MP4, [`av-sync-measure.ps1`](../tools/spike-wgc/av-sync-measure.ps1) reads a 0.0 ms offset; the `VideoSource` / `AudioSource` traits come with the phase 1 backends)
 
 ### Exit criteria
-- A command-line prototype records 30 s of a game at 1080p60 through a hardware encoder with a measured FPS impact < 5 %. Met on 2026-12-13: window capture + zero-copy NVENC, 60 fps CFR output, −3.9 % average FPS in a CPU-bound scene of The Sims 4 on the hybrid laptop, with WGC delivering ~52 frames/s ([`tools/spike-wgc`](../tools/spike-wgc/README.md#phase-0-exit-criterion-power-budget-ecoqos-and-the-capture-rate)); true 60 captured frames/s costs ~9 %, for phase 1 to bring under its 2 % budget.
-- The spikes confirm ADR-0003 (Tauri) and ADR-0004 (FFmpeg), or replacement ADRs are written.
-- CI is green on a minimal workspace.
+- [x] A command-line prototype records 30 s of a game at 1080p60 through a hardware encoder with a measured FPS impact < 5 %. Met on 2026-12-13: window capture + zero-copy NVENC, 60 fps CFR output, −3.9 % average FPS in a CPU-bound scene of The Sims 4 on the hybrid laptop, with WGC delivering ~52 frames/s ([`tools/spike-wgc`](../tools/spike-wgc/README.md#phase-0-exit-criterion-power-budget-ecoqos-and-the-capture-rate)); true 60 captured frames/s costs ~9 %, for phase 1 to bring under its 2 % budget.
+- [x] The spikes confirm ADR-0003 (Tauri) and ADR-0004 (FFmpeg), or replacement ADRs are written.
+- [x] CI is green on a minimal workspace.
 
 ---
 
 ## Phase 1 — MVP "Instant Replay" (`v0.1`)
 
-**Status**: in progress.
+**Status**: 🚧 in progress. Every scope feature has landed; left: the capture cost, the installer, the release and the exit criteria.
 
 **Goal**: the product's core. Install, play, press a key, get a clip. Windows only, no graphical UI (tray + config + CLI).
 
 ### Scope
-- Capture: CAP-01, CAP-02, CAP-03, CAP-05 (up to 1440p60)
-- Encoding: ENC-01, ENC-02, ENC-03, ENC-04, ENC-05, ENC-08
-- Audio: AUD-01, AUD-02 (mixed track or two simple tracks)
-- Buffer: BUF-01, BUF-02
-- Storage: STO-01
-- UX: UX-01, UX-02, UX-03, UX-07, UX-10, UX-14 (update check, opt-in)
-- Platform / privacy: PLT-01, PRV-01, PRV-02
-- Capture cost: bring the FPS impact of true 60 fps capture under 2 % (~9 % measured in phase 0 on a hybrid laptop, where WGC's default rate gives only ~52 frames/s and duplicated frames; see [spike-wgc](../tools/spike-wgc/README.md#phase-0-exit-criterion-power-budget-ecoqos-and-the-capture-rate)). Leads: a capture rate matched exactly to the encoding rate, discrete-GPU (MUX) mode, DXGI Desktop Duplication (CAP-03), measurements on desktop GPUs and a GPU-bound game
-- Documented TOML configuration, logs, minimal IPC (`spool clip`, `spool status`)
+
+**Capture**
+- [x] CAP-01 — Full-monitor capture (Windows.Graphics.Capture)
+- [x] CAP-02 — Game window capture, the game named by its executable in `config.toml`
+- [x] CAP-03 — DXGI Desktop Duplication fallback
+- [x] CAP-05 — Configurable resolution and FPS, GPU scaling (up to 1440p60)
+
+**Encoding**
+- [x] ENC-01 — NVENC, zero-copy
+- [x] ENC-02 — AMF (not yet run on an AMD GPU: see the exit criteria)
+- [x] ENC-03 — QSV / oneVPL
+- [x] ENC-04 — x264 software fallback
+- [x] ENC-05 — H.264
+- [x] ENC-08 — CBR / VBR / CQP rate control, quality presets
+
+**Audio**
+- [x] AUD-01 — System audio (WASAPI loopback)
+- [x] AUD-02 — Microphone (mixed track or two simple tracks)
+
+**Buffer**
+- [x] BUF-01 — In-RAM replay buffer
+- [x] BUF-02 — Instant save, no re-encoding
+
+**Storage**
+- [x] STO-01 — Local storage, `Game/YYYY-MM/` layout
+
+**UX**
+- [x] UX-01 — Global hotkey
+- [x] UX-02 — Tray icon
+- [x] UX-03 — "Clip saved" sound and toast
+- [x] UX-07 — Start at login
+- [x] UX-10 — CLI (`spool clip`, `spool status`)
+- [x] UX-14 — Update check (opt-in)
+
+**Platform / privacy**
+- [x] PLT-01 — Windows 10 (2004+) / 11
+- [x] PRV-01 — No account
+- [x] PRV-02 — No telemetry
+
+**Cross-cutting**
+- [x] Documented TOML configuration, logs, minimal IPC (`spool clip`, `spool status`)
+- [ ] Capture cost: bring the FPS impact of true 60 fps capture under 2 % (~9 % measured in phase 0 on a hybrid laptop, where WGC's default rate gives only ~52 frames/s and duplicated frames; see [spike-wgc](../tools/spike-wgc/README.md#phase-0-exit-criterion-power-budget-ecoqos-and-the-capture-rate)). Leads: a capture rate matched exactly to the encoding rate, discrete-GPU (MUX) mode, DXGI Desktop Duplication (CAP-03), measurements on desktop GPUs and a GPU-bound game
 
 ### Deliverables
-- `spoold` (daemon + tray icon) and `spool` (CLI)
-- Windows installer (unsigned at first), built and attached to the GitHub Release by the release workflow, with the `latest.json` update manifest
-- Release `v0.1.0` ([ADR-0010](./adr/0010-versioning-and-releases.md))
+- [x] `spoold` (daemon + tray icon) and `spool` (CLI)
+- [ ] Windows installer (unsigned at first), built and attached to the GitHub Release by the release workflow, with the `latest.json` update manifest
+- [ ] Release `v0.1.0` ([ADR-0010](./adr/0010-versioning-and-releases.md))
 
 ### Exit criteria
-- Budgets in [performance.md](./performance.md) met on the reference setup (FPS impact < 2 % with every frame of a 60 fps clip captured, no duplicates; 60 s save < 1 s).
-- Tested on NVIDIA, AMD and Intel GPUs.
-- 8 h endurance test with no leak and no corrupted clip.
-- Works on at least 10 popular games, including 3 with kernel-level anti-cheat.
+- [ ] Budgets in [performance.md](./performance.md) met on the reference setup (FPS impact < 2 % with every frame of a 60 fps clip captured, no duplicates; 60 s save < 1 s).
+- [ ] Tested on NVIDIA, AMD and Intel GPUs.
+- [ ] 8 h endurance test with no leak and no corrupted clip.
+- [ ] Works on at least 10 popular games, including 3 with kernel-level anti-cheat.
 
 ---
 
 ## Phase 2 — Library & interface (`v0.2`)
 
+**Status**: ⬜ planned.
+
 **Goal**: a real application people want to open.
 
 ### Scope
-- `spool-app` application (Tauri + Svelte): library, player, settings, first-run wizard
-- Library: LIB-01 → LIB-07, LIB-09
-- Games: GAME-01 → GAME-05, CAP-04, CAP-09, ENC-09
-- Buffer: BUF-03, BUF-05 (manual recording), BUF-08
-- Editing: EDT-01 (lossless trim)
-- Sharing: SHR-01 (copy to clipboard)
-- UX: UX-06, UX-08, UX-09, UX-12 (in-app updates), UX-13, UX-15 (beta channel), CAP-08, PRV-05
+- [ ] `spool-app` application (Tauri + Svelte): library, player, settings, first-run wizard
+- [ ] Library: LIB-01 → LIB-07, LIB-09
+- [ ] Games: GAME-01 → GAME-05, CAP-04, CAP-09, ENC-09
+- [ ] Buffer: BUF-03, BUF-05 (manual recording), BUF-08
+- [ ] Editing: EDT-01 (lossless trim)
+- [ ] Sharing: SHR-01 (copy to clipboard)
+- [ ] UX: UX-06, UX-08, UX-09, UX-12 (in-app updates), UX-13, UX-15 (beta channel), CAP-08, PRV-05
 
 ### Exit criteria
-- A closed UI has no impact on the daemon; an open UI stays smooth with 5,000 clips.
-- Index rebuild from sidecars tested.
-- Public beta (`v0.2.0-beta.N` pre-releases on the beta channel) with feedback from at least 20 users.
-- An update from one beta to the next installs from the UI with its signature verified.
+- [ ] A closed UI has no impact on the daemon; an open UI stays smooth with 5,000 clips.
+- [ ] Index rebuild from sidecars tested.
+- [ ] Public beta (`v0.2.0-beta.N` pre-releases on the beta channel) with feedback from at least 20 users.
+- [ ] An update from one beta to the next installs from the UI with its signature verified.
 
 ---
 
 ## Phase 3 — External storage & sharing (`v0.3`)
 
+**Status**: ⬜ planned.
+
 **Goal**: the "Bring Your Own Storage" differentiator.
 
 ### Scope
-- Storage: STO-02 → STO-10, LIB-08, PRV-03, PRV-04
-- Backends: Google Drive, S3-compatible (R2, B2, MinIO…), WebDAV/Nextcloud, OneDrive, Dropbox, SFTP
-- Sharing: SHR-02 (link), SHR-03 (Discord webhook), SHR-08 (Discord Rich Presence, opt-in)
-- Export: EDT-03 (target size, Discord presets), EDT-04 (basic presets)
+- [ ] Storage: STO-02 → STO-10, LIB-08, PRV-03, PRV-04
+- [ ] Backends: Google Drive, S3-compatible (R2, B2, MinIO…), WebDAV/Nextcloud, OneDrive, Dropbox, SFTP
+- [ ] Sharing: SHR-02 (link), SHR-03 (Discord webhook), SHR-08 (Discord Rich Presence, opt-in)
+- [ ] Export: EDT-03 (target size, Discord presets), EDT-04 (basic presets)
 
 ### Exit criteria
-- Upload of 100 clips randomly interrupted (network drops, restarts): zero loss, zero duplicates.
-- No upload during a match (default rule) verified.
-- Google OAuth app published (`drive.file` scope).
+- [ ] Upload of 100 clips randomly interrupted (network drops, restarts): zero loss, zero duplicates.
+- [ ] No upload during a match (default rule) verified.
+- [ ] Google OAuth app published (`drive.file` scope).
 
 ---
 
 ## Phase 4 — Advanced capture & quality (`v1.0`)
 
+**Status**: ⬜ planned.
+
 **Goal**: match and exceed the capture quality of vendor tools. **End of this phase = version 1.0.**
 
 ### Scope
-- Video: CAP-05 (4K, 120+ fps), CAP-06, CAP-07 (HDR), ENC-06 (HEVC), ENC-07 (AV1)
-- Audio: AUD-03 (multi-track), AUD-04 (per application), AUD-05 (push-to-talk), AUD-06
-- Buffer: BUF-04, BUF-06 (long disk-backed timeline), BUF-07 (manual markers), BUF-09
-- UX: UX-04 (notification overlay), UX-05 (gamepad hotkey), UX-11 (local API)
-- Storage: STO-11 (encryption), STO-12 (multiple destinations), LIB-10 (deferred compression)
-- Code signing, signed in-app updates on the stable and beta channels in production, complete user documentation
+- [ ] Video: CAP-05 (4K, 120+ fps), CAP-06, CAP-07 (HDR), ENC-06 (HEVC), ENC-07 (AV1)
+- [ ] Audio: AUD-03 (multi-track), AUD-04 (per application), AUD-05 (push-to-talk), AUD-06
+- [ ] Buffer: BUF-04, BUF-06 (long disk-backed timeline), BUF-07 (manual markers), BUF-09
+- [ ] UX: UX-04 (notification overlay), UX-05 (gamepad hotkey), UX-11 (local API)
+- [ ] Storage: STO-11 (encryption), STO-12 (multiple destinations), LIB-10 (deferred compression)
+- [ ] Code signing, signed in-app updates on the stable and beta channels in production, complete user documentation
 
 ### Exit criteria
-- Full hardware test matrix (3 vendors × SDR/HDR × 1–2 displays).
-- 24 h endurance validated.
-- Every "Must" item in [features.md](./features.md) for phases 1–4 shipped.
+- [ ] Full hardware test matrix (3 vendors × SDR/HDR × 1–2 displays).
+- [ ] 24 h endurance validated.
+- [ ] Every "Must" item in [features.md](./features.md) for phases 1–4 shipped.
 
 ---
 
 ## Phase 5 — Linux & Steam Deck (`v1.1`)
 
+**Status**: ⬜ planned.
+
 **Goal**: a serious alternative to GPU Screen Recorder / Steam Recording on Linux.
 
 ### Scope
-- CAP-11 (PipeWire/portal, KMS, X11), ENC-10 (VAAPI, NVENC, Vulkan Video), AUD-08
-- Hotkeys under Wayland (*GlobalShortcuts* portal), tray (StatusNotifierItem)
-- PLT-02 (Flatpak), PLT-03 (Steam Deck, game mode, gamepad hotkey)
+- [ ] CAP-11 (PipeWire/portal, KMS, X11), ENC-10 (VAAPI, NVENC, Vulkan Video), AUD-08
+- [ ] Hotkeys under Wayland (*GlobalShortcuts* portal), tray (StatusNotifierItem)
+- [ ] PLT-02 (Flatpak), PLT-03 (Steam Deck, game mode, gamepad hotkey)
 
 ### Exit criteria
-- Performance budgets equivalent to Windows on GNOME and KDE (Wayland) and on Steam Deck.
+- [ ] Performance budgets equivalent to Windows on GNOME and KDE (Wayland) and on Steam Deck.
 
 ---
 
 ## Phase 6 — Editor & creation (`v1.2`)
 
+**Status**: ⬜ planned.
+
 **Goal**: compete with Medal's editor for content creators.
 
 ### Scope
-- EDT-02 (frame-accurate trim), EDT-04 (full presets), EDT-05 (9:16), EDT-06, EDT-07, EDT-08 (multi-clip montage), EDT-09 (mixing), EDT-10 (GIF/WebP)
-- CAP-10 (webcam)
-- SHR-04 (YouTube), SHR-05 (TikTok / X)
+- [ ] EDT-02 (frame-accurate trim), EDT-04 (full presets), EDT-05 (9:16), EDT-06, EDT-07, EDT-08 (multi-clip montage), EDT-09 (mixing), EDT-10 (GIF/WebP)
+- [ ] CAP-10 (webcam)
+- [ ] SHR-04 (YouTube), SHR-05 (TikTok / X)
 
 ### Exit criteria
-- Create and export a 9:16 Short from 3 clips with text in under 2 minutes.
-- Smooth real-time 1080p preview on the reference setup.
+- [ ] Create and export a 9:16 Short from 3 clips with text in under 2 minutes.
+- [ ] Smooth real-time 1080p preview on the reference setup.
 
 ---
 
 ## Phase 7 — Auto-clip & intelligence (`v1.3`)
 
+**Status**: ⬜ planned.
+
 **Goal**: no longer having to press the key.
 
 ### Scope
-- AUTO-01 (official integrations: League of Legends Live Client Data API, CS2 and Dota 2 Game State Integration, others as available)
-- AUTO-02, AUTO-03 (auto-clip and automatic markers)
-- AUTO-04, AUTO-05 (heuristics and local ONNX AI)
-- AUTO-06 (session summary), AUTO-07 (auto-montage), EDT-11 (smart reframing), AUD-07 (noise suppression)
+- [ ] AUTO-01 (official integrations: League of Legends Live Client Data API, CS2 and Dota 2 Game State Integration, others as available)
+- [ ] AUTO-02, AUTO-03 (auto-clip and automatic markers)
+- [ ] AUTO-04, AUTO-05 (heuristics and local ONNX AI)
+- [ ] AUTO-06 (session summary), AUTO-07 (auto-montage), EDT-11 (smart reframing), AUD-07 (noise suppression)
 
 ### Exit criteria
-- No integration uses injection or memory reading (explicit review).
-- AI inference: < 1 % additional FPS impact, run outside matches if needed.
+- [ ] No integration uses injection or memory reading (explicit review).
+- [ ] AI inference: < 1 % additional FPS impact, run outside matches if needed.
 
 ---
 
 ## Phase 8 — Ecosystem (`v2.0`)
 
+**Status**: ⬜ planned.
+
 **Goal**: open Spool to the community and to other platforms.
 
 ### Scope
-- PLT-05: WASM plugin system (game integrations, storage backends, export presets)
-- PLT-04 / CAP-12: macOS (ScreenCaptureKit, VideoToolbox)
-- SHR-06: `spool-share`, a self-hostable share server (player page + OpenGraph)
-- SHR-07: QR code to mobile
-- SDK and documentation for plugin developers
+- [ ] PLT-05: WASM plugin system (game integrations, storage backends, export presets)
+- [ ] PLT-04 / CAP-12: macOS (ScreenCaptureKit, VideoToolbox)
+- [ ] SHR-06: `spool-share`, a self-hostable share server (player page + OpenGraph)
+- [ ] SHR-07: QR code to mobile
+- [ ] SDK and documentation for plugin developers
 
 ---
 
