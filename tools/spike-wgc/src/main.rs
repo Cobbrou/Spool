@@ -58,6 +58,10 @@ mod imp {
         output: String,
         fps: u32,
         bitrate_mbps: i64,
+        /// GraphicsCaptureSession.MinUpdateInterval (Windows 11 24H2+), if set.
+        min_interval_us: Option<i64>,
+        /// Number of buffers of the WGC frame pool.
+        pool: i32,
     }
 
     fn parse_args() -> Result<Args> {
@@ -69,6 +73,8 @@ mod imp {
             output: "spike.mp4".into(),
             fps: 60,
             bitrate_mbps: 20,
+            min_interval_us: None,
+            pool: 2,
         };
         let mut it = std::env::args().skip(1);
         while let Some(flag) = it.next() {
@@ -81,8 +87,12 @@ mod imp {
                 "--output" => args.output = value()?,
                 "--fps" => args.fps = value()?.parse()?,
                 "--bitrate" => args.bitrate_mbps = value()?.parse()?,
+                "--monitor" => args.window = None,
+                "--min-interval-us" => args.min_interval_us = Some(value()?.parse()?),
+                "--pool" => args.pool = value()?.parse()?,
                 _ => bail!(
                     "unknown argument {flag}\nusage: spike-wgc [--seconds N] [--adapter I] [--window \"exact title\"] \
+                     [--monitor] [--min-interval-us N] [--pool N] \
                      [--encode h264_nvenc|h264_qsv|h264_amf [--output spike.mp4] [--fps 60] [--bitrate 20]]"
                 ),
             }
@@ -199,13 +209,21 @@ mod imp {
         let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
             &rt_device,
             DirectXPixelFormat::B8G8R8A8UIntNormalized,
-            2,
+            args.pool,
             size,
         )?;
         let session = pool.CreateCaptureSession(&item)?;
         // Optional (Windows 11): ignore failures on older builds.
         let _ = session.SetIsCursorCaptureEnabled(false);
         let _ = session.SetIsBorderRequired(false);
+        if let Some(us) = args.min_interval_us {
+            session.SetMinUpdateInterval(windows::Foundation::TimeSpan { duration: us * 10 })?;
+        }
+        println!(
+            "min update interval: {} us, frame pool: {} buffers",
+            session.MinUpdateInterval().map_or(-1, |t| t.duration / 10),
+            args.pool
+        );
 
         let handler_pool = pool.clone();
         let handler_state = Arc::clone(&state);

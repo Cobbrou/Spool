@@ -130,9 +130,27 @@ Encoder side, in game: 60.0 ticks/s, no skipped tick, tick CPU p50 ~0.75 ms / p9
 - **WGC delivers only ~46 frames/s** (≈ 20.8 ms between frames) of a game running at 135 FPS on a 144 Hz display: a "60 fps" clip then holds duplicated frames.
 - Spike 1's first run (lighter scene, 183 FPS, GPU busy 1.7 ms) showed no measurable cost: the cost shows up when the game is CPU-bound.
 
+## Capture rate, monitor capture and the GPU choice
+
+Same scene, NVENC on the RTX 4060 unless stated, 3 rounds of 20 s (baseline: last 2 rounds, the first one was partly in *Composed: Flip*).
+
+| Configuration | Captured frames/s | Average FPS | 1 % low FPS | Game GPU busy | Game CPU busy |
+|---|---|---|---|---|---|
+| Without capture | — | 142.1 | 122.0 | 4.07 ms | 6.95 ms |
+| NVENC, default `MinUpdateInterval` (16 ms) | 46.6 | 134.0 (−5.7 %) | 112.1 | 4.47 ms | 7.38 ms |
+| NVENC, `MinUpdateInterval` 8 ms | 89.5 | 129.0 (−9.2 %) | 106.8 | 4.89 ms | 7.66 ms |
+| QSV on the Iris Xe, `MinUpdateInterval` 8 ms | 97.6 | 121.3 (−14.6 %) | 94.2 | 4.12 ms | 8.12 ms |
+
+Without PresentMon, capture only on the RTX, 6 s each: default interval → 45 frames/s (one every 20.8 ms); 1 ms → 116 frames/s; a 4-buffer pool changes nothing; **monitor capture → 15 frames/s**, with or without a shorter interval.
+
+- **The ~46 frames/s ceiling is WGC's default `MinUpdateInterval` (16 ms)**, which snaps to the 144 Hz refresh grid: the next frame comes 3 refreshes later (20.8 ms). Lowering it lifts the ceiling.
+- **Every captured frame costs the game** (~5.7 % at 47 frames/s, ~9.2 % at 90): the interval must follow the encoding rate and the refresh rate (e.g. 13 ms on a 144 Hz display for ≥ 60 fps: one frame every 2 refreshes, 72 fps), never "as fast as possible".
+- **Monitor capture misses games in independent flip** (they bypass DWM): window capture is required.
+- **QSV on the integrated GPU is the costliest option** (−14.6 %, game CPU +1.2 ms per frame): on a laptop the iGPU shares the CPU's power budget and memory bandwidth. Hence [ADR-0012](../../docs/adr/0012-capture-and-encode-on-the-game-gpu.md): capture and encode on the GPU that renders the game.
+
 ## To investigate next
 
-1. Monitor capture instead of window capture (different DWM path).
-2. `GraphicsCaptureSession.MinUpdateInterval` (Windows 11 24H2+) and a larger frame pool, against the 46 frames/s ceiling.
+1. The same measurements in "discrete GPU" (MUX) mode, where the RTX drives the display like on a desktop: is the per-frame WGC cost a hybrid-laptop artefact?
+2. `MinUpdateInterval` set from the refresh rate (13 ms at 144 Hz): cost at ~72 captured frames/s.
 3. DXGI Desktop Duplication (CAP-03) on the same scene.
-4. The same measurements in "discrete GPU" (MUX) mode, where the display is driven by the RTX like on a desktop, and on a GPU-bound game.
+4. A GPU-bound game.
