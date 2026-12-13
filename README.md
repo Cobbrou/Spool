@@ -27,7 +27,7 @@ Spool is a game capture and clipping tool written in **Rust**, designed as a lig
 | Encoding | H.264, HEVC, AV1 — NVENC / AMF / QSV / software | 1 → 4 |
 | Audio | System + mic, separate tracks, per-app audio (game without Discord), push-to-talk | 1 → 4 |
 | Library | Sort by game, search, tags, favorites, thumbnails, automatic retention | 2 |
-| Storage & sharing | Cloud backend of your choice, robust sync, share links, Discord webhook, "under 10 MB for Discord" export | 3 |
+| Storage & sharing | Cloud backend of your choice, robust sync, share links, Discord webhook and Rich Presence, "under 10 MB for Discord" export | 3 |
 | Timeline | Long background recording with markers (Steam-style) | 4 |
 | Editor | Trim, multi-clip montage, 9:16 crop, text, export to TikTok / Shorts / YouTube | 6 |
 | Auto-clip | Official integrations (CS2, Dota 2, LoL…), local AI highlight detection | 7 |

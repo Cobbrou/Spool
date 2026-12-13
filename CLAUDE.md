@@ -77,6 +77,7 @@ Every change must pass `fmt`, `clippy -D warnings` and the tests before it is co
 ## Git workflow
 
 - Work **directly on `main`** for now. Do not create branches.
+- Claude may **commit automatically**, without asking first, once a change is complete and passes the checks above. Pushing still requires explicit approval.
 - Commit messages in **English**, following Conventional Commits (`feat(buffer): …`, `fix(capture): …`, `docs: …`), referencing feature IDs (`BUF-02`) when relevant. Full rules (types, scopes, title, body, footers) in [CONTRIBUTING.md](./CONTRIBUTING.md#5-commit-messages), checked by `tools/git-hooks/commit-msg`.
 - Releases are created by pushing a version tag (`vX.Y.Z`, pre-releases `vX.Y.Z-beta.N`), never by hand on GitHub ([ADR-0010](./docs/adr/0010-versioning-and-releases.md)).
 - Commits are signed only by the project creator, using the git identity configured in the repository. **Never** add AI attribution of any kind: no `Co-Authored-By` trailers for an AI, no session links, no "Generated with" lines — in commits, PR descriptions or code.

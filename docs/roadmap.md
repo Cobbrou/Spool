@@ -120,7 +120,7 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 ### Scope
 - Storage: STO-02 → STO-10, LIB-08, PRV-03, PRV-04
 - Backends: Google Drive, S3-compatible (R2, B2, MinIO…), WebDAV/Nextcloud, OneDrive, Dropbox, SFTP
-- Sharing: SHR-02 (link), SHR-03 (Discord webhook)
+- Sharing: SHR-02 (link), SHR-03 (Discord webhook), SHR-08 (Discord Rich Presence, opt-in)
 - Export: EDT-03 (target size, Discord presets), EDT-04 (basic presets)
 
 ### Exit criteria
