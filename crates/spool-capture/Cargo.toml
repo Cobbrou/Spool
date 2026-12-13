@@ -28,5 +28,8 @@ windows = { version = "0.101", features = [
     "Win32_System_WinRT_Graphics_Capture",
 ] }
 
+[target.'cfg(target_os = "windows")'.dev-dependencies]
+spool-gpu = { path = "../spool-gpu" }
+
 [lints]
 workspace = true

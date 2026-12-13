@@ -24,14 +24,12 @@ use windows::Graphics::Capture::{
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
-use windows::Win32::Foundation::{HMODULE, HWND, POINT};
-use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
+use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-    D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11CreateDevice,
-    ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
+    D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_TEXTURE2D_DESC, ID3D11Device,
+    ID3D11DeviceContext, ID3D11Texture2D,
 };
-use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIDevice, IDXGIFactory1};
+use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint};
 use windows::Win32::System::WinRT::Direct3D11::{
     CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess,
@@ -50,8 +48,6 @@ pub enum CaptureError {
         "screen capture is not supported on this system: Spool needs Windows 10 version 2004 or later"
     )]
     Unsupported,
-    #[error("no graphics adapter at index {0}: check the `adapter` setting")]
-    NoAdapter(u32),
     #[error("the captured window or monitor was closed")]
     Closed,
     #[error("screen capture failed: {0}")]
@@ -80,36 +76,6 @@ pub struct Frame {
     /// Composition time of the frame, in 100 ns units of QPC: the clock of
     /// WASAPI timestamps too.
     pub time_100ns: i64,
-}
-
-/// A D3D11 device on the adapter at `adapter` (DXGI enumeration order), with
-/// the video support the encoder's NV12 conversion needs. Capture and encode
-/// share it (ADR-0012: the GPU that renders the game).
-pub fn create_device(adapter: u32) -> Result<ID3D11Device, CaptureError> {
-    // SAFETY: plain DXGI factory creation and adapter enumeration.
-    let adapter_ref = unsafe {
-        let factory: IDXGIFactory1 = CreateDXGIFactory1()?;
-        factory
-            .EnumAdapters1(adapter)
-            .map_err(|_| CaptureError::NoAdapter(adapter))?
-    };
-    let mut device = None;
-    // SAFETY: the adapter is valid; the out-pointer lives for the call.
-    unsafe {
-        D3D11CreateDevice(
-            &adapter_ref,
-            D3D_DRIVER_TYPE_UNKNOWN,
-            HMODULE::default(),
-            D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
-            None,
-            D3D11_SDK_VERSION,
-            Some(&mut device),
-            None,
-            None,
-        )?;
-    }
-    // A successful D3D11CreateDevice with a device out-pointer sets it.
-    device.ok_or_else(|| windows::core::Error::empty().into())
 }
 
 /// A running WGC capture session.
@@ -323,7 +289,7 @@ mod tests {
     #[test]
     #[ignore = "needs a GPU and an interactive desktop session"]
     fn captures_the_primary_monitor() {
-        let device = create_device(0).unwrap();
+        let device = spool_gpu::d3d11::create_device(0).unwrap();
         let mut source = WgcSource::new(&device, Target::PrimaryMonitor, None).unwrap();
         // WGC delivers the current content right after the start.
         let frame = source.next_frame(Duration::from_secs(2)).unwrap().unwrap();
@@ -338,13 +304,5 @@ mod tests {
         if let Some(frame) = again {
             assert_eq!(frame.texture, texture);
         }
-    }
-
-    #[test]
-    fn rejects_a_missing_adapter() {
-        assert!(matches!(
-            create_device(u32::MAX),
-            Err(CaptureError::NoAdapter(u32::MAX))
-        ));
     }
 }

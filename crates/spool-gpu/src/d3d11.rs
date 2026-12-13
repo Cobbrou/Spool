@@ -1,0 +1,382 @@
+//! D3D11 device and BGRA → NV12 conversion with `ID3D11VideoProcessor`, from
+//! phase 0 spike 2 (`tools/spike-wgc`).
+//!
+//! The converter renders straight into the encoder's surfaces: the frame
+//! never leaves GPU memory. Output: BT.709, limited range (16–235), the
+//! colour space the encoder signals.
+
+use std::collections::HashMap;
+use std::mem::ManuallyDrop;
+
+use thiserror::Error;
+use windows::Win32::Foundation::HMODULE;
+use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION,
+    D3D11_TEX2D_ARRAY_VPOV, D3D11_TEX2D_VPIV, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
+    D3D11_VIDEO_PROCESSOR_COLOR_SPACE, D3D11_VIDEO_PROCESSOR_CONTENT_DESC,
+    D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0,
+    D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0,
+    D3D11_VIDEO_PROCESSOR_STREAM, D3D11_VIDEO_USAGE_OPTIMAL_SPEED, D3D11_VPIV_DIMENSION_TEXTURE2D,
+    D3D11_VPOV_DIMENSION_TEXTURE2DARRAY, D3D11CreateDevice, ID3D11Device, ID3D11Texture2D,
+    ID3D11VideoContext, ID3D11VideoDevice, ID3D11VideoProcessor, ID3D11VideoProcessorEnumerator,
+    ID3D11VideoProcessorInputView, ID3D11VideoProcessorOutputView,
+};
+use windows::Win32::Graphics::Dxgi::Common::DXGI_RATIONAL;
+use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
+use windows::core::Interface;
+
+#[derive(Debug, Error)]
+pub enum GpuError {
+    #[error("no graphics adapter at index {0}: check the `adapter` setting")]
+    NoAdapter(u32),
+    #[error("GPU operation failed: {0} (updating the graphics driver may help)")]
+    Windows(#[from] windows::core::Error),
+}
+
+/// A D3D11 device on the adapter at `adapter` (DXGI enumeration order), with
+/// the video support NV12 surfaces and the video processor need. Capture,
+/// conversion and encoding share it (ADR-0012: the GPU that renders the game).
+pub fn create_device(adapter: u32) -> Result<ID3D11Device, GpuError> {
+    // SAFETY: plain DXGI factory creation and adapter enumeration.
+    let adapter_ref = unsafe {
+        let factory: IDXGIFactory1 = CreateDXGIFactory1()?;
+        factory
+            .EnumAdapters1(adapter)
+            .map_err(|_| GpuError::NoAdapter(adapter))?
+    };
+    let mut device = None;
+    // SAFETY: the adapter is valid; the out-pointer lives for the call.
+    unsafe {
+        D3D11CreateDevice(
+            &adapter_ref,
+            D3D_DRIVER_TYPE_UNKNOWN,
+            HMODULE::default(),
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+            None,
+            D3D11_SDK_VERSION,
+            Some(&mut device),
+            None,
+            None,
+        )?;
+    }
+    // A successful D3D11CreateDevice with a device out-pointer sets it.
+    device.ok_or_else(|| windows::core::Error::empty().into())
+}
+
+/// BGRA (full range) → NV12 (BT.709, limited range), scaled to the output
+/// size. Views are cached per texture: no allocation once the encoder's
+/// surface pool and the captured texture are stable.
+pub struct Nv12Converter {
+    video_device: ID3D11VideoDevice,
+    video_context: ID3D11VideoContext,
+    vp_enum: ID3D11VideoProcessorEnumerator,
+    vp: ID3D11VideoProcessor,
+    /// Input view of the last input texture, keyed by its pointer. The view
+    /// holds a reference to the texture, so the pointer cannot be reused
+    /// while cached.
+    input: Option<(usize, ID3D11VideoProcessorInputView)>,
+    /// Output views, keyed by texture pointer and array slice (same reasoning).
+    // ponytail: grows with every distinct output surface; bounded by the
+    // encoder's pool, which reuses its surfaces after warm-up.
+    outputs: HashMap<(usize, u32), ID3D11VideoProcessorOutputView>,
+}
+
+impl Nv12Converter {
+    /// A converter producing `width` × `height` NV12 frames at `fps` (a hint
+    /// for the driver) on `device`, which must have video support.
+    pub fn new(device: &ID3D11Device, width: u32, height: u32, fps: u32) -> Result<Self, GpuError> {
+        let video_device: ID3D11VideoDevice = device.cast()?;
+        // SAFETY: plain getter on a valid device.
+        let video_context: ID3D11VideoContext = unsafe { device.GetImmediateContext()? }.cast()?;
+        let rate = DXGI_RATIONAL {
+            Numerator: fps,
+            Denominator: 1,
+        };
+        let content = D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
+            InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
+            InputFrameRate: rate,
+            // The input size is only a hint: captured windows change size.
+            InputWidth: width,
+            InputHeight: height,
+            OutputFrameRate: rate,
+            OutputWidth: width,
+            OutputHeight: height,
+            Usage: D3D11_VIDEO_USAGE_OPTIMAL_SPEED,
+        };
+        // SAFETY: valid descriptor; the processor and its enumerator belong to
+        // the same device and live as long as the converter.
+        let (vp_enum, vp) = unsafe {
+            let vp_enum = video_device.CreateVideoProcessorEnumerator(&content)?;
+            let vp = video_device.CreateVideoProcessor(&vp_enum, 0)?;
+            // Bitfield: Usage (bit 0), RGB_Range (bit 1, 0 = full),
+            // YCbCr_Matrix (bit 2, 1 = BT.709), YCbCr_xvYCC (bit 3),
+            // Nominal_Range (bits 4-5, 1 = 16-235).
+            let input = D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: 0 };
+            let output = D3D11_VIDEO_PROCESSOR_COLOR_SPACE {
+                _bitfield: (1 << 2) | (1 << 4),
+            };
+            video_context.VideoProcessorSetStreamColorSpace(&vp, 0, &input);
+            video_context.VideoProcessorSetOutputColorSpace(&vp, &output);
+            // No denoising, edge enhancement and the like.
+            video_context.VideoProcessorSetStreamAutoProcessingMode(&vp, 0, false);
+            (vp_enum, vp)
+        };
+        Ok(Self {
+            video_device,
+            video_context,
+            vp_enum,
+            vp,
+            input: None,
+            outputs: HashMap::new(),
+        })
+    }
+
+    /// Converts the whole of `input` (BGRA, render-target or shader-resource
+    /// bindable) into slice `slice` of `output` (NV12, render-target bindable,
+    /// the converter's size), stretching it to fill the frame. Uses the
+    /// device's immediate context: call it from the thread that owns it.
+    pub fn convert(
+        &mut self,
+        input: &ID3D11Texture2D,
+        output: &ID3D11Texture2D,
+        slice: u32,
+    ) -> Result<(), GpuError> {
+        let input_key = input.as_raw() as usize;
+        let input_view = match &self.input {
+            Some((key, view)) if *key == input_key => view.clone(),
+            _ => {
+                let desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
+                    FourCC: 0,
+                    ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
+                    Anonymous: D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0 {
+                        Texture2D: D3D11_TEX2D_VPIV {
+                            MipSlice: 0,
+                            ArraySlice: 0,
+                        },
+                    },
+                };
+                let mut view = None;
+                // SAFETY: valid texture, enumerator and descriptor; valid out-pointer.
+                unsafe {
+                    self.video_device.CreateVideoProcessorInputView(
+                        input,
+                        &self.vp_enum,
+                        &desc,
+                        Some(&mut view),
+                    )?
+                };
+                let view = view.ok_or_else(windows::core::Error::empty)?;
+                self.input = Some((input_key, view.clone()));
+                view
+            }
+        };
+
+        let output_key = (output.as_raw() as usize, slice);
+        let output_view = match self.outputs.get(&output_key) {
+            Some(view) => view.clone(),
+            None => {
+                // Array view: FFmpeg's pool textures may be arrays.
+                let desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
+                    ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2DARRAY,
+                    Anonymous: D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0 {
+                        Texture2DArray: D3D11_TEX2D_ARRAY_VPOV {
+                            MipSlice: 0,
+                            FirstArraySlice: slice,
+                            ArraySize: 1,
+                        },
+                    },
+                };
+                let mut view = None;
+                // SAFETY: valid texture, enumerator and descriptor; valid out-pointer.
+                unsafe {
+                    self.video_device.CreateVideoProcessorOutputView(
+                        output,
+                        &self.vp_enum,
+                        &desc,
+                        Some(&mut view),
+                    )?
+                };
+                let view = view.ok_or_else(windows::core::Error::empty)?;
+                self.outputs.insert(output_key, view.clone());
+                view
+            }
+        };
+
+        let mut stream = D3D11_VIDEO_PROCESSOR_STREAM {
+            Enable: true.into(),
+            pInputSurface: ManuallyDrop::new(Some(input_view)),
+            ..Default::default()
+        };
+        // SAFETY: the views and the processor belong to the same device.
+        let blt = unsafe {
+            self.video_context.VideoProcessorBlt(
+                &self.vp,
+                &output_view,
+                0,
+                std::slice::from_ref(&stream),
+            )
+        };
+        // SAFETY: releases the reference moved into the stream descriptor,
+        // which is not used afterwards.
+        unsafe { ManuallyDrop::drop(&mut stream.pInputSurface) };
+        Ok(blt?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use windows::Win32::Graphics::Direct3D11::{
+        D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_READ,
+        D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC,
+        D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING,
+    };
+    use windows::Win32::Graphics::Dxgi::Common::{
+        DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12, DXGI_SAMPLE_DESC,
+    };
+
+    use super::*;
+
+    fn texture(
+        device: &ID3D11Device,
+        format: DXGI_FORMAT,
+        (width, height): (u32, u32),
+        staging: bool,
+        bgra: Option<&[[u8; 4]]>,
+    ) -> ID3D11Texture2D {
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: width,
+            Height: height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: format,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: if staging {
+                D3D11_USAGE_STAGING
+            } else {
+                D3D11_USAGE_DEFAULT
+            },
+            BindFlags: if staging {
+                0
+            } else {
+                (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32
+            },
+            CPUAccessFlags: if staging {
+                D3D11_CPU_ACCESS_READ.0 as u32
+            } else {
+                0
+            },
+            MiscFlags: 0,
+        };
+        let data = bgra.map(|pixels| D3D11_SUBRESOURCE_DATA {
+            pSysMem: pixels.as_ptr().cast(),
+            SysMemPitch: width * 4,
+            SysMemSlicePitch: 0,
+        });
+        let mut texture = None;
+        // SAFETY: valid descriptor; `data` covers width × height BGRA pixels.
+        unsafe {
+            device
+                .CreateTexture2D(
+                    &desc,
+                    data.as_ref().map(std::ptr::from_ref),
+                    Some(&mut texture),
+                )
+                .unwrap()
+        };
+        texture.unwrap()
+    }
+
+    /// Reads an NV12 texture back: the Y plane, then the UV plane.
+    fn read_nv12(
+        device: &ID3D11Device,
+        nv12: &ID3D11Texture2D,
+        (w, h): (u32, u32),
+    ) -> (Vec<u8>, Vec<u8>) {
+        let staging = texture(device, DXGI_FORMAT_NV12, (w, h), true, None);
+        // SAFETY: test-only readback of a texture we created; the mapped
+        // memory holds `h` luma rows then `h / 2` chroma rows of RowPitch bytes.
+        unsafe {
+            let context = device.GetImmediateContext().unwrap();
+            context.CopyResource(&staging, nv12);
+            let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+            context
+                .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut map))
+                .unwrap();
+            let pitch = map.RowPitch as usize;
+            let bytes =
+                std::slice::from_raw_parts(map.pData.cast::<u8>(), pitch * h as usize * 3 / 2);
+            let rows = |from: usize, count: usize| -> Vec<u8> {
+                (from..from + count)
+                    .flat_map(|r| bytes[r * pitch..r * pitch + w as usize].iter().copied())
+                    .collect()
+            };
+            let planes = (rows(0, h as usize), rows(h as usize, h as usize / 2));
+            context.Unmap(&staging, 0);
+            planes
+        }
+    }
+
+    /// Converts a solid BGRA colour from `from` to `to` and checks the
+    /// averaged Y, U and V against BT.709 limited range.
+    fn check(from: (u32, u32), to: (u32, u32), bgra: [u8; 4], yuv: [u8; 3]) {
+        // WARP (the software device) has no video processor: a real GPU is needed.
+        let device = create_device(0).unwrap();
+        let pixels = vec![bgra; (from.0 * from.1) as usize];
+        let input = texture(
+            &device,
+            DXGI_FORMAT_B8G8R8A8_UNORM,
+            from,
+            false,
+            Some(&pixels),
+        );
+        let output = texture(&device, DXGI_FORMAT_NV12, to, false, None);
+        let mut converter = Nv12Converter::new(&device, to.0, to.1, 60).unwrap();
+        converter.convert(&input, &output, 0).unwrap();
+        // Twice: the second call goes through the cached views.
+        converter.convert(&input, &output, 0).unwrap();
+        assert_eq!(converter.outputs.len(), 1);
+
+        let (luma, chroma) = read_nv12(&device, &output, to);
+        let near = |value: u8, want: u8| value.abs_diff(want) <= 2;
+        assert!(
+            luma.iter().all(|&y| near(y, yuv[0])),
+            "Y {:?}, want {}",
+            &luma[..4],
+            yuv[0]
+        );
+        for uv in chroma.as_chunks::<2>().0 {
+            assert!(
+                near(uv[0], yuv[1]) && near(uv[1], yuv[2]),
+                "UV {uv:?}, want {yuv:?}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a GPU with a video processor"]
+    fn converts_to_bt709_limited_range() {
+        check((64, 36), (64, 36), [255, 255, 255, 255], [235, 128, 128]);
+        check((64, 36), (64, 36), [0, 0, 0, 255], [16, 128, 128]);
+        // Pure red (BGRA order): Y 63, Cb 102, Cr 240.
+        check((64, 36), (64, 36), [0, 0, 255, 255], [63, 102, 240]);
+    }
+
+    #[test]
+    #[ignore = "needs a GPU with a video processor"]
+    fn scales_to_the_output_size() {
+        check((128, 72), (64, 36), [0, 0, 255, 255], [63, 102, 240]);
+        check((50, 30), (64, 36), [0, 0, 255, 255], [63, 102, 240]);
+    }
+
+    #[test]
+    fn rejects_a_missing_adapter() {
+        assert!(matches!(
+            create_device(u32::MAX),
+            Err(GpuError::NoAdapter(u32::MAX))
+        ));
+    }
+}

@@ -352,6 +352,7 @@ version = "0.0.0"
 name = "spool-capture"
 version = "0.0.0"
 dependencies = [
+ "spool-gpu",
  "thiserror",
  "tracing",
  "windows",
@@ -360,6 +361,14 @@ dependencies = [
 [[package]]
 name = "spool-core"
 version = "0.0.0"
+
+[[package]]
+name = "spool-gpu"
+version = "0.0.0"
+dependencies = [
+ "thiserror",
+ "windows",
+]
 
 [[package]]
 name = "strsim"
