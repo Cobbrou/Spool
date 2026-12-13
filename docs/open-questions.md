@@ -9,7 +9,6 @@ Decisions still to be made. Every settled question becomes an ADR (see [adr/](./
 | Q9 | **Name and trademark** | "Spool" · something else | Check availability (trademark, domain, crates.io, winget) | Public `v0.1` |
 | Q11 | **Funding code signing and the OAuth apps** | Donations · sponsors · nothing at first | Unsigned winget/Scoop distribution at first, signing before `v1.0` | Phase 4 |
 | Q13 | **Opt-in diagnostics** | None ever · anonymous opt-in (crashes, hardware) | None for now; revisit after the public beta, opt-in only | Phase 2 |
-| Q17 | **FPS budget on hybrid laptops whose display is driven by the integrated GPU** | Same < 2 % budget · a separate, documented budget for this setup · recommend the dedicated-GPU (MUX) mode where the laptop has one | Budgets apply to the reference setup (display on the dedicated GPU); document the hybrid cost (~6–8 % at 60 captured frames/s, from uncore contention Spool cannot remove, [bench-game](../tools/bench-game/README.md#findings)) and recommend MUX mode in the user guide | Public `v0.1` |
 
 ## Resolved
 
@@ -28,3 +27,4 @@ Decisions still to be made. Every settled question becomes an ADR (see [adr/](./
 | Q14 | Versioning and release process | SemVer tags following the roadmap phases, GitHub Releases created by a tag-driven workflow, notes from Conventional Commits (git-cliff) | [ADR-0010](./adr/0010-versioning-and-releases.md) |
 | Q15 | Update checks and privacy | GitHub Releases manifest; automatic check opt-in, manual check always available; signed in-app install from the UI | [ADR-0011](./adr/0011-update-delivery.md) |
 | Q16 | GPU for capture and encoding on hybrid (laptop) systems | The GPU that renders the game (dedicated GPU); the integrated GPU encoder is only a fallback | [ADR-0012](./adr/0012-capture-and-encode-on-the-game-gpu.md) |
+| Q17 | FPS budget on hybrid laptops whose display runs on the integrated GPU | Budgets apply to the reference setup (display on the dedicated GPU); the hybrid cost is documented, MUX mode recommended | [ADR-0013](./adr/0013-fps-budget-reference-setup.md) |

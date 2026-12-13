@@ -118,7 +118,7 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 **Cross-cutting**
 - [x] Documented TOML configuration, logs, minimal IPC (`spool clip`, `spool status`)
 - [x] Capture rate matched to the display: every frame of a 60 fps clip, no duplicates (72 captured frames/s at 144 Hz, 60 at 60, 120 or 240 Hz; WGC's default gave ~50/s at 144 Hz and repeated about one frame in eight)
-- [ ] Capture cost: FPS impact of 60 fps capture under 2 % on the reference setup (display plugged into the dedicated GPU), not measured yet. On the phase 0 hybrid laptop, whose display runs on the integrated GPU, [`tools/bench-game`](../tools/bench-game/README.md) measures 7–8 %. That cost comes from the work Windows does for each captured frame, which contends with the game for the CPU's uncore, not from Spool: encoding, our GPU and DXGI Desktop Duplication change nothing or make it worse ([Q17](./open-questions.md))
+- [ ] Capture cost: FPS impact of 60 fps capture under 2 % on the reference setup (display plugged into the dedicated GPU), not measured yet. On the phase 0 hybrid laptop, whose display runs on the integrated GPU, [`tools/bench-game`](../tools/bench-game/README.md) measures 7–8 %. That cost comes from the work Windows does for each captured frame, which contends with the game for the CPU's uncore, not from Spool: encoding, our GPU and DXGI Desktop Duplication change nothing or make it worse ([ADR-0013](./adr/0013-fps-budget-reference-setup.md))
 
 ### Deliverables
 - [x] `spoold` (daemon + tray icon) and `spool` (CLI)
