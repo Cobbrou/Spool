@@ -363,6 +363,16 @@ name = "spool-core"
 version = "0.0.0"
 
 [[package]]
+name = "spool-encode"
+version = "0.0.0"
+dependencies = [
+ "rsmpeg",
+ "spool-gpu",
+ "thiserror",
+ "windows",
+]
+
+[[package]]
 name = "spool-gpu"
 version = "0.0.0"
 dependencies = [

@@ -1,0 +1,544 @@
+//! FFmpeg hardware encoders fed with D3D11 textures, from phase 0 spike 2
+//! (`tools/spike-wgc`).
+//!
+//! FFmpeg's D3D11VA device wraps the capture device (no second device, no
+//! copy between devices). Each frame is converted BGRA → NV12 by
+//! [`Nv12Converter`] straight into a surface of FFmpeg's pool, which goes to
+//! the encoder of the device's GPU as is (`h264_nvenc`, `h264_amf`) or mapped
+//! without copy into a derived QSV pool (`h264_qsv`). CBR, 1 s GOP, no B-frames, SPS/PPS in the
+//! stream parameters: packets can be cut on any keyframe and remuxed.
+//!
+//! The frame, the mapped frame and the packet are allocated once and reused.
+
+use std::ffi::{CStr, c_void};
+use std::ptr::{self, NonNull};
+
+use rsmpeg::avcodec::{AVCodec, AVCodecContext, AVCodecParameters, AVPacket};
+use rsmpeg::avutil::{AVDictionary, AVFrame, AVHWDeviceContext, AVHWFramesContext, ra};
+use rsmpeg::error::RsmpegError;
+use rsmpeg::ffi;
+use spool_gpu::d3d11::{GpuError, Nv12Converter};
+use thiserror::Error;
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11_BIND_RENDER_TARGET, ID3D11Device, ID3D11Multithread, ID3D11Texture2D,
+};
+use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+use windows::core::Interface;
+
+#[derive(Debug, Error)]
+pub enum EncodeError {
+    #[error("invalid video size {width}x{height}: width and height must be even and non-zero")]
+    Size { width: u32, height: u32 },
+    #[error("invalid frame rate: it must be at least 1 fps")]
+    Fps,
+    #[error(
+        "this GPU (PCI vendor {vendor:#06x}) has no supported hardware encoder: Spool needs an NVIDIA, AMD or Intel GPU, check the `adapter` setting"
+    )]
+    NoHardwareEncoder { vendor: u32 },
+    #[error("the bundled FFmpeg lacks the {0} encoder: reinstall Spool")]
+    Missing(&'static str),
+    #[error(
+        "cannot open the {encoder} hardware encoder ({source}): updating the graphics driver may help"
+    )]
+    Open {
+        encoder: &'static str,
+        source: RsmpegError,
+    },
+    #[error("video encoding failed in {call}: FFmpeg error {code}")]
+    Call { call: &'static str, code: i32 },
+    #[error("video encoding failed: {0}")]
+    Ffmpeg(#[from] RsmpegError),
+    #[error(transparent)]
+    Gpu(#[from] GpuError),
+    #[error("video encoding failed: {0}")]
+    Windows(#[from] windows::core::Error),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Settings {
+    /// Output size; the input is scaled to it.
+    pub width: u32,
+    pub height: u32,
+    /// Constant frame rate; the time base is 1/fps, one tick per frame.
+    pub fps: u32,
+    /// Constant bitrate, in bits per second.
+    pub bitrate: i64,
+}
+
+impl Settings {
+    /// Rejects what NV12 or FFmpeg cannot take; returns the fps as FFmpeg's int.
+    fn check(&self) -> Result<i32, EncodeError> {
+        let (width, height) = (self.width, self.height);
+        let even = |n: u32| n > 0 && n.is_multiple_of(2) && i32::try_from(n).is_ok();
+        if !even(width) || !even(height) {
+            return Err(EncodeError::Size { width, height });
+        }
+        match i32::try_from(self.fps) {
+            Ok(fps) if fps > 0 => Ok(fps),
+            _ => Err(EncodeError::Fps),
+        }
+    }
+}
+
+/// An encoded packet, borrowed from the encoder until the callback returns.
+/// Timestamps and duration are in the encoder's time base.
+#[derive(Debug)]
+pub struct EncodedPacket<'a> {
+    pub pts: i64,
+    pub dts: i64,
+    pub duration: i64,
+    pub keyframe: bool,
+    pub data: &'a [u8],
+}
+
+/// `AVD3D11VADeviceContext` from libavutil/hwcontext_d3d11va.h (not in the bindings).
+#[repr(C)]
+struct AvD3d11vaDeviceContext {
+    device: *mut c_void,
+    device_context: *mut c_void,
+    video_device: *mut c_void,
+    video_context: *mut c_void,
+    lock: Option<unsafe extern "C" fn(*mut c_void)>,
+    unlock: Option<unsafe extern "C" fn(*mut c_void)>,
+    lock_ctx: *mut c_void,
+    bind_flags: u32,
+    misc_flags: u32,
+}
+
+/// `AVD3D11VAFramesContext` from libavutil/hwcontext_d3d11va.h.
+#[repr(C)]
+struct AvD3d11vaFramesContext {
+    texture: *mut c_void,
+    bind_flags: u32,
+    misc_flags: u32,
+    texture_infos: *mut c_void,
+}
+
+/// GPU vendors with a hardware encoder in FFmpeg.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Vendor {
+    Nvidia,
+    Amd,
+    Intel,
+}
+
+impl Vendor {
+    /// The vendor of the adapter `device` runs on. The encoder follows it:
+    /// opening another vendor's encoder on this device crashes inside FFmpeg
+    /// (NVENC on an Intel device, FFmpeg 8.1).
+    fn of(device: &ID3D11Device) -> Result<Self, EncodeError> {
+        // SAFETY: plain getters on a valid device and its adapter.
+        let id = unsafe {
+            device
+                .cast::<IDXGIDevice>()?
+                .GetAdapter()?
+                .GetDesc()?
+                .VendorId
+        };
+        match id {
+            0x10de => Ok(Self::Nvidia),
+            0x1002 => Ok(Self::Amd),
+            0x8086 => Ok(Self::Intel),
+            vendor => Err(EncodeError::NoHardwareEncoder { vendor }),
+        }
+    }
+
+    fn encoder(self) -> &'static CStr {
+        match self {
+            Self::Nvidia => c"h264_nvenc",
+            Self::Amd => c"h264_amf",
+            Self::Intel => c"h264_qsv",
+        }
+    }
+
+    fn name(self) -> &'static str {
+        self.encoder().to_str().unwrap_or_default()
+    }
+}
+
+/// A hardware H.264 encoder (ENC-05) on the capture device: NVENC, AMF or
+/// QSV, whichever matches the device's GPU.
+pub struct HwEncoder {
+    name: &'static str,
+    converter: Nv12Converter,
+    d3d_frames: AVHWFramesContext,
+    /// Set for QSV: D3D11 frames are mapped into this derived QSV pool.
+    qsv_frames: Option<AVHWFramesContext>,
+    codec: AVCodecContext,
+    parameters: AVCodecParameters,
+    frame: AVFrame,
+    mapped: AVFrame,
+    packet: AVPacket,
+}
+
+impl HwEncoder {
+    /// Opens `settings.encoder` on `device` (created by
+    /// [`spool_gpu::d3d11::create_device`], on the encoder's GPU).
+    pub fn new(device: &ID3D11Device, settings: &Settings) -> Result<Self, EncodeError> {
+        let fps_i32 = settings.check()?;
+        let Settings {
+            width,
+            height,
+            fps,
+            bitrate,
+        } = *settings;
+        let vendor = Vendor::of(device)?;
+        let encoder = vendor.name();
+        let qsv = vendor == Vendor::Intel;
+
+        // The encoder (and QSV's runtime) use the immediate context from their
+        // own threads.
+        // SAFETY: plain flag on a valid device.
+        let _ = unsafe {
+            device
+                .cast::<ID3D11Multithread>()?
+                .SetMultithreadProtected(true)
+        };
+
+        let mut hw_device = AVHWDeviceContext::alloc(ffi::AV_HWDEVICE_TYPE_D3D11VA);
+        // SAFETY: `data` of a D3D11VA device context buffer is an
+        // AVHWDeviceContext whose `hwctx` is an AVD3D11VADeviceContext. FFmpeg
+        // takes ownership of the reference we pass (Release on uninit).
+        unsafe {
+            let context = hw_device.data as *mut ffi::AVHWDeviceContext;
+            let d3d = (*context).hwctx as *mut AvD3d11vaDeviceContext;
+            (*d3d).device = device.clone().into_raw();
+        }
+        hw_device.init()?;
+
+        let mut d3d_frames = hw_device.hwframe_ctx_alloc();
+        {
+            let frames = d3d_frames.data();
+            frames.format = ffi::AV_PIX_FMT_D3D11;
+            frames.sw_format = ffi::AV_PIX_FMT_NV12;
+            frames.width = width as i32;
+            frames.height = height as i32;
+            // Dynamic pool: one texture per surface, reused once the encoder
+            // releases it. A fixed pool is a texture array, and NV12 texture
+            // arrays bound as render targets fail with E_INVALIDARG (NVIDIA
+            // and Intel drivers, phase 0).
+            frames.initial_pool_size = 0;
+            // SAFETY: `hwctx` of a D3D11VA frames context is an AVD3D11VAFramesContext.
+            unsafe {
+                let d3d = frames.hwctx as *mut AvD3d11vaFramesContext;
+                // The converter renders into the pool's textures.
+                (*d3d).bind_flags = D3D11_BIND_RENDER_TARGET.0 as u32;
+            }
+        }
+        d3d_frames.init()?;
+
+        let qsv_frames = if qsv {
+            let qsv_device = hw_device.create_derived(ffi::AV_HWDEVICE_TYPE_QSV)?;
+            let mut raw = ptr::null_mut();
+            // SAFETY: valid device and frames contexts, valid out-pointer.
+            let ret = unsafe {
+                ffi::av_hwframe_ctx_create_derived(
+                    &mut raw,
+                    ffi::AV_PIX_FMT_QSV,
+                    qsv_device.as_ptr() as *mut _,
+                    d3d_frames.as_ptr() as *mut _,
+                    0,
+                )
+            };
+            let raw = NonNull::new(raw).ok_or(EncodeError::Call {
+                call: "av_hwframe_ctx_create_derived",
+                code: ret,
+            })?;
+            // SAFETY: av_hwframe_ctx_create_derived returned a new reference.
+            Some(unsafe { AVHWFramesContext::from_raw(raw) })
+        } else {
+            None
+        };
+
+        let codec_def =
+            AVCodec::find_encoder_by_name(vendor.encoder()).ok_or(EncodeError::Missing(encoder))?;
+        let mut codec = AVCodecContext::new(&codec_def);
+        codec.set_width(width as i32);
+        codec.set_height(height as i32);
+        codec.set_time_base(ra(1, fps_i32));
+        codec.set_framerate(ra(fps_i32, 1));
+        codec.set_bit_rate(bitrate);
+        // Short GOP (1 s) for precise cuts without re-encoding (architecture §2.3).
+        codec.set_gop_size(fps_i32);
+        codec.set_max_b_frames(0);
+        codec.set_pix_fmt(if qsv {
+            ffi::AV_PIX_FMT_QSV
+        } else {
+            ffi::AV_PIX_FMT_D3D11
+        });
+        // SAFETY: plain field writes on an allocated, not yet opened context.
+        unsafe {
+            let c = codec.as_mut_ptr();
+            // CBR: maxrate = bitrate, 1 s of buffer.
+            (*c).rc_max_rate = bitrate;
+            (*c).rc_buffer_size = i32::try_from(bitrate).unwrap_or(i32::MAX);
+            // What the converter produces.
+            (*c).colorspace = ffi::AVCOL_SPC_BT709;
+            (*c).color_primaries = ffi::AVCOL_PRI_BT709;
+            (*c).color_trc = ffi::AVCOL_TRC_BT709;
+            (*c).color_range = ffi::AVCOL_RANGE_MPEG;
+            // SPS/PPS in extradata: MP4 needs it, and clips remuxed from the
+            // buffer get it from the stream parameters.
+            (*c).flags |= ffi::AV_CODEC_FLAG_GLOBAL_HEADER as i32;
+        }
+        codec.set_hw_frames_ctx(qsv_frames.clone().unwrap_or_else(|| d3d_frames.clone()));
+
+        let options = match vendor {
+            Vendor::Nvidia => AVDictionary::new(c"preset", c"p4", 0).set(c"rc", c"cbr", 0),
+            Vendor::Amd => AVDictionary::new(c"usage", c"lowlatency", 0).set(c"rc", c"cbr", 0),
+            Vendor::Intel => AVDictionary::new(c"preset", c"veryfast", 0),
+        };
+        codec
+            .open(Some(options))
+            .map_err(|source| EncodeError::Open { encoder, source })?;
+        let mut parameters = AVCodecParameters::new();
+        parameters.from_context(&codec);
+
+        Ok(Self {
+            name: encoder,
+            converter: Nv12Converter::new(device, width, height, fps)?,
+            d3d_frames,
+            qsv_frames,
+            codec,
+            parameters,
+            frame: AVFrame::new(),
+            mapped: AVFrame::new(),
+            packet: AVPacket::new(),
+        })
+    }
+
+    /// FFmpeg name of the encoder in use, e.g. `h264_nvenc`.
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+
+    /// Stream parameters (codec, size, SPS/PPS) for the muxer.
+    pub fn parameters(&self) -> &AVCodecParameters {
+        &self.parameters
+    }
+
+    /// Time base of the packets: 1/fps.
+    pub fn time_base(&self) -> ffi::AVRational {
+        self.codec.time_base
+    }
+
+    /// Encodes `input` (BGRA, any size: scaled) as the frame at `pts` (in
+    /// 1/fps) and hands the packets ready so far to `out`, in decoding order.
+    /// Call it from the thread that owns the device's immediate context.
+    pub fn encode(
+        &mut self,
+        input: &ID3D11Texture2D,
+        pts: i64,
+        out: &mut dyn FnMut(EncodedPacket<'_>),
+    ) -> Result<(), EncodeError> {
+        self.d3d_frames.get_buffer(&mut self.frame)?;
+        let texture = self.frame.data[0] as *mut c_void;
+        let slice = self.frame.data[1] as usize as u32;
+        // SAFETY: for AV_PIX_FMT_D3D11 frames, data[0] is the pool's
+        // ID3D11Texture2D, kept alive by the frame, and data[1] its slice.
+        let surface =
+            unsafe { ID3D11Texture2D::from_raw_borrowed(&texture) }.ok_or(EncodeError::Call {
+                call: "av_hwframe_get_buffer",
+                code: 0,
+            })?;
+        self.converter.convert(input, surface, slice)?;
+        self.frame.set_pts(pts);
+
+        let sent = match &self.qsv_frames {
+            None => self.codec.send_frame(Some(&self.frame)),
+            Some(qsv_frames) => {
+                // SAFETY: `mapped` is empty (unreferenced after each use); it
+                // gets its own reference to the derived QSV pool, then maps
+                // the D3D11 surface without copy.
+                let ret = unsafe {
+                    let m = self.mapped.as_mut_ptr();
+                    (*m).format = ffi::AV_PIX_FMT_QSV;
+                    (*m).hw_frames_ctx = ffi::av_buffer_ref(qsv_frames.as_ptr());
+                    ffi::av_hwframe_map(m, self.frame.as_ptr(), ffi::AV_HWFRAME_MAP_DIRECT)
+                };
+                if ret < 0 {
+                    self.unref_frames();
+                    return Err(EncodeError::Call {
+                        call: "av_hwframe_map",
+                        code: ret,
+                    });
+                }
+                self.mapped.set_pts(pts);
+                self.codec.send_frame(Some(&self.mapped))
+            }
+        };
+        // The encoder holds its own references: the surface returns to the
+        // pool once it is done with it.
+        self.unref_frames();
+        sent?;
+        self.drain(out)
+    }
+
+    /// Flushes the encoder: the last packets go to `out`. No frame can be
+    /// encoded afterwards.
+    pub fn flush(&mut self, out: &mut dyn FnMut(EncodedPacket<'_>)) -> Result<(), EncodeError> {
+        match self.codec.send_frame(None) {
+            Ok(()) | Err(RsmpegError::EncoderFlushedError) => self.drain(out),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn unref_frames(&mut self) {
+        // SAFETY: both frames are ours; unref resets them to empty frames.
+        unsafe {
+            ffi::av_frame_unref(self.frame.as_mut_ptr());
+            ffi::av_frame_unref(self.mapped.as_mut_ptr());
+        }
+    }
+
+    fn drain(&mut self, out: &mut dyn FnMut(EncodedPacket<'_>)) -> Result<(), EncodeError> {
+        loop {
+            // SAFETY: open codec context and an empty packet we own.
+            let ret = unsafe {
+                ffi::avcodec_receive_packet(self.codec.as_mut_ptr(), self.packet.as_mut_ptr())
+            };
+            if ret == ffi::AVERROR(ffi::EAGAIN) || ret == ffi::AVERROR_EOF {
+                return Ok(());
+            }
+            if ret < 0 {
+                return Err(EncodeError::Call {
+                    call: "avcodec_receive_packet",
+                    code: ret,
+                });
+            }
+            let packet = &*self.packet;
+            let data = match usize::try_from(packet.size) {
+                Ok(size) if size > 0 && !packet.data.is_null() => {
+                    // SAFETY: `data` points to `size` bytes owned by the
+                    // packet, valid until it is unreferenced below.
+                    unsafe { std::slice::from_raw_parts(packet.data, size) }
+                }
+                _ => &[],
+            };
+            out(EncodedPacket {
+                pts: packet.pts,
+                dts: packet.dts,
+                // Constant frame rate: one tick of the time base.
+                duration: packet.duration.max(1),
+                keyframe: packet.flags & ffi::AV_PKT_FLAG_KEY as i32 != 0,
+                data,
+            });
+            // SAFETY: the packet is ours and `data` is no longer borrowed.
+            unsafe { ffi::av_packet_unref(self.packet.as_mut_ptr()) };
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use spool_gpu::d3d11::create_device;
+    use windows::Win32::Graphics::Direct3D11::{
+        D3D11_BIND_SHADER_RESOURCE, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC,
+        D3D11_USAGE_DEFAULT,
+    };
+    use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
+
+    use super::*;
+
+    const FPS: u32 = 60;
+
+    fn settings() -> Settings {
+        Settings {
+            width: 320,
+            height: 180,
+            fps: FPS,
+            bitrate: 2_000_000,
+        }
+    }
+
+    fn bgra_texture(device: &ID3D11Device, width: u32, height: u32) -> ID3D11Texture2D {
+        let pixels: Vec<[u8; 4]> = (0..width * height)
+            .map(|i| [(i % 256) as u8, (i / 7 % 256) as u8, 128, 255])
+            .collect();
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: width,
+            Height: height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let data = D3D11_SUBRESOURCE_DATA {
+            pSysMem: pixels.as_ptr().cast(),
+            SysMemPitch: width * 4,
+            SysMemSlicePitch: 0,
+        };
+        let mut texture = None;
+        // SAFETY: valid descriptor; `data` covers width × height BGRA pixels.
+        unsafe {
+            device
+                .CreateTexture2D(&desc, Some(&data), Some(&mut texture))
+                .unwrap()
+        };
+        texture.unwrap()
+    }
+
+    #[test]
+    fn rejects_sizes_and_rates_the_encoder_cannot_take() {
+        for (width, height) in [(0, 2), (3, 2), (2, 5), (1 << 31, 2)] {
+            let mut s = settings();
+            (s.width, s.height) = (width, height);
+            assert!(matches!(s.check(), Err(EncodeError::Size { .. })));
+        }
+        for fps in [0, u32::MAX] {
+            let s = Settings { fps, ..settings() };
+            assert!(matches!(s.check(), Err(EncodeError::Fps)));
+        }
+        assert_eq!(settings().check().unwrap(), 60);
+    }
+
+    /// Encodes 2 s on every adapter of this machine that has a hardware
+    /// encoder; at least one must.
+    #[test]
+    #[ignore = "needs a GPU with a hardware encoder and FFmpeg's DLLs"]
+    fn encodes_with_the_hardware_encoders_present() {
+        let mut opened = Vec::new();
+        for adapter in 0.. {
+            let Ok(device) = create_device(adapter) else {
+                break;
+            };
+            // A size other than the output's: the converter scales.
+            let input = bgra_texture(&device, 640, 360);
+            // Software adapters (Basic Render) have no encoder.
+            if let Ok(mut encoder) = HwEncoder::new(&device, &settings()) {
+                let name = encoder.name();
+                let mut packets = Vec::new();
+                let mut out = |p: EncodedPacket<'_>| {
+                    assert!(!p.data.is_empty());
+                    packets.push((p.pts, p.dts, p.keyframe));
+                };
+                for pts in 0..2 * i64::from(FPS) {
+                    encoder.encode(&input, pts, &mut out).unwrap();
+                }
+                encoder.flush(&mut out).unwrap();
+
+                assert_eq!(packets.len(), 2 * FPS as usize, "{name}");
+                assert!(packets[0].2, "{name}: starts on a keyframe");
+                let keyframes: Vec<i64> = packets.iter().filter(|p| p.2).map(|p| p.0).collect();
+                assert_eq!(keyframes, [0, i64::from(FPS)], "{name}: 1 s GOP");
+                // No B-frames: decoding order is presentation order.
+                assert!(
+                    packets
+                        .windows(2)
+                        .all(|w| w[0].0 < w[1].0 && w[0].1 < w[1].1)
+                );
+                assert!(!encoder.parameters().extradata.is_null(), "{name}: SPS/PPS");
+                opened.push(format!("{name} on adapter {adapter}"));
+            }
+        }
+        eprintln!("encoded with: {opened:?}");
+        assert!(!opened.is_empty(), "no hardware encoder opened");
+    }
+}

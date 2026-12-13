@@ -52,7 +52,7 @@ Prerequisites (from phase 0 onwards):
 - Rust stable (edition 2024) with `rustfmt` and `clippy`, MSVC toolchain (`x86_64-pc-windows-msvc`) on Windows;
 - Visual Studio Build Tools with the "Desktop development with C++" workload (MSVC linker and Windows SDK);
 - Windows 10 2004+ or Windows 11 for the capture backends (portable crates also build on Linux);
-- FFmpeg (GPL, shared build) and libclang for the bindings: `tools/fetch-ffmpeg.ps1` downloads the pinned versions into `.ffmpeg/`;
+- FFmpeg (GPL, shared build) and libclang for the bindings, needed to build the workspace on Windows: `tools/fetch-ffmpeg.ps1` downloads the pinned versions into `.ffmpeg/`, and a Cargo runner (`tools/ffmpeg-runner.cmd`) puts its DLLs on `PATH` for `cargo run` and the tests;
 - Node.js + pnpm for the UI (`apps/spool-app`);
 - tools: `cargo-nextest`, `cargo-deny`.
 
