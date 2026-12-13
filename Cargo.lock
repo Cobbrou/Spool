@@ -330,8 +330,13 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "rsmpeg",
+ "spool-buffer",
  "windows",
 ]
+
+[[package]]
+name = "spool-buffer"
+version = "0.0.0"
 
 [[package]]
 name = "spool-core"

@@ -1,4 +1,4 @@
-# Spikes 1 and 2 — WGC capture → D3D11 texture → hardware encoder
+# Spikes 1, 2 and 3 — WGC capture → D3D11 texture → hardware encoder → replay buffer
 
 Phase 0 throwaway prototype ([roadmap](../../docs/roadmap.md#phase-0--foundations)). Question: what does WGC capture cost per frame, and does it keep frames on the GPU?
 
@@ -155,3 +155,46 @@ Without PresentMon, capture only on the RTX, 6 s each: default interval → 45 f
 2. A cheaper capture path for true 60 fps clips: at 13 ms (65 captured frames/s, every frame of a 60 fps clip is new) the cost is 7.4 %, above the phase 0 exit criterion.
 3. DXGI Desktop Duplication (CAP-03) on the same scene.
 4. A GPU-bound game.
+
+---
+
+# Spike 3 — Packet ring buffer → clip remuxed without re-encoding
+
+Question: can the encoded packets stay in a RAM ring buffer and be saved as a clip of the last N seconds, cut on a keyframe, without re-encoding and without disturbing the encoder?
+
+- The buffer is real code: [`crates/spool-buffer`](../../crates/spool-buffer/src/lib.rs) (BUF-01), unit-tested. Packets in decoding order, shared data (`Arc<[u8]>`), keyframe index; bounded by duration and bytes, the oldest GOP evicted whole; a clip starts on the latest keyframe at or before "now − N" and copies references only.
+- The spike wiring ([`src/imp/clip.rs`](./src/imp/clip.rs), `--buffer`): the `encode-video` thread pushes each packet into the buffer instead of a file; a `mux-writer` thread periodically takes a clip under the buffer lock, then remuxes it into an MP4 (`+faststart`) under a temporary name, `fsync`s and renames it.
+
+## Usage
+
+```powershell
+.\target\release\spike-wgc.exe --adapter 1 --encode h264_nvenc --seconds 50 --buffer 30 --clip 30 --save-every 15 --output clip.mp4
+```
+
+Writes `clip-1.mp4`, `clip-2.mp4`… every `--save-every` seconds.
+
+## Results
+
+Same machine, monitor capture of the desktop, 1080p60, 20 Mb/s CBR, 1 s GOP, clips on the internal NVMe SSD.
+
+| Date | Encoder | Buffer | Clip | Held in RAM | Push p50 / p99 / max (µs) | Clip lock (µs) | Remux + fsync + rename |
+|---|---|---|---|---|---|---|---|
+| 2026-12-13 | `h264_nvenc` | 30 s | 30 s every 15 s | 30.6 s, 76.4 MB | 0.6 / 3.3 / 52 | 55–209 | 108 ms (14.5 s, 36 MB), 180 ms (29.5 s, 74 MB), 219 ms (30.5 s, 76 MB) |
+| 2026-12-13 | `h264_qsv` | 10 s | 10 s every 10 s | 10.0 s, 25.2 MB | 0.6 / 14 / 174 | 54–108 | 84 ms (9.9 s, 24 MB), 88 ms (10.9 s, 27 MB) |
+
+Encoder side: 60.0 ticks/s, no skipped tick during the saves. Every clip was checked with `ffprobe` and fully decoded by `ffmpeg -f null`: no error, first frame a keyframe at 0, 60 fps CFR, H.264 BT.709 tv range.
+
+## Findings
+
+- **No re-encoding needed**: packets taken from the buffer and remuxed give clips that decode cleanly. The SPS/PPS come from the stream parameters, so the encoder must run with `AV_CODEC_FLAG_GLOBAL_HEADER`.
+- **The encoder is never blocked**: taking a 30 s clip (1 800 packets) holds the lock ~0.05–0.2 ms; the remux runs on its own thread; pushing a packet costs < 1 µs at p50.
+- **Saving 30 s of 1080p60 takes ~0.2 s** to disk, `fsync` included: fast enough for an instant-replay hotkey (BUF-02).
+- **Memory matches the estimate** of [architecture §2.3](../../docs/architecture.md#23-replay-buffer): 76 MB for 30 s at 20 Mb/s.
+- **Clips run up to one GOP long**: cutting on the keyframe before "now − N" gives 30.5 s for 30 s. Fine with a 1 s GOP; an MP4 edit list could hide the extra start without re-encoding.
+- `av_write_frame` takes the buffer's data as is (non-refcounted packet, no copy); the packets are already in order, so no interleaving is needed for a single track.
+- Still one allocation and copy per packet when it enters the buffer (rsmpeg allocates an `AVPacket` per packet as well): to remove in the pipeline with refcounted FFmpeg buffers or a slab (performance.md §2.2).
+
+## Limits
+
+- Video only: audio tracks and their interleaving come with spike 4.
+- Desktop content: the buffer and the remux do not depend on the content at a constant bitrate, but the save time was not measured while a game loads the SSD.

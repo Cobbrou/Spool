@@ -6,6 +6,9 @@
 //! frame arrived) into an NV12 frame of FFmpeg's D3D11 frame pool with
 //! `ID3D11VideoProcessor`, hands it to the encoder (`h264_nvenc`, `h264_amf`
 //! directly, `h264_qsv` through a mapped QSV frame) and muxes the packets.
+//!
+//! Spike 3: with `--buffer`, the packets go into a [`ReplayBuffer`] instead of
+//! a file, and the `mux-writer` thread of [`super::clip`] saves clips from it.
 
 use std::collections::HashMap;
 use std::ffi::{CString, c_void};
@@ -23,6 +26,7 @@ use rsmpeg::avformat::AVFormatContextOutput;
 use rsmpeg::avutil::{AVDictionary, AVFrame, AVHWDeviceContext, AVHWFramesContext, ra};
 use rsmpeg::error::RsmpegError;
 use rsmpeg::ffi;
+use spool_buffer::{Packet, ReplayBuffer};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_RENDER_TARGET, D3D11_TEX2D_ARRAY_VPOV, D3D11_TEX2D_VPIV,
     D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE, D3D11_VIDEO_PROCESSOR_COLOR_SPACE,
@@ -69,9 +73,14 @@ pub struct Settings {
     pub bitrate: i64,
     pub width: u32,
     pub height: u32,
+    /// Spike 3: packets go into this buffer, not into `output`.
+    pub buffer: Option<Arc<Mutex<ReplayBuffer>>>,
 }
 
+#[derive(Default)]
 pub struct Stats {
+    /// Spike 3: time to lock the replay buffer and push a packet.
+    pub push_us: Vec<f64>,
     pub ticks: u64,
     pub skipped_ticks: u64,
     pub no_frame_ticks: u64,
@@ -82,19 +91,24 @@ pub struct Stats {
     pub duration: Duration,
 }
 
-/// Starts the encode thread; returns once the encoder is open (or failed to open).
+/// Starts the encode thread; returns once the encoder is open (or failed to
+/// open), with the stream parameters and time base needed to remux its packets.
 pub fn spawn(
     state: Arc<Mutex<State>>,
     stop: Arc<AtomicBool>,
     settings: Settings,
-) -> Result<JoinHandle<Result<Stats>>> {
+) -> Result<(
+    JoinHandle<Result<Stats>>,
+    AVCodecParameters,
+    ffi::AVRational,
+)> {
     let (ready_tx, ready_rx) = mpsc::channel();
     let handle = std::thread::Builder::new()
         .name("encode-video".into())
         .spawn(move || {
             let mut encoder = match Encoder::open(&state, &settings) {
                 Ok(encoder) => {
-                    let _ = ready_tx.send(Ok(()));
+                    let _ = ready_tx.send(Ok((encoder.codecpar.clone(), encoder.codec.time_base)));
                     encoder
                 }
                 Err(e) => {
@@ -104,10 +118,10 @@ pub fn spawn(
             };
             encoder.run(&state, &stop, settings.fps)
         })?;
-    ready_rx
+    let (codecpar, time_base) = ready_rx
         .recv()
         .context("encode thread exited during setup")??;
-    Ok(handle)
+    Ok((handle, codecpar, time_base))
 }
 
 struct Encoder {
@@ -119,8 +133,11 @@ struct Encoder {
     /// Set for QSV: D3D11 frames are mapped into this derived QSV frame pool.
     qsv_frames: Option<AVHWFramesContext>,
     codec: AVCodecContext,
-    output: AVFormatContextOutput,
-    stream_time_base: ffi::AVRational,
+    codecpar: AVCodecParameters,
+    /// Continuous file (spike 2) and its stream time base, or none when the
+    /// packets go into the replay buffer (spike 3).
+    output: Option<(AVFormatContextOutput, ffi::AVRational)>,
+    buffer: Option<Arc<Mutex<ReplayBuffer>>>,
     /// One output view per surface of FFmpeg's texture array.
     output_views: HashMap<(usize, isize), ID3D11VideoProcessorOutputView>,
     /// Input view of the latest captured texture (recreated when it changes).
@@ -195,10 +212,6 @@ impl Encoder {
             None
         };
 
-        let output_path = CString::new(s.output.as_str())?;
-        let output = AVFormatContextOutput::create(&output_path)
-            .with_context(|| format!("cannot create {}", s.output))?;
-
         let name = CString::new(s.encoder.as_str())?;
         let codec_def = AVCodec::find_encoder_by_name(&name)
             .with_context(|| format!("FFmpeg has no encoder named {}", s.encoder))?;
@@ -226,9 +239,9 @@ impl Encoder {
             (*c).color_primaries = ffi::AVCOL_PRI_BT709;
             (*c).color_trc = ffi::AVCOL_TRC_BT709;
             (*c).color_range = ffi::AVCOL_RANGE_MPEG;
-            if output.oformat().flags & ffi::AVFMT_GLOBALHEADER as i32 != 0 {
-                (*c).flags |= ffi::AV_CODEC_FLAG_GLOBAL_HEADER as i32;
-            }
+            // SPS/PPS in extradata: MP4 and MKV need it, and clips remuxed from
+            // the buffer get it from the stream parameters.
+            (*c).flags |= ffi::AV_CODEC_FLAG_GLOBAL_HEADER as i32;
         }
         codec.set_hw_frames_ctx(qsv_frames.clone().unwrap_or_else(|| d3d_frames.clone()));
 
@@ -245,17 +258,25 @@ impl Encoder {
             .open(Some(options))
             .with_context(|| format!("cannot open encoder {}", s.encoder))?;
 
-        let mut output = output;
-        {
-            let mut stream = output.new_stream();
-            let mut par = AVCodecParameters::new();
-            par.from_context(&codec);
-            stream.set_codecpar(par);
-            stream.set_time_base(codec.time_base);
-        }
-        let mut header_options = Some(AVDictionary::new(c"movflags", c"+faststart", 0));
-        output.write_header(&mut header_options)?;
-        let stream_time_base = output.streams()[0].time_base;
+        let mut codecpar = AVCodecParameters::new();
+        codecpar.from_context(&codec);
+        let output = match s.buffer {
+            Some(_) => None,
+            None => {
+                let output_path = CString::new(s.output.as_str())?;
+                let mut output = AVFormatContextOutput::create(&output_path)
+                    .with_context(|| format!("cannot create {}", s.output))?;
+                {
+                    let mut stream = output.new_stream();
+                    stream.set_codecpar(codecpar.clone());
+                    stream.set_time_base(codec.time_base);
+                }
+                let mut header_options = Some(AVDictionary::new(c"movflags", c"+faststart", 0));
+                output.write_header(&mut header_options)?;
+                let stream_time_base = output.streams()[0].time_base;
+                Some((output, stream_time_base))
+            }
+        };
 
         // GPU colour conversion BGRA (full range) -> NV12 (BT.709, limited range).
         let video_device: ID3D11VideoDevice = device.cast()?;
@@ -298,19 +319,15 @@ impl Encoder {
             d3d_frames,
             qsv_frames,
             codec,
+            codecpar,
             output,
-            stream_time_base,
+            buffer: s.buffer.clone(),
             output_views: HashMap::new(),
             input_view: None,
             stats: Stats {
-                ticks: 0,
-                skipped_ticks: 0,
-                no_frame_ticks: 0,
                 tick_us: Vec::with_capacity(1 << 16),
-                packets: 0,
-                keyframes: 0,
-                bytes: 0,
-                duration: Duration::ZERO,
+                push_us: Vec::with_capacity(1 << 16),
+                ..Stats::default()
             },
         })
     }
@@ -348,20 +365,10 @@ impl Encoder {
 
         self.codec.send_frame(None)?;
         self.drain()?;
-        self.output.write_trailer()?;
-        Ok(std::mem::replace(
-            &mut self.stats,
-            Stats {
-                ticks: 0,
-                skipped_ticks: 0,
-                no_frame_ticks: 0,
-                tick_us: Vec::new(),
-                packets: 0,
-                keyframes: 0,
-                bytes: 0,
-                duration: Duration::ZERO,
-            },
-        ))
+        if let Some((output, _)) = &mut self.output {
+            output.write_trailer()?;
+        }
+        Ok(std::mem::take(&mut self.stats))
     }
 
     /// Converts the latest captured frame into a pool surface and encodes it.
@@ -490,14 +497,43 @@ impl Encoder {
         loop {
             match self.codec.receive_packet() {
                 Ok(mut packet) => {
-                    packet.rescale_ts(self.codec.time_base, self.stream_time_base);
-                    packet.set_stream_index(0);
+                    let keyframe = packet.flags & ffi::AV_PKT_FLAG_KEY as i32 != 0;
                     self.stats.packets += 1;
                     self.stats.bytes += packet.size as u64;
-                    if packet.flags & ffi::AV_PKT_FLAG_KEY as i32 != 0 {
-                        self.stats.keyframes += 1;
+                    self.stats.keyframes += u64::from(keyframe);
+                    if let Some(buffer) = &self.buffer
+                        && !packet.data.is_null()
+                        && packet.size > 0
+                    {
+                        // ponytail: one allocation and copy per packet; the
+                        // pipeline will keep FFmpeg's refcounted buffer or use a
+                        // slab (architecture §2.3).
+                        // SAFETY: `data` points to `size` bytes owned by the packet.
+                        let data = unsafe {
+                            std::slice::from_raw_parts(packet.data, packet.size as usize)
+                        };
+                        let packet = Packet {
+                            pts: packet.pts,
+                            dts: packet.dts,
+                            // Constant frame rate: one tick of the codec time base.
+                            duration: packet.duration.max(1),
+                            keyframe,
+                            data: data.into(),
+                        };
+                        let start = Instant::now();
+                        buffer
+                            .lock()
+                            .map_err(|_| anyhow!("buffer poisoned"))?
+                            .push(packet);
+                        if self.stats.push_us.len() < self.stats.push_us.capacity() {
+                            self.stats.push_us.push(start.elapsed().as_secs_f64() * 1e6);
+                        }
                     }
-                    self.output.interleaved_write_frame(&mut packet)?;
+                    if let Some((output, stream_time_base)) = &mut self.output {
+                        packet.rescale_ts(self.codec.time_base, *stream_time_base);
+                        packet.set_stream_index(0);
+                        output.interleaved_write_frame(&mut packet)?;
+                    }
                 }
                 Err(RsmpegError::EncoderDrainError | RsmpegError::EncoderFlushedError) => {
                     return Ok(());

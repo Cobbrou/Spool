@@ -1,4 +1,4 @@
-//! Phase 0, spike 1: Windows.Graphics.Capture -> D3D11 texture, per-frame cost.
+//! Phase 0, spikes 1-3: Windows.Graphics.Capture -> D3D11 texture -> encoder -> replay buffer.
 //!
 //! Captures a monitor (or a window) through WGC on a free-threaded frame pool,
 //! copies each frame GPU-to-GPU into a texture we own (what the pipeline will
@@ -19,6 +19,8 @@ fn main() -> anyhow::Result<()> {
 
 #[cfg(windows)]
 mod imp {
+    #[cfg(feature = "encode")]
+    mod clip;
     #[cfg(feature = "encode")]
     mod encode;
 
@@ -62,6 +64,11 @@ mod imp {
         min_interval_us: Option<i64>,
         /// Number of buffers of the WGC frame pool.
         pool: i32,
+        /// Spike 3: replay buffer length (s); clips are saved from it instead
+        /// of writing `output` continuously.
+        buffer_secs: Option<u32>,
+        clip_secs: u32,
+        save_every_secs: u64,
     }
 
     fn parse_args() -> Result<Args> {
@@ -75,6 +82,9 @@ mod imp {
             bitrate_mbps: 20,
             min_interval_us: None,
             pool: 2,
+            buffer_secs: None,
+            clip_secs: 30,
+            save_every_secs: 20,
         };
         let mut it = std::env::args().skip(1);
         while let Some(flag) = it.next() {
@@ -90,12 +100,19 @@ mod imp {
                 "--monitor" => args.window = None,
                 "--min-interval-us" => args.min_interval_us = Some(value()?.parse()?),
                 "--pool" => args.pool = value()?.parse()?,
+                "--buffer" => args.buffer_secs = Some(value()?.parse()?),
+                "--clip" => args.clip_secs = value()?.parse()?,
+                "--save-every" => args.save_every_secs = value()?.parse()?,
                 _ => bail!(
                     "unknown argument {flag}\nusage: spike-wgc [--seconds N] [--adapter I] [--window \"exact title\"] \
                      [--monitor] [--min-interval-us N] [--pool N] \
-                     [--encode h264_nvenc|h264_qsv|h264_amf [--output spike.mp4] [--fps 60] [--bitrate 20]]"
+                     [--encode h264_nvenc|h264_qsv|h264_amf [--output spike.mp4] [--fps 60] [--bitrate 20] \
+                     [--buffer SECS [--clip 30] [--save-every 20]]]"
                 ),
             }
+        }
+        if args.buffer_secs.is_some() && args.encode.is_none() {
+            bail!("--buffer needs --encode");
         }
         if args.encode.is_some() && cfg!(not(feature = "encode")) {
             bail!(
@@ -305,16 +322,46 @@ mod imp {
                     // NV12 needs even dimensions.
                     width: size.Width as u32 & !1,
                     height: size.Height as u32 & !1,
+                    // Codec time base 1/fps: one tick per frame.
+                    buffer: args.buffer_secs.map(|secs| {
+                        Arc::new(Mutex::new(spool_buffer::ReplayBuffer::new(
+                            i64::from(secs * args.fps),
+                            usize::MAX,
+                        )))
+                    }),
+                };
+                let buffer = settings.buffer.clone();
+                let target = match args.buffer_secs {
+                    Some(secs) => format!(
+                        "{secs} s buffer, {} s clip every {} s",
+                        args.clip_secs, args.save_every_secs
+                    ),
+                    None => args.output.clone(),
                 };
                 println!(
-                    "encoding with {name}: {}x{} @ {} fps, {} Mb/s CBR -> {}",
-                    settings.width, settings.height, args.fps, args.bitrate_mbps, args.output
+                    "encoding with {name}: {}x{} @ {} fps, {} Mb/s CBR -> {target}",
+                    settings.width, settings.height, args.fps, args.bitrate_mbps
                 );
-                Some(encode::spawn(
-                    Arc::clone(&state),
-                    Arc::clone(&stop),
-                    settings,
-                )?)
+                let (handle, codecpar, time_base) =
+                    encode::spawn(Arc::clone(&state), Arc::clone(&stop), settings)?;
+                let saver = match buffer {
+                    Some(buffer) => Some((
+                        Arc::clone(&buffer),
+                        clip::spawn(
+                            buffer,
+                            Arc::clone(&stop),
+                            clip::Settings {
+                                clip_ticks: i64::from(args.clip_secs * args.fps),
+                                every: Duration::from_secs(args.save_every_secs),
+                                prefix: args.output.trim_end_matches(".mp4").into(),
+                                codecpar,
+                                time_base,
+                            },
+                        )?,
+                    )),
+                    None => None,
+                };
+                Some((handle, saver))
             }
             None => None,
         };
@@ -325,13 +372,24 @@ mod imp {
         std::thread::sleep(Duration::from_secs(args.seconds));
         #[cfg(feature = "encode")]
         let encode_stats = match encoder {
-            Some(handle) => {
+            Some((handle, saver)) => {
                 stop.store(true, std::sync::atomic::Ordering::Relaxed);
-                Some(
-                    handle
-                        .join()
-                        .map_err(|_| anyhow::anyhow!("encode thread panicked"))??,
-                )
+                let stats = handle
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("encode thread panicked"))??;
+                let saves = match saver {
+                    Some((buffer, saver)) => {
+                        let saves = saver
+                            .join()
+                            .map_err(|_| anyhow::anyhow!("mux-writer thread panicked"))??;
+                        let buffer = buffer
+                            .lock()
+                            .map_err(|_| anyhow::anyhow!("buffer poisoned"))?;
+                        Some((saves, buffer.bytes(), buffer.duration()))
+                    }
+                    None => None,
+                };
+                Some((stats, saves))
             }
             None => None,
         };
@@ -345,8 +403,11 @@ mod imp {
             .map_err(|_| anyhow::anyhow!("frame callback panicked"))?;
         report(&s, wall, cpu);
         #[cfg(feature = "encode")]
-        if let Some(e) = encode_stats {
+        if let Some((e, saves)) = encode_stats {
             report_encode(&e, &args);
+            if let Some((saves, bytes, ticks)) = saves {
+                report_buffer(&e, &saves, bytes, ticks, &args);
+            }
         }
         Ok(())
     }
@@ -382,7 +443,40 @@ mod imp {
             e.bytes as f64 / 1e6,
             e.bytes as f64 * 8.0 / secs / 1e6
         );
-        println!("output:                {}", args.output);
+        if args.buffer_secs.is_none() {
+            println!("output:                {}", args.output);
+        }
+    }
+
+    #[cfg(feature = "encode")]
+    fn report_buffer(
+        e: &encode::Stats,
+        saves: &[clip::Save],
+        bytes: usize,
+        ticks: i64,
+        args: &Args,
+    ) {
+        println!("--- replay buffer");
+        println!(
+            "held at the end:       {:.1} s, {:.1} MB",
+            ticks as f64 / f64::from(args.fps),
+            bytes as f64 / 1e6
+        );
+        println!(
+            "push (us):             {}  (lock + push)",
+            percentiles(&e.push_us)
+        );
+        for s in saves {
+            println!(
+                "saved {}: {:.2} s, {} packets, {:.1} MB, lock {:.0} us, remux + fsync + rename {:.1} ms",
+                s.path,
+                s.seconds,
+                s.packets,
+                s.bytes as f64 / 1e6,
+                s.lock_us,
+                s.write_ms
+            );
+        }
     }
     /// Kernel + user CPU time of this process.
     fn process_cpu() -> Result<Duration> {
