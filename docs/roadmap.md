@@ -71,7 +71,7 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 
 ## Phase 1 — MVP "Instant Replay" (`v0.1`)
 
-**Status**: 🚧 in progress. Every scope feature has landed; left: the capture cost, the installer's first release run, the release and the exit criteria.
+**Status**: 🚧 in progress. Every scope feature has landed and `v0.1.0-alpha.1` is out; left: the capture cost, the exit criteria and the release.
 
 **Goal**: the product's core. Install, play, press a key, get a clip. Windows only, no graphical UI (tray + config + CLI).
 
@@ -123,13 +123,13 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 
 ### Deliverables
 - [x] `spoold` (daemon + tray icon) and `spool` (CLI)
-- [ ] Windows installer (unsigned at first), built and attached to the GitHub Release by the release workflow, with the `latest.json` update manifest: [`tools/installer.nsi`](../tools/installer.nsi) ([ADR-0014](./adr/0014-phase-1-nsis-installer.md)) installs, runs and uninstalls cleanly when built locally; the workflow job has not run yet (first run: the first tag)
+- [x] Windows installer (unsigned at first), built and attached to the GitHub Release by the release workflow, with the `latest.json` update manifest: [`tools/installer.nsi`](../tools/installer.nsi) ([ADR-0014](./adr/0014-phase-1-nsis-installer.md)), first published with `v0.1.0-alpha.1`
 - [ ] Release `v0.1.0` ([ADR-0010](./adr/0010-versioning-and-releases.md))
 
 ### Exit criteria
 - [ ] Budgets in [performance.md](./performance.md) met on the reference setup (FPS impact < 2 % with every frame of a 60 fps clip captured, no duplicates; 60 s save < 1 s).
 - [ ] Tested on NVIDIA and Intel GPUs.
-- [ ] 8 h endurance test with no leak and no corrupted clip.
+- [ ] 8 h endurance test with no leak and no corrupted clip ([`tools/endurance.ps1`](../tools/endurance.ps1)).
 - [ ] Works on at least 5 popular games, including 2 with kernel-level anti-cheat.
 
 ### Field validation
