@@ -2,8 +2,8 @@
 //! as a PNG by the Windows Imaging Component
 //! ([ADR-0017](../../docs/adr/0017-screenshots.md)).
 //!
-//! The only GPU → CPU copy of a frame in Spool: one per screenshot, asked for
-//! by the user, never per frame (`docs/performance.md`).
+//! The only GPU → CPU copy of a captured frame in Spool: one per screenshot,
+//! asked for by the user, never per frame (`docs/performance.md`).
 
 use std::fs::{self, OpenOptions};
 use std::path::Path;
@@ -17,14 +17,15 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 use windows::Win32::Graphics::Dxgi::DXGI_ERROR_WAS_STILL_DRAWING;
 use windows::Win32::Graphics::Imaging::{
-    CLSID_WICImagingFactory, GUID_ContainerFormatPng, GUID_WICPixelFormat24bppBGR,
-    GUID_WICPixelFormat32bppBGR, IWICImagingFactory, WICBitmapEncoderNoCache,
+    CLSID_WICImagingFactory, GUID_ContainerFormatJpeg, GUID_ContainerFormatPng,
+    GUID_WICPixelFormat24bppBGR, GUID_WICPixelFormat32bppBGR, IWICImagingFactory,
+    WICBitmapEncoderNoCache,
 };
 use windows::Win32::System::Com::StructuredStorage::IPropertyBag2;
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
 };
-use windows::core::{HSTRING, Interface};
+use windows::core::{GUID, HSTRING, Interface};
 
 use crate::d3d11::GpuError;
 
@@ -141,14 +142,26 @@ impl Image {
     /// window capture has none worth keeping), atomically: a `.part` file,
     /// flushed to disk, then renamed.
     pub fn save_png(&self, path: &Path) -> Result<(), GpuError> {
+        self.save(path, &GUID_ContainerFormatPng)
+    }
+
+    /// Writes the image to `path` as a JPEG (WIC's default quality, 0.9),
+    /// atomically like [`Image::save_png`]: thumbnails (LIB-03).
+    pub fn save_jpeg(&self, path: &Path) -> Result<(), GpuError> {
+        self.save(path, &GUID_ContainerFormatJpeg)
+    }
+
+    fn save(&self, path: &Path, container: &GUID) -> Result<(), GpuError> {
         let mut part = path.as_os_str().to_owned();
         part.push(".part");
         // SAFETY: COM on this thread, released below if this call took it.
         let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-        let written = self.encode(Path::new(&part)).map_err(|e| GpuError::Write {
-            path: path.to_owned(),
-            source: std::io::Error::other(e),
-        });
+        let written = self
+            .encode(Path::new(&part), container)
+            .map_err(|e| GpuError::Write {
+                path: path.to_owned(),
+                source: std::io::Error::other(e),
+            });
         if com.is_ok() {
             // SAFETY: balances the successful CoInitializeEx above, once
             // every COM object of `encode` is released.
@@ -171,7 +184,7 @@ impl Image {
         synced
     }
 
-    fn encode(&self, path: &Path) -> windows::core::Result<()> {
+    fn encode(&self, path: &Path, container: &GUID) -> windows::core::Result<()> {
         let stride = self.width * 4;
         // SAFETY: plain WIC calls; `self.bgra` holds `height` rows of
         // `stride` bytes and outlives the bitmap, which WIC copies from at
@@ -188,7 +201,7 @@ impl Image {
             )?;
             let stream = factory.CreateStream()?;
             stream.InitializeFromFilename(&HSTRING::from(path.as_os_str()), GENERIC_WRITE.0)?;
-            let encoder = factory.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
+            let encoder = factory.CreateEncoder(container, std::ptr::null())?;
             encoder.Initialize(&stream, WICBitmapEncoderNoCache)?;
             let mut frame = None;
             encoder.CreateNewFrame(&mut frame, std::ptr::null_mut())?;

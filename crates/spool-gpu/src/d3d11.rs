@@ -37,6 +37,13 @@ pub enum GpuError {
         path: std::path::PathBuf,
         source: std::io::Error,
     },
+    #[error("cannot decode {path}: {source}")]
+    Decode {
+        path: std::path::PathBuf,
+        source: windows::core::Error,
+    },
+    #[error("{0} has no video frame")]
+    NoFrame(std::path::PathBuf),
 }
 
 /// A D3D11 device on the adapter at `adapter` (DXGI enumeration order), with

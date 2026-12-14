@@ -51,7 +51,7 @@ flowchart LR
 ```
 
 Rules:
-- **Zero-copy**: the captured texture never leaves GPU memory. The one exception is a screenshot (LIB-09): one frame copied to a staging texture on request, read and written as a PNG off the `encode-video` thread ([ADR-0017](./adr/0017-screenshots.md)). Conversion is done by `ID3D11VideoProcessor` (SDR) or a compute shader (HDR, tone-mapping), and the encoder reads the surface directly.
+- **Zero-copy**: the captured texture never leaves GPU memory. The one exception is a screenshot (LIB-09): one frame copied to a staging texture on request, read and written as a PNG off the `encode-video` thread ([ADR-0017](./adr/0017-screenshots.md)). Thumbnails (LIB-03) do not touch the capture: they decode saved clips ([ADR-0018](./adr/0018-thumbnails.md)). Conversion is done by `ID3D11VideoProcessor` (SDR) or a compute shader (HDR, tone-mapping), and the encoder reads the surface directly.
 - **A single encoding session** for the buffer; manual recording and the buffer share the same encoded stream when settings match.
 - **Constant frame rate**: we encode at a fixed FPS (duplicating the last frame if the game presents no new one), which simplifies muxing and A/V sync. VFR option to be studied.
 - **Timestamps**: every source (video, audio) is stamped on the same monotonic clock (QPC on Windows).
@@ -123,6 +123,7 @@ The critical path uses **no** async runtime: dedicated threads communicate throu
 | `controller` | Owns the pipeline, runs saves and status requests one at a time, plays the "clip saved" sound and shows its toast | Normal |
 | `ipc`, `ipc-client` | Accepts local connections, one blocking thread per client (until the event stream needs `tokio`) | Normal |
 | `updates` | Checks for a newer Spool when asked, and daily if the user opted in (a blocking `reqwest` request: nothing else needs `tokio` yet) | Normal |
+| `thumbnails` | Makes the missing clip thumbnails (LIB-03) at start and after each clip: Media Foundation decodes on the GPU, WIC writes a JPEG | Normal |
 | `tokio` runtime | Game detection, sync | Normal / low |
 
 Principles:
@@ -139,7 +140,7 @@ spool/
 │   ├── spool-core/            # shared types, config, errors, clock, IDs
 │   ├── spool-capture/         # VideoSource trait + backends (wgc, dxgi, pipewire…)
 │   ├── spool-audio/           # AudioSource trait + backends (wasapi, pipewire…)
-│   ├── spool-gpu/             # GPU color conversion / scaling (D3D11, Vulkan)
+│   ├── spool-gpu/             # GPU color conversion / scaling (D3D11, Vulkan), screenshots, thumbnails
 │   ├── spool-encode/          # VideoEncoder/AudioEncoder traits + backends (ffmpeg, native)
 │   ├── spool-buffer/          # replay buffer (RAM and disk), keyframe index
 │   ├── spool-mux/             # MP4/MKV writing, remux, lossless trim
@@ -216,7 +217,7 @@ Implemented: `SaveClip`, `SaveScreenshot`, `GetStatus`, `CheckUpdate` (`spool cl
 | Database | `%LOCALAPPDATA%\Spool\library.db` | `~/.local/share/spool/library.db` |
 | Clips (default) | `%USERPROFILE%\Videos\Spool\` | `~/Videos/Spool/` |
 | Logs | `%LOCALAPPDATA%\Spool\logs\` | `~/.local/state/spool/logs/` |
-| Cache (thumbnails) | `%LOCALAPPDATA%\Spool\cache\` | `~/.cache/spool/` |
+| Cache (thumbnails, `<clip id>.jpg`) | `%LOCALAPPDATA%\Spool\cache\thumbnails\` | `~/.cache/spool/thumbnails/` |
 
 ### 7.2 Clip layout
 
@@ -225,8 +226,7 @@ Spool/
 └── Counter-Strike 2/
     └── 2026-12/
         ├── 2026-12-12_21-04-33_cs2.mp4
-        ├── 2026-12-12_21-04-33_cs2.spool.json
-        └── 2026-12-12_21-04-33_cs2.jpg        # thumbnail (optional)
+        └── 2026-12-12_21-04-33_cs2.spool.json
 ```
 
 ### 7.3 JSON sidecar (portable source of truth)
@@ -252,7 +252,7 @@ Spool/
 
 `id` is a ULID, `created_at` is UTC, and `audio_tracks` follows the clip's track order. `kind` is `clip` (the default, absent from older sidecars) or `screenshot` (LIB-09). Fields arrive with their feature, without a new schema: `sha256` with phase 3 sync, `markers` with game events, `hdr` with HDR capture, `steam_app_id` with game detection.
 
-The SQLite database (`library.db`) is a **cache/index**: one row per clip, plus the whole sidecar. The daemon rebuilds it from the sidecars whenever it is empty (LIB-01); rebuilding from remote storage is LIB-08. Tags and favorites (LIB-06) change the sidecar first, then the index: `spool tag`, `untag`, `favorite` and `unfavorite` do it without the daemon, and only touch an index the daemon has created. Several processes write the index, each waiting up to 5 s for another's write. `Library::list` sorts and filters it (LIB-05) with SQL, comparing game names and tags case-insensitively through a `fold()` function registered on each connection; `spool list` prints the result. Screenshots (LIB-09) are PNG files with the same sidecar, `"kind": "screenshot"` ([ADR-0017](./adr/0017-screenshots.md)). Retention (LIB-07) deletes clips through the index: the clip, its sidecar, then its row.
+The SQLite database (`library.db`) is a **cache/index**: one row per clip, plus the whole sidecar. The daemon rebuilds it from the sidecars whenever it is empty (LIB-01); rebuilding from remote storage is LIB-08. Tags and favorites (LIB-06) change the sidecar first, then the index: `spool tag`, `untag`, `favorite` and `unfavorite` do it without the daemon, and only touch an index the daemon has created. Several processes write the index, each waiting up to 5 s for another's write. `Library::list` sorts and filters it (LIB-05) with SQL, comparing game names and tags case-insensitively through a `fold()` function registered on each connection; `spool list` prints the result. Screenshots (LIB-09) are PNG files with the same sidecar, `"kind": "screenshot"` ([ADR-0017](./adr/0017-screenshots.md)). Retention (LIB-07) deletes clips through the index: the clip, its sidecar, then its row. Thumbnails (LIB-03) are not next to the clip but in the local cache, one JPEG per clip ID, made and pruned against the index by `Library::update_thumbnails` ([ADR-0018](./adr/0018-thumbnails.md)).
 
 ### 7.4 Configuration
 
@@ -271,6 +271,7 @@ Decided in [ADR-0009](./adr/0009-technology-stack.md). Summary:
 | Video capture | Windows.Graphics.Capture, DXGI Desktop Duplication fallback | [ADR-0006](./adr/0006-no-injection.md) |
 | GPU conversion | `ID3D11VideoProcessor` (SDR), HLSL compute shaders (HDR / tone-mapping) | — |
 | Encoding & muxing | FFmpeg 7+ (libavcodec/libavformat) via `rsmpeg`, dynamically linked, GPL build with x264 for software fallback | [ADR-0004](./adr/0004-ffmpeg-first-encoding.md) |
+| Thumbnails | Media Foundation source reader (DXVA decoding) + WIC JPEG, through `windows`; FFmpeg on Linux/macOS later | [ADR-0018](./adr/0018-thumbnails.md) |
 | Audio capture | WASAPI directly through `windows` (loopback, process loopback, microphone) | — |
 | Resampling | `rubato` | — |
 | Audio codecs | AAC (FFmpeg native encoder) by default, Opus (libopus) optional | — |

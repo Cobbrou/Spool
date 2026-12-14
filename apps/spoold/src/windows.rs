@@ -1,7 +1,8 @@
 //! The daemon on Windows: the controller thread owns the pipeline and runs
 //! every request; the main thread runs the tray icon and the hotkey, the
 //! `ipc` thread the requests of `spool` and, later, the UI; the `updates`
-//! thread checks for a newer Spool (UX-14).
+//! thread checks for a newer Spool (UX-14), the `thumbnails` thread makes
+//! the clips' thumbnails (LIB-03).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -14,8 +15,11 @@ use jiff::{Timestamp, ZonedDateTime};
 use spool_core::config::{self, Config, LocalRetention};
 use spool_core::paths;
 use spool_gpu::adapters::adapters;
+use spool_gpu::thumbnail::Thumbnailer;
 use spool_ipc::{Request, Response, Server, Status};
-use spool_library::{AudioTrack, Game, Kind, Library, SCHEMA, Sidecar, Video, new_id};
+use spool_library::{
+    AudioTrack, Game, Kind, Library, SCHEMA, Sidecar, THUMBNAIL_WIDTH, Video, new_id,
+};
 use spool_pipeline::{
     AudioSource, CaptureBackend, Pipeline, PipelineError, RateControl, VideoSettings,
 };
@@ -235,6 +239,16 @@ fn control(
     info!("replay buffer on: {buffer_secs} s");
     let library = open_library(folder);
     retain(library.as_ref(), retention);
+    // Rings the `thumbnails` thread; it stops once this is dropped.
+    let (thumbnails, wake) = mpsc::sync_channel(1);
+    let adapter = config.adapter;
+    if library.is_some()
+        && let Err(e) = thread::Builder::new()
+            .name("thumbnails".into())
+            .spawn(move || make_thumbnails(adapter, &wake))
+    {
+        warn!("no thumbnails: {e}");
+    }
     let counters = tracing::enabled!(Level::DEBUG);
     let (mut next, mut last) = (Instant::now() + COUNTERS_EVERY, [0; 3]);
     loop {
@@ -269,6 +283,8 @@ fn control(
                         });
                         notifier.clip_saved(&path, length);
                         retain(library.as_ref(), retention);
+                        // Full: a pass is already due, which sees this clip.
+                        let _ = thumbnails.try_send(());
                         Response::ClipSaved {
                             path,
                             duration_ms: u64::try_from(length.as_millis()).unwrap_or(u64::MAX),
@@ -412,6 +428,49 @@ fn retain(library: Option<&Library>, rules: &LocalRetention) {
         && let Err(e) = library.apply_retention(rules, Timestamp::now())
     {
         warn!("retention: {e}");
+    }
+}
+
+/// The `thumbnails` thread (LIB-03): makes the clips' missing thumbnails at
+/// start, then each time `wake` rings, until the controller stops. Its own
+/// index connection, its own decoder: the controller never waits for it.
+// ponytail: normal priority; the decoding runs on the GPU. Lower it if a
+// pass ever shows in the FPS measurements.
+fn make_thumbnails(adapter: u32, wake: &Receiver<()>) {
+    let (Some(db), Some(dir)) = (paths::library_db(), paths::thumbnails_dir()) else {
+        warn!("cannot find the local application data folder: no thumbnails");
+        return;
+    };
+    let library = match Library::open(&db) {
+        Ok(library) => library,
+        Err(e) => {
+            warn!("{e}: no thumbnails");
+            return;
+        }
+    };
+    let thumbnailer = match Thumbnailer::new(adapter) {
+        Ok(thumbnailer) => thumbnailer,
+        Err(e) => {
+            warn!("cannot decode clips: {e}; no thumbnails");
+            return;
+        }
+    };
+    loop {
+        let made = library.update_thumbnails(&dir, |clip, path| {
+            // The middle of the clip: past the run-up to what was clipped.
+            let middle = Duration::from_millis(clip.sidecar.duration_ms / 2);
+            thumbnailer
+                .save(&clip.path, middle, THUMBNAIL_WIDTH, path)
+                .map(drop)
+        });
+        match made {
+            Ok(0) => {}
+            Ok(made) => debug!("{made} thumbnails made"),
+            Err(e) => warn!("thumbnails: {e}"),
+        }
+        if wake.recv().is_err() {
+            break;
+        }
     }
 }
 

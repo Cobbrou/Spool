@@ -623,6 +623,15 @@ mod tests {
         // Cut on the keyframe (1 s GOP) at or before 2 s back.
         assert!((2.0..3.1).contains(&length.as_secs_f64()), "{length:?}");
 
+        // LIB-03: the thumbnail of the clip's middle, 720p scaled to 480 wide.
+        let thumbnailer = spool_gpu::thumbnail::Thumbnailer::new(0).unwrap();
+        let thumbnail = dir.join("clip.jpg");
+        let start = std::time::Instant::now();
+        let size = thumbnailer.save(&path, length / 2, 480, &thumbnail);
+        println!("thumbnail: {:?}", start.elapsed());
+        assert_eq!(size.unwrap(), (480, 270));
+        assert!(std::fs::metadata(&thumbnail).unwrap().len() > 0);
+
         let mut input =
             AVFormatContextInput::open(&CString::new(path.to_str().unwrap()).unwrap()).unwrap();
         assert_eq!(input.streams().len(), 2);
