@@ -145,7 +145,7 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 **Goal**: a real application people want to open.
 
 ### Scope
-- [ ] `spool-app` application (Tauri + Svelte): library with search/filters/sorting/tags/favorites, game icons and cover art, player with visual trim bar and inspector, live daemon controls, settings editor, first-run wizard with GPU/encoder probing, themes, reactive EN/FR i18n and signed in-app updater done ([`apps/spool-app`](../apps/spool-app/README.md)); installer bundling to come
+- [x] `spool-app` application (Tauri + Svelte): library with search/filters/sorting/tags/favorites and progressive rendering for 5,000+ clips, game icons and cover art, player with visual trim bar and inspector, live daemon controls, settings editor, first-run wizard with GPU/encoder probing, themes, reactive EN/FR i18n, signed in-app updater and NSIS installer bundling ([`apps/spool-app`](../apps/spool-app/README.md), [`tools/installer.nsi`](../tools/installer.nsi))
 - [x] LIB-01 — SQLite clip index, rebuilt from the sidecars when empty
 - [x] LIB-02 — JSON sidecar next to each clip
 - [x] LIB-05 — Sort, filter and search the index by game, date, duration, tags and favorites, with `spool list` until the UI exists; filtering by location waits for phase 3 storage

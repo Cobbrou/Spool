@@ -129,6 +129,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
 
       # And its source, which every release attaches (GPL, ADR-0015).
       - name: Fetch FFmpeg
@@ -138,6 +141,13 @@ jobs:
 
       - name: Build spoold and spool
         run: cargo build --release --locked -p spoold -p spool-cli
+
+      - name: Build spool-app
+        run: |
+          corepack enable pnpm
+          pnpm --dir apps/spool-app install --frozen-lockfile
+          pnpm --dir apps/spool-app build
+          cargo build --release --locked --manifest-path apps/spool-app/src-tauri/Cargo.toml
 
       - name: Build the installer
         run: |

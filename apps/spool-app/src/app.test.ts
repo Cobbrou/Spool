@@ -122,3 +122,36 @@ test('countGames and countTags aggregate case-insensitively', () => {
     { name: 'win', count: 1 },
   ]);
 });
+
+test('filterAndSort and facet counts stay fast with 5,000 clips (Phase 2 exit criterion)', () => {
+  const games = ['Valorant', 'Counter-Strike 2', 'Elden Ring', 'Hades II', 'Apex Legends'];
+  const tags = ['clutch', 'ace', 'funny', 'boss', 'win'];
+  const items: Item[] = Array.from({ length: 5000 }, (_, i) =>
+    makeItem({
+      id: `clip-${String(i).padStart(5, '0')}`,
+      game: { name: games[i % games.length] },
+      duration_ms: 10_000 + (i % 120) * 1000,
+      created_at: new Date(1_734_000_000_000 + i * 60_000).toISOString(),
+      favorite: i % 10 === 0,
+      tags: [tags[i % tags.length], tags[(i + 2) % tags.length]],
+    }),
+  );
+
+  const start = performance.now();
+  const filtered = filterAndSort(items, {
+    kind: 'clip',
+    favoritesOnly: false,
+    game: 'Valorant',
+    tag: 'clutch',
+    search: 'val',
+    sort: 'newest',
+  });
+  const gameCounts = countGames(items);
+  const tagCounts = countTags(items);
+  const elapsedMs = performance.now() - start;
+
+  expect(filtered.length).toBeGreaterThan(0);
+  expect(gameCounts).toHaveLength(5);
+  expect(tagCounts).toHaveLength(5);
+  expect(elapsedMs).toBeLessThan(250);
+});

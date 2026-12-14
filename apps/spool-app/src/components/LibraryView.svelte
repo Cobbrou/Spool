@@ -44,7 +44,36 @@
     onSelectTag: (tag: string) => void;
   } = $props();
 
+  const PAGE_SIZE = 120;
+
   let hovered = $state<string | null>(null);
+  let visibleCount = $state(PAGE_SIZE);
+  let sentinel = $state<HTMLDivElement | undefined>(undefined);
+
+  const visibleItems = $derived(items.slice(0, visibleCount));
+
+  // Reset rendered batch size when filters/sort change so switching views is instant.
+  $effect(() => {
+    // Track filter inputs.
+    void items;
+    visibleCount = PAGE_SIZE;
+  });
+
+  // Load more cards smoothly as the user scrolls near the bottom (5,000+ clips).
+  $effect(() => {
+    const el = sentinel;
+    if (!el || visibleCount >= items.length) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          visibleCount = Math.min(items.length, visibleCount + PAGE_SIZE);
+        }
+      },
+      { rootMargin: '600px' },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  });
 
   const hasFilters = $derived(
     search.trim().length > 0 || kind !== 'all' || favoritesOnly || selectedGame !== null || selectedTag !== null,
@@ -157,7 +186,7 @@
       </div>
     {:else}
       <div class="grid" role="list">
-        {#each items as item (item.id)}
+        {#each visibleItems as item (item.id)}
           <article
             class="card"
             role="listitem"
@@ -223,6 +252,9 @@
           </article>
         {/each}
       </div>
+      {#if visibleCount < items.length}
+        <div class="load-sentinel" bind:this={sentinel} aria-hidden="true"></div>
+      {/if}
     {/if}
   </div>
 </section>
