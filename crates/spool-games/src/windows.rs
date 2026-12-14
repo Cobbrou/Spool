@@ -1,0 +1,390 @@
+//! The installed games on Windows, and the `games` thread that follows the
+//! foreground window (`SetWinEventHook`, ADR-0009).
+
+use std::cell::RefCell;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use tracing::{debug, info, warn};
+use windows::Win32::Foundation::{HANDLE, HWND, STILL_ACTIVE};
+use windows::Win32::System::Registry::{
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_SZ, RegCloseKey,
+    RegEnumKeyExW, RegGetValueW, RegOpenKeyExW,
+};
+use windows::Win32::System::Threading::{
+    GetExitCodeProcess, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    QueryFullProcessImageNameW,
+};
+use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, EVENT_SYSTEM_FOREGROUND, GetForegroundWindow, GetMessageW,
+    GetWindowThreadProcessId, MSG, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+};
+use windows::core::{HSTRING, Owned, PWSTR};
+
+use crate::{Catalog, Game, Installed, epic_games, steam_games};
+
+/// A process that is not a known game reads the libraries again, at most
+/// this often: a game installed while Spool runs is found when it starts.
+// ponytail: a rescan on a miss; watch the launchers' folders if a scan ever
+// shows in the measurements.
+const RESCAN_AFTER: Duration = Duration::from_secs(60);
+
+/// The games installed by Steam, Epic, GOG and Battle.net.
+pub fn installed_games() -> Vec<Installed> {
+    let mut games = Vec::new();
+    if let Some(steam) = text(HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath") {
+        games.extend(steam_games(Path::new(&steam)));
+    }
+    if let Some(data) = std::env::var_os("ProgramData") {
+        let manifests = PathBuf::from(data).join(r"Epic\EpicGamesLauncher\Data\Manifests");
+        games.extend(epic_games(&manifests));
+    }
+    const GOG: &str = r"SOFTWARE\WOW6432Node\GOG.com\Games";
+    for id in subkeys(HKEY_LOCAL_MACHINE, GOG) {
+        let key = format!(r"{GOG}\{id}");
+        if let (Some(name), Some(dir)) = (
+            text(HKEY_LOCAL_MACHINE, &key, "gameName"),
+            text(HKEY_LOCAL_MACHINE, &key, "path"),
+        ) {
+            games.push(installed(name, dir));
+        }
+    }
+    // Battle.net keeps no list of its own: its games' uninstall entries.
+    const UNINSTALL: &str = r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall";
+    for id in subkeys(HKEY_LOCAL_MACHINE, UNINSTALL) {
+        let key = format!(r"{UNINSTALL}\{id}");
+        if text(HKEY_LOCAL_MACHINE, &key, "Publisher").as_deref() != Some("Blizzard Entertainment")
+        {
+            continue;
+        }
+        if let (Some(name), Some(dir)) = (
+            text(HKEY_LOCAL_MACHINE, &key, "DisplayName"),
+            text(HKEY_LOCAL_MACHINE, &key, "InstallLocation"),
+        ) && name != "Battle.net"
+        {
+            games.push(installed(name, dir));
+        }
+    }
+    games
+}
+
+fn installed(name: String, dir: String) -> Installed {
+    Installed {
+        name,
+        dir: dir.into(),
+        steam_app_id: None,
+    }
+}
+
+/// Follows the game the user plays: the last known game to take the
+/// foreground, while its process runs. Alt-Tab to a chat keeps it.
+pub struct Detector {
+    playing: Arc<Mutex<Option<Playing>>>,
+}
+
+struct Playing {
+    game: Game,
+    process: Process,
+}
+
+impl Detector {
+    /// Starts the `games` thread, which reads the installed games then
+    /// follows the foreground window until the process ends.
+    pub fn start() -> io::Result<Self> {
+        let playing = Arc::default();
+        let shared = Arc::clone(&playing);
+        thread::Builder::new()
+            .name("games".into())
+            .spawn(move || watch(shared))?;
+        Ok(Self { playing })
+    }
+
+    /// The game being played, if any.
+    pub fn current(&self) -> Option<Game> {
+        let mut playing = lock(&self.playing);
+        end_if_closed(&mut playing);
+        playing.as_ref().map(|playing| playing.game.clone())
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn end_if_closed(playing: &mut Option<Playing>) {
+    if let Some(ended) = playing.take_if(|playing| !playing.process.running()) {
+        info!("game ended: {}", ended.game.name);
+    }
+}
+
+/// What the foreground hook needs, owned by the `games` thread.
+struct Watch {
+    catalog: Catalog,
+    scanned: Instant,
+    playing: Arc<Mutex<Option<Playing>>>,
+}
+
+impl Watch {
+    fn scan(&mut self) {
+        self.catalog = scan();
+        self.scanned = Instant::now();
+    }
+}
+
+fn scan() -> Catalog {
+    let since = Instant::now();
+    let catalog = Catalog::new(installed_games());
+    debug!(
+        "{} installed games found in {} ms",
+        catalog.len(),
+        since.elapsed().as_millis()
+    );
+    catalog
+}
+
+thread_local! {
+    /// The hook is a plain function: it finds its state here.
+    static WATCH: RefCell<Option<Watch>> = const { RefCell::new(None) };
+}
+
+/// The `games` thread.
+fn watch(playing: Arc<Mutex<Option<Playing>>>) {
+    let catalog = scan();
+    info!("game detection on: {} installed games", catalog.len());
+    WATCH.set(Some(Watch {
+        catalog,
+        scanned: Instant::now(),
+        playing,
+    }));
+    // A game already in front when Spool starts.
+    // SAFETY: no precondition.
+    on_foreground(unsafe { GetForegroundWindow() });
+    // SAFETY: an out-of-context hook calls `foreground` on this thread, from
+    // the message loop below; it lasts as long as the thread.
+    let hook = unsafe {
+        SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            None,
+            Some(foreground),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        )
+    };
+    if hook.is_invalid() {
+        warn!("cannot follow the foreground window: no game detection");
+        return;
+    }
+    let mut msg = MSG::default();
+    // SAFETY: `msg` is a valid MSG for the call; 0 means WM_QUIT, -1 an error.
+    while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
+        // SAFETY: `msg` was just filled by GetMessageW.
+        unsafe { DispatchMessageW(&msg) };
+    }
+}
+
+unsafe extern "system" fn foreground(
+    _hook: HWINEVENTHOOK,
+    _event: u32,
+    window: HWND,
+    _object: i32,
+    _child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    on_foreground(window);
+}
+
+/// `window` took the foreground: is it a game's? Never panics: it runs
+/// under an `extern "system"` function.
+fn on_foreground(window: HWND) {
+    let Some(process) = Process::of(window) else {
+        return;
+    };
+    let Some(path) = process.path() else {
+        return;
+    };
+    WATCH.with(|watch| {
+        let Ok(mut watch) = watch.try_borrow_mut() else {
+            return;
+        };
+        let Some(watch) = watch.as_mut() else {
+            return;
+        };
+        let mut game = watch.catalog.find(&path);
+        if game.is_none() && watch.scanned.elapsed() >= RESCAN_AFTER {
+            watch.scan();
+            game = watch.catalog.find(&path);
+        }
+        let mut playing = lock(&watch.playing);
+        end_if_closed(&mut playing);
+        let Some(game) = game else {
+            debug!("in the foreground, not a known game: {}", path.display());
+            return;
+        };
+        if playing.as_ref().is_none_or(|playing| playing.game != game) {
+            info!("game detected: {} ({})", game.name, path.display());
+        }
+        *playing = Some(Playing { game, process });
+    });
+}
+
+/// A process handle that can only query its path and whether it runs: the
+/// least access there is, which anti-cheats grant (ADR-0006).
+struct Process(Owned<HANDLE>);
+
+// SAFETY: a process handle may be used and closed from any thread.
+unsafe impl Send for Process {}
+
+impl Process {
+    fn of(window: HWND) -> Option<Self> {
+        let mut id = 0;
+        // SAFETY: `id` outlives the call; an invalid window gives 0.
+        unsafe { GetWindowThreadProcessId(window, Some(&mut id)) };
+        if id == 0 {
+            return None;
+        }
+        Self::open(id)
+    }
+
+    fn open(id: u32) -> Option<Self> {
+        // SAFETY: the handle is owned, closed on drop.
+        unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id) }
+            .ok()
+            // SAFETY: just opened, owned by nothing else.
+            .map(|handle| Self(unsafe { Owned::new(handle) }))
+    }
+
+    fn path(&self) -> Option<PathBuf> {
+        let mut buffer = vec![0u16; 32_768];
+        let mut len = buffer.len() as u32;
+        // SAFETY: `buffer` holds `len` characters.
+        unsafe {
+            QueryFullProcessImageNameW(
+                *self.0,
+                PROCESS_NAME_WIN32,
+                PWSTR(buffer.as_mut_ptr()),
+                &mut len,
+            )
+        }
+        .ok()?;
+        Some(String::from_utf16_lossy(&buffer[..len as usize]).into())
+    }
+
+    fn running(&self) -> bool {
+        let mut code = 0;
+        // SAFETY: `code` outlives the call.
+        unsafe { GetExitCodeProcess(*self.0, &mut code) }.is_ok() && code == STILL_ACTIVE.0 as u32
+    }
+}
+
+/// A string value of the registry, if there is one.
+fn text(root: HKEY, key: &str, value: &str) -> Option<String> {
+    let (key, value) = (HSTRING::from(key), HSTRING::from(value));
+    let mut size = 0u32;
+    // SAFETY: a size query: no buffer.
+    unsafe {
+        RegGetValueW(
+            root,
+            &key,
+            &value,
+            RRF_RT_REG_SZ,
+            None,
+            None,
+            Some(&mut size),
+        )
+    }
+    .ok()
+    .ok()?;
+    let mut buffer = vec![0u16; (size as usize).div_ceil(2)];
+    // SAFETY: `buffer` holds `size` bytes; the string is NUL-terminated.
+    unsafe {
+        RegGetValueW(
+            root,
+            &key,
+            &value,
+            RRF_RT_REG_SZ,
+            None,
+            Some(buffer.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    }
+    .ok()
+    .ok()?;
+    let len = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
+    Some(String::from_utf16_lossy(&buffer[..len]))
+}
+
+/// The names of the subkeys of `key`; none if it does not exist.
+fn subkeys(root: HKEY, key: &str) -> Vec<String> {
+    let mut opened = HKEY::default();
+    // SAFETY: `opened` receives the key, closed below.
+    let status = unsafe { RegOpenKeyExW(root, &HSTRING::from(key), None, KEY_READ, &mut opened) };
+    if status.is_err() {
+        return Vec::new();
+    }
+    let mut names = Vec::new();
+    // A key name has at most 255 characters.
+    let mut name = [0u16; 256];
+    for index in 0.. {
+        let mut len = name.len() as u32;
+        // SAFETY: `name` holds `len` characters.
+        let status = unsafe {
+            RegEnumKeyExW(
+                opened,
+                index,
+                Some(PWSTR(name.as_mut_ptr())),
+                &mut len,
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+        if status.is_err() {
+            break;
+        }
+        names.push(String::from_utf16_lossy(&name[..len as usize]));
+    }
+    // SAFETY: opened above, not used after.
+    let _ = unsafe { RegCloseKey(opened) };
+    names
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Lists what this PC has: a look at the real libraries.
+    #[test]
+    #[ignore = "reads this PC's launchers"]
+    fn lists_the_installed_games() {
+        for game in installed_games() {
+            println!("{game:?}");
+        }
+    }
+
+    #[test]
+    fn follows_a_process_until_it_ends() {
+        let mut child = std::process::Command::new("ping")
+            .args(["-n", "30", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let process = Process::open(child.id()).unwrap();
+        let path = process.path().unwrap();
+        assert!(
+            path.file_name().unwrap().eq_ignore_ascii_case("ping.exe"),
+            "{path:?}"
+        );
+        assert!(process.running());
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(!process.running());
+    }
+}

@@ -2,7 +2,8 @@
 //! every request; the main thread runs the tray icon and the hotkey, the
 //! `ipc` thread the requests of `spool` and, later, the UI; the `updates`
 //! thread checks for a newer Spool (UX-14), the `thumbnails` thread makes
-//! the clips' thumbnails (LIB-03).
+//! the clips' thumbnails (LIB-03), the `games` thread follows the game
+//! being played (GAME-01).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -14,6 +15,7 @@ use anyhow::{Context, anyhow};
 use jiff::{Timestamp, ZonedDateTime};
 use spool_core::config::{self, Config, LocalRetention};
 use spool_core::paths;
+use spool_games::Detector;
 use spool_gpu::adapters::adapters;
 use spool_gpu::thumbnail::Thumbnailer;
 use spool_ipc::{Request, Response, Server, Status};
@@ -26,9 +28,8 @@ use spool_pipeline::{
 use spool_platform::{Action, Notifier};
 use tracing::{Level, debug, error, info, warn};
 
-/// The `<game>` folder of every clip. ponytail: fixed until game detection
-/// (GAM-*) names the game being played.
-const GAME: &str = "Desktop";
+/// The game of what is saved while no game is played.
+const NO_GAME: &str = "Desktop";
 
 /// What the controller thread is asked to do.
 enum Command {
@@ -247,6 +248,9 @@ fn control(
     info!("replay buffer on: {buffer_secs} s");
     let library = open_library(folder);
     retain(library.as_ref(), retention);
+    let games = Detector::start()
+        .inspect_err(|e| warn!("no game detection: {e}"))
+        .ok();
     // Rings the `thumbnails` thread; it stops once this is dropped.
     let (thumbnails, wake) = mpsc::sync_channel(1);
     let adapter = config.adapter;
@@ -281,7 +285,8 @@ fn control(
             Request::SaveClip { duration_secs } => {
                 // BUF-03: past the buffer's length, the whole buffer.
                 let secs = duration_secs.map_or(buffer_secs, |secs| secs.clamp(1, buffer_secs));
-                match save(&pipeline, folder, Duration::from_secs(secs.into())) {
+                let game = playing(games.as_ref(), config);
+                match save(&pipeline, folder, &game, Duration::from_secs(secs.into())) {
                     Ok((path, at, length)) => {
                         info!(
                             "clip saved: {} ({:.1} s)",
@@ -289,7 +294,7 @@ fn control(
                             length.as_secs_f64()
                         );
                         record(library.as_ref(), &path, at, |id| {
-                            clip_sidecar(id, config, at, length)
+                            clip_sidecar(id, config, at, length, game)
                         });
                         notifier.clip_saved(&path, length);
                         retain(library.as_ref(), retention);
@@ -308,33 +313,40 @@ fn control(
                     }
                 }
             }
-            Request::SaveScreenshot => match screenshot(&pipeline, folder) {
-                Ok((path, at, size)) => {
-                    info!(
-                        "screenshot saved: {} ({}x{})",
-                        path.display(),
-                        size.0,
-                        size.1
-                    );
-                    record(library.as_ref(), &path, at, |id| {
-                        screenshot_sidecar(id, config, at, size)
-                    });
-                    notifier.screenshot_saved(&path);
-                    retain(library.as_ref(), retention);
-                    Response::ScreenshotSaved { path }
+            Request::SaveScreenshot => {
+                let game = playing(games.as_ref(), config);
+                match screenshot(&pipeline, folder, &game) {
+                    Ok((path, at, size)) => {
+                        info!(
+                            "screenshot saved: {} ({}x{})",
+                            path.display(),
+                            size.0,
+                            size.1
+                        );
+                        record(library.as_ref(), &path, at, |id| {
+                            screenshot_sidecar(id, at, size, game)
+                        });
+                        notifier.screenshot_saved(&path);
+                        retain(library.as_ref(), retention);
+                        Response::ScreenshotSaved { path }
+                    }
+                    Err(e) => {
+                        let message = format!("cannot take the screenshot: {e}");
+                        error!("{message}");
+                        notifier.screenshot_failed(&e.to_string());
+                        Response::Error { message }
+                    }
                 }
-                Err(e) => {
-                    let message = format!("cannot take the screenshot: {e}");
-                    error!("{message}");
-                    notifier.screenshot_failed(&e.to_string());
-                    Response::Error { message }
-                }
-            },
+            }
             Request::GetStatus => Response::Status(Status {
                 uptime_secs: since.elapsed().as_secs(),
                 buffer_secs,
                 skipped_frames: pipeline.skipped_frames(),
                 clips_folder: folder.to_owned(),
+                game: games
+                    .as_ref()
+                    .and_then(Detector::current)
+                    .map(|game| game.name),
             }),
             // Answered by the IPC server and the `updates` thread.
             Request::Hello { .. } | Request::CheckUpdate => Response::Error {
@@ -381,10 +393,11 @@ fn log_counters(pipeline: &Pipeline, last: [u64; 3]) -> [u64; 3] {
 fn save(
     pipeline: &Pipeline,
     folder: &Path,
+    game: &Game,
     length: Duration,
 ) -> anyhow::Result<(PathBuf, Timestamp, Duration)> {
     let now = ZonedDateTime::now();
-    let path = new_file(folder, &now, "mp4")?;
+    let path = new_file(folder, game, &now, "mp4")?;
     let length = pipeline.save(&path, length)?;
     Ok((path, now.timestamp(), length))
 }
@@ -393,16 +406,39 @@ fn save(
 fn screenshot(
     pipeline: &Pipeline,
     folder: &Path,
+    game: &Game,
 ) -> anyhow::Result<(PathBuf, Timestamp, (u32, u32))> {
     let now = ZonedDateTime::now();
-    let path = new_file(folder, &now, "png")?;
+    let path = new_file(folder, game, &now, "png")?;
     let size = pipeline.screenshot(&path)?;
     Ok((path, now.timestamp(), size))
 }
 
-/// A free path for a new clip or screenshot, its folder created.
-fn new_file(folder: &Path, at: &ZonedDateTime, extension: &str) -> anyhow::Result<PathBuf> {
-    let path = paths::clip_path(folder, GAME, at, extension);
+/// The game being played (GAME-01), else [`NO_GAME`] with the configured
+/// window's executable, if any.
+fn playing(games: Option<&Detector>, config: &spool_pipeline::Config) -> Game {
+    match games.and_then(Detector::current) {
+        Some(game) => Game {
+            name: game.name,
+            exe: Some(game.exe),
+            steam_app_id: game.steam_app_id,
+        },
+        None => Game {
+            name: NO_GAME.into(),
+            exe: config.window.clone(),
+            steam_app_id: None,
+        },
+    }
+}
+
+/// A free path for a new clip or screenshot in its game's folder, created.
+fn new_file(
+    folder: &Path,
+    game: &Game,
+    at: &ZonedDateTime,
+    extension: &str,
+) -> anyhow::Result<PathBuf> {
+    let path = paths::clip_path(folder, &game.name, at, extension);
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|e| anyhow!("cannot create {}: {e}", dir.display()))?;
     }
@@ -508,16 +544,14 @@ fn clip_sidecar(
     config: &spool_pipeline::Config,
     at: Timestamp,
     length: Duration,
+    game: Game,
 ) -> Sidecar {
     Sidecar {
         schema: SCHEMA,
         id,
         kind: Kind::Clip,
         created_at: at,
-        game: Game {
-            name: GAME.into(),
-            exe: config.window.clone(),
-        },
+        game,
         duration_ms: u64::try_from(length.as_millis()).unwrap_or(u64::MAX),
         video: Video {
             codec: "h264".into(),
@@ -541,19 +575,16 @@ fn clip_sidecar(
 /// A screenshot is one frame: no duration, no audio.
 fn screenshot_sidecar(
     id: String,
-    config: &spool_pipeline::Config,
     at: Timestamp,
     (width, height): (u32, u32),
+    game: Game,
 ) -> Sidecar {
     Sidecar {
         schema: SCHEMA,
         id,
         kind: Kind::Screenshot,
         created_at: at,
-        game: Game {
-            name: GAME.into(),
-            exe: config.window.clone(),
-        },
+        game,
         duration_ms: 0,
         video: Video {
             codec: "png".into(),

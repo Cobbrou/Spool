@@ -61,6 +61,9 @@ pub struct Game {
     /// The executable, when the game is known by one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exe: Option<String>,
+    /// When Steam installed it (GAME-01).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steam_app_id: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -200,6 +203,7 @@ pub(crate) mod tests {
             game: Game {
                 name: "Desktop".into(),
                 exe: None,
+                steam_app_id: None,
             },
             duration_ms: 30_000,
             video: Video {

@@ -82,6 +82,9 @@ pub struct Status {
     /// Video frames dropped because the encoder fell behind.
     pub skipped_frames: u64,
     pub clips_folder: PathBuf,
+    /// The game being played (GAME-01).
+    #[serde(default)]
+    pub game: Option<String>,
 }
 
 #[derive(Debug, Error)]
@@ -345,6 +348,7 @@ mod tests {
                     buffer_secs: 30,
                     skipped_frames: 0,
                     clips_folder: "clips".into(),
+                    game: None,
                 }),
                 _ => Response::Error {
                     message: "no".into(),

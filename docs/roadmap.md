@@ -140,7 +140,7 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 
 ## Phase 2 — Library & interface (`v0.2`)
 
-**Status**: 🚧 started while phase 1 awaits its measurements: the clip index, sidecars, tags, favorites, sorting, filtering, retention, screenshots and thumbnails have landed (`spool-library`, [ADR-0016](./adr/0016-clip-sidecars-and-index.md)), then the `spool-app` window with the library, its player ([ADR-0019](./adr/0019-player.md)), lossless trims ([ADR-0020](./adr/0020-lossless-trim.md)) and copies to the clipboard; clips of several lengths, one hotkey each.
+**Status**: 🚧 started while phase 1 awaits its measurements: the clip index, sidecars, tags, favorites, sorting, filtering, retention, screenshots and thumbnails have landed (`spool-library`, [ADR-0016](./adr/0016-clip-sidecars-and-index.md)), then the `spool-app` window with the library, its player ([ADR-0019](./adr/0019-player.md)), lossless trims ([ADR-0020](./adr/0020-lossless-trim.md)) and copies to the clipboard; clips of several lengths, one hotkey each; game detection ([ADR-0021](./adr/0021-game-detection.md)).
 
 **Goal**: a real application people want to open.
 
@@ -154,7 +154,8 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 - [x] LIB-09 — Screenshots: PNG at the captured size on `hotkeys.screenshot` (Alt+F11), the tray menu or `spool screenshot`, in the library with a sidecar of kind `screenshot` ([ADR-0017](./adr/0017-screenshots.md))
 - [x] LIB-03 — Thumbnails: one JPEG per clip, its middle keyframe decoded on the GPU by Media Foundation, in the local cache, made by spoold in the background at start and after each clip ([ADR-0018](./adr/0018-thumbnails.md)); in `spool-app`, the preview on hover plays the clip itself, muted, in its card
 - [x] LIB-04 — Player in `spool-app`: the webview's `<video>` with its timeline, a speed menu and an audio track menu ([ADR-0019](./adr/0019-player.md)); the window lists the library with its thumbnails
-- [ ] Games: GAME-01 → GAME-05, CAP-04, CAP-09, ENC-09
+- [x] GAME-01 — Game detection: the last known game to take the foreground, while it runs, from the libraries of Steam, Epic, GOG and Battle.net and a short list of our own (`spool-games`, [ADR-0021](./adr/0021-game-detection.md)); clips and screenshots go to its folder, with its name, executable and Steam app ID in the sidecar, and `spool status` shows it
+- [ ] Games: GAME-02 → GAME-05, CAP-04, CAP-09, ENC-09
 - [x] BUF-03 — Multiple durations: `hotkeys.short_clips` in `config.toml`, each hotkey saving only the last N seconds of the buffer, and `spool clip <seconds>`
 - [ ] Buffer: BUF-05 (manual recording), BUF-08
 - [x] EDT-01 — Lossless trim: a new clip next to the original, from the keyframe at or before the start (up to 1 s earlier), in `spool-app` (start and end marks in the player) and with `spool trim` ([ADR-0020](./adr/0020-lossless-trim.md))

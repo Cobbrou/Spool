@@ -21,7 +21,7 @@ Decisions still to be made. Every settled question becomes an ADR (see [adr/](./
 | Q5 | FFmpeg or native SDKs | FFmpeg first | [ADR-0004](./adr/0004-ffmpeg-first-encoding.md) |
 | Q6 | Default audio codec | AAC in MP4, Opus optional | [ADR-0009](./adr/0009-technology-stack.md) |
 | Q7 | `panic` strategy in the daemon | `unwind` | [ADR-0009](./adr/0009-technology-stack.md) |
-| Q8 | Known-games database | Installed launcher libraries (Steam, Epic, GOG, Battle.net) + our own open list | [ADR-0009](./adr/0009-technology-stack.md) |
+| Q8 | Known-games database | Installed launcher libraries (Steam, Epic, GOG, Battle.net) + our own open list | [ADR-0009](./adr/0009-technology-stack.md), [ADR-0021](./adr/0021-game-detection.md) |
 | Q10 | Telemetry | None (see Q13 for opt-in diagnostics later) | [ADR-0009](./adr/0009-technology-stack.md) |
 | Q12 | Language | Everything in English: code, comments, commits, documentation; UI translated (EN + FR) | [ADR-0009](./adr/0009-technology-stack.md) |
 | Q14 | Versioning and release process | SemVer tags following the roadmap phases, GitHub Releases created by a tag-driven workflow, notes from Conventional Commits (git-cliff) | [ADR-0010](./adr/0010-versioning-and-releases.md) |

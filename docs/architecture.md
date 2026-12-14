@@ -124,7 +124,8 @@ The critical path uses **no** async runtime: dedicated threads communicate throu
 | `ipc`, `ipc-client` | Accepts local connections, one blocking thread per client (until the event stream needs `tokio`) | Normal |
 | `updates` | Checks for a newer Spool when asked, and daily if the user opted in (a blocking `reqwest` request: nothing else needs `tokio` yet) | Normal |
 | `thumbnails` | Makes the missing clip thumbnails (LIB-03) at start and after each clip: Media Foundation decodes on the GPU, WIC writes a JPEG | Normal |
-| `tokio` runtime | Game detection, sync | Normal / low |
+| `games` | Follows the foreground window and names the game being played (GAME-01, [ADR-0021](./adr/0021-game-detection.md)): a `SetWinEventHook` on its own message loop | Normal |
+| `tokio` runtime | Sync | Normal / low |
 
 Principles:
 - **No allocation in the hot loop**: pre-allocated, recycled buffers (pools).
@@ -164,7 +165,7 @@ spool/
 
 Dependency rules:
 - `spool-core` depends on no other Spool crate.
-- "Domain" crates (`buffer`, `mux`, `library`, `storage`) **do not know** about the platform: OS-specific code is confined to backends (`capture`, `audio`, `gpu`, `platform`) behind `#[cfg(target_os = "...")]`.
+- "Domain" crates (`buffer`, `mux`, `library`, `storage`) **do not know** about the platform: OS-specific code is confined to backends (`capture`, `audio`, `gpu`, `games`, `platform`) behind `#[cfg(target_os = "...")]`.
 - Binaries (`apps/*`) only contain wiring; logic lives in (testable) crates.
 
 ## 5. Main abstractions (sketch)
@@ -238,7 +239,7 @@ Spool/
   "schema": 1,
   "id": "01JF3Z8Q7X5K2M9N4P6R8T0V1W",
   "created_at": "2026-12-12T20:04:33.512Z",
-  "game": { "name": "Counter-Strike 2", "exe": "cs2.exe" },
+  "game": { "name": "Counter-Strike 2", "exe": "cs2.exe", "steam_app_id": 730 },
   "duration_ms": 30000,
   "video": { "codec": "h264", "width": 1920, "height": 1080, "fps": 60 },
   "audio_tracks": [
@@ -250,7 +251,7 @@ Spool/
 }
 ```
 
-`id` is a ULID, `created_at` is UTC, and `audio_tracks` follows the clip's track order. `kind` is `clip` (the default, absent from older sidecars) or `screenshot` (LIB-09). Fields arrive with their feature, without a new schema: `sha256` with phase 3 sync, `markers` with game events, `hdr` with HDR capture, `steam_app_id` with game detection.
+`id` is a ULID, `created_at` is UTC, and `audio_tracks` follows the clip's track order. `kind` is `clip` (the default, absent from older sidecars) or `screenshot` (LIB-09). `game` is the game being played when the clip was saved ([ADR-0021](./adr/0021-game-detection.md)), `steam_app_id` when Steam installed it, or `Desktop` without a game. Fields arrive with their feature, without a new schema: `sha256` with phase 3 sync, `markers` with game events, `hdr` with HDR capture.
 
 The SQLite database (`library.db`) is a **cache/index**: one row per clip, plus the whole sidecar. The daemon rebuilds it from the sidecars whenever it is empty (LIB-01); rebuilding from remote storage is LIB-08. Tags and favorites (LIB-06) change the sidecar first, then the index: `spool tag`, `untag`, `favorite` and `unfavorite` do it without the daemon, and only touch an index the daemon has created. Several processes write the index, each waiting up to 5 s for another's write. `Library::list` sorts and filters it (LIB-05) with SQL, comparing game names and tags case-insensitively through a `fold()` function registered on each connection; `spool list` prints the result. Screenshots (LIB-09) are PNG files with the same sidecar, `"kind": "screenshot"` ([ADR-0017](./adr/0017-screenshots.md)). Retention (LIB-07) deletes clips through the index: the clip, its sidecar, then its row. `spool-app` reads the index too, and never writes it: it lists the clips and plays them in its webview (LIB-04, [ADR-0019](./adr/0019-player.md)). Thumbnails (LIB-03) are not next to the clip but in the local cache, one JPEG per clip ID, made and pruned against the index by `Library::update_thumbnails` ([ADR-0018](./adr/0018-thumbnails.md)).
 

@@ -128,6 +128,7 @@ fn run(args: &[&str]) -> anyhow::Result<()> {
             println!("Replay buffer: {} s", status.buffer_secs);
             println!("Skipped frames: {}", status.skipped_frames);
             println!("Clips: {}", status.clips_folder.display());
+            println!("Game: {}", status.game.as_deref().unwrap_or("none"));
         }
         Response::UpdateAvailable { version, notes_url } => {
             println!("Spool {version} is available: {notes_url}");

@@ -105,11 +105,14 @@ pub fn default_clips_dir() -> Option<PathBuf> {
 }
 
 /// `<folder>/<game>/<YYYY-MM>/<YYYY-MM-DD_HH-MM-SS>.<extension>` (STO-01):
-/// `mp4` for a clip, `png` for a screenshot (LIB-09). A name already taken
-/// by a file or by a sidecar (a clip and a screenshot of the same second)
-/// is never reused: it then ends in `_2`, `_3`…
+/// `mp4` for a clip, `png` for a screenshot (LIB-09); `<game>` is the
+/// game's name as a valid folder name ([`folder_name`]). A name already
+/// taken by a file or by a sidecar (a clip and a screenshot of the same
+/// second) is never reused: it then ends in `_2`, `_3`…
 pub fn clip_path(folder: &Path, game: &str, at: &ZonedDateTime, extension: &str) -> PathBuf {
-    let dir = folder.join(game).join(at.strftime("%Y-%m").to_string());
+    let dir = folder
+        .join(folder_name(game))
+        .join(at.strftime("%Y-%m").to_string());
     let stem = at.strftime("%Y-%m-%d_%H-%M-%S").to_string();
     let mut path = dir.join(format!("{stem}.{extension}"));
     let mut n = 1;
@@ -121,9 +124,49 @@ pub fn clip_path(folder: &Path, game: &str, at: &ZonedDateTime, extension: &str)
     path
 }
 
+/// `game` as a folder name every system accepts: without `<>:"/\|?*` or
+/// control characters, leading or trailing spaces, trailing dots, nor a
+/// Windows device name (`CON`, `COM1`…); `Game` if nothing is left.
+pub fn folder_name(game: &str) -> String {
+    let name: String = game
+        .chars()
+        .filter(|c| !c.is_control() && !r#"<>:"/\|?*"#.contains(*c))
+        .collect();
+    let name = name.trim().trim_end_matches(['.', ' ']);
+    // `CON.txt` is the console too.
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    let device = match stem.as_bytes() {
+        b"CON" | b"PRN" | b"AUX" | b"NUL" => true,
+        [b'C', b'O', b'M', n] | [b'L', b'P', b'T', n] => (b'1'..=b'9').contains(n),
+        _ => false,
+    };
+    match name {
+        "" => "Game".into(),
+        name if device => format!("_{name}"),
+        name => name.into(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folder_names_are_valid() {
+        assert_eq!(folder_name("Screeps: World"), "Screeps World");
+        assert_eq!(folder_name("The Sims™ 4"), "The Sims™ 4");
+        assert_eq!(folder_name(" a/b\\c?. "), "abc");
+        assert_eq!(folder_name(".."), "Game");
+        assert_eq!(folder_name(""), "Game");
+        assert_eq!(folder_name("con"), "_con");
+        assert_eq!(folder_name("LPT1.x"), "_LPT1.x");
+        assert_eq!(folder_name("COM0"), "COM0");
+        assert_eq!(folder_name("Console"), "Console");
+    }
 
     #[test]
     fn redacts_the_home_folder() {
