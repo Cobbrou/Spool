@@ -252,7 +252,7 @@ Spool/
 
 `id` is a ULID, `created_at` is UTC, and `audio_tracks` follows the clip's track order. Fields arrive with their feature, without a new schema: `sha256` with phase 3 sync, `markers` with game events, `hdr` with HDR capture, `steam_app_id` with game detection.
 
-The SQLite database (`library.db`) is a **cache/index**: one row per clip, plus the whole sidecar. The daemon rebuilds it from the sidecars whenever it is empty (LIB-01); rebuilding from remote storage is LIB-08. Tags and favorites (LIB-06) change the sidecar first, then the index: `spool tag`, `untag`, `favorite` and `unfavorite` do it without the daemon, and only touch an index the daemon has created. Several processes write the index, each waiting up to 5 s for another's write.
+The SQLite database (`library.db`) is a **cache/index**: one row per clip, plus the whole sidecar. The daemon rebuilds it from the sidecars whenever it is empty (LIB-01); rebuilding from remote storage is LIB-08. Tags and favorites (LIB-06) change the sidecar first, then the index: `spool tag`, `untag`, `favorite` and `unfavorite` do it without the daemon, and only touch an index the daemon has created. Several processes write the index, each waiting up to 5 s for another's write. `Library::list` sorts and filters it (LIB-05) with SQL, comparing game names and tags case-insensitively through a `fold()` function registered on each connection; `spool list` prints the result.
 
 ### 7.4 Configuration
 

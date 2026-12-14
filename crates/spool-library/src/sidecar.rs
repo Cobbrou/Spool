@@ -142,7 +142,12 @@ pub fn edit_sidecar(
 }
 
 fn same_tag(a: &str, b: &str) -> bool {
-    a.trim().to_lowercase() == b.trim().to_lowercase()
+    fold(a) == fold(b)
+}
+
+/// How tags and game names compare: trimmed, case ignored.
+pub(crate) fn fold(text: &str) -> String {
+    text.trim().to_lowercase()
 }
 
 /// A new ULID: 48 bits of milliseconds since 1970, then 80 random bits, in

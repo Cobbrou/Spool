@@ -2154,6 +2154,7 @@ name = "spool-cli"
 version = "0.1.0-alpha.1"
 dependencies = [
  "anyhow",
+ "jiff",
  "spool-core",
  "spool-ipc",
  "spool-library",

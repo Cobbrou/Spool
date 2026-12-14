@@ -7,12 +7,14 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use jiff::Timestamp;
+use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, params};
 use rusqlite_migration::{M, Migrations};
 use tracing::warn;
 
 use crate::LibraryError;
-use crate::sidecar::{Sidecar, clip_path, edit_sidecar};
+use crate::sidecar::{Sidecar, clip_path, edit_sidecar, fold, sidecar_path};
 
 /// Append only: an applied migration never changes.
 const MIGRATIONS: &[&str] = &["CREATE TABLE clips (
@@ -28,6 +30,45 @@ const MIGRATIONS: &[&str] = &["CREATE TABLE clips (
 
 pub struct Library {
     db: Connection,
+}
+
+/// Which clips [`Library::list`] returns, and in what order (LIB-05). The
+/// default lists every clip, newest first.
+#[derive(Clone, Debug, Default)]
+pub struct Query {
+    /// The game's name, case ignored.
+    pub game: Option<String>,
+    /// Tags the clip must all have, case ignored.
+    pub tags: Vec<String>,
+    pub favorites_only: bool,
+    /// Clips saved at or after this time.
+    pub since: Option<Timestamp>,
+    /// Clips saved before this time.
+    pub until: Option<Timestamp>,
+    pub min_duration_ms: Option<u64>,
+    pub max_duration_ms: Option<u64>,
+    /// Text found in the game's name or in a tag, case ignored.
+    pub search: Option<String>,
+    pub sort: Sort,
+    pub limit: Option<usize>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Sort {
+    #[default]
+    Newest,
+    Oldest,
+    Longest,
+    Shortest,
+    /// By game name, then newest first.
+    Game,
+}
+
+/// A clip of the library: where it is and its sidecar.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Clip {
+    pub path: PathBuf,
+    pub sidecar: Sidecar,
 }
 
 impl Library {
@@ -48,6 +89,14 @@ impl Library {
             .map_err(open)?;
         // spoold and `spool` (later the UI) write it at the same time.
         db.busy_timeout(Duration::from_secs(5)).map_err(open)?;
+        // SQLite's own lower() only knows ASCII: `Été` must match `été`.
+        db.create_scalar_function(
+            "fold",
+            1,
+            FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+            |ctx| Ok(ctx.get::<Option<String>>(0)?.map(|text| fold(&text))),
+        )
+        .map_err(open)?;
         Migrations::new(MIGRATIONS.iter().map(|sql| M::up(sql)).collect())
             .to_latest(&mut db)
             .map_err(|source| LibraryError::Migrate {
@@ -61,6 +110,63 @@ impl Library {
         Ok(self
             .db
             .query_row("SELECT COUNT(*) FROM clips", [], |row| row.get(0))?)
+    }
+
+    /// The clips that match `query`, sorted (LIB-05).
+    pub fn list(&self, query: &Query) -> Result<Vec<Clip>, LibraryError> {
+        let order = match query.sort {
+            Sort::Newest => "created_at DESC",
+            Sort::Oldest => "created_at ASC",
+            Sort::Longest => "duration_ms DESC, created_at DESC",
+            Sort::Shortest => "duration_ms ASC, created_at DESC",
+            Sort::Game => "fold(game), created_at DESC",
+        };
+        // A filter left to NULL lets every clip through.
+        let sql = format!(
+            "SELECT path, sidecar FROM clips WHERE
+                (?1 IS NULL OR fold(game) = fold(?1))
+                AND NOT EXISTS (SELECT 1 FROM json_each(?2) AS wanted WHERE NOT EXISTS (
+                    SELECT 1 FROM json_each(sidecar, '$.tags') AS tag
+                    WHERE fold(tag.value) = fold(wanted.value)))
+                AND (NOT ?3 OR favorite)
+                AND (?4 IS NULL OR created_at >= ?4)
+                AND (?5 IS NULL OR created_at < ?5)
+                AND (?6 IS NULL OR duration_ms >= ?6)
+                AND (?7 IS NULL OR duration_ms <= ?7)
+                AND (?8 IS NULL OR instr(fold(game), fold(?8)) OR EXISTS (
+                    SELECT 1 FROM json_each(sidecar, '$.tags') AS tag
+                    WHERE instr(fold(tag.value), fold(?8))))
+             ORDER BY {order} LIMIT ?9"
+        );
+        let ms = |d: Option<u64>| d.map(|d| i64::try_from(d).unwrap_or(i64::MAX));
+        let mut statement = self.db.prepare(&sql)?;
+        let rows = statement.query_map(
+            params![
+                query.game,
+                serde_json::to_string(&query.tags)?,
+                query.favorites_only,
+                query.since.map(Timestamp::as_millisecond),
+                query.until.map(Timestamp::as_millisecond),
+                ms(query.min_duration_ms),
+                ms(query.max_duration_ms),
+                query.search,
+                // A negative limit is none.
+                query
+                    .limit
+                    .map_or(-1, |n| i64::try_from(n).unwrap_or(i64::MAX)),
+            ],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )?;
+        rows.map(|row| {
+            let (path, json) = row?;
+            let path = PathBuf::from(path);
+            let sidecar = serde_json::from_str(&json).map_err(|source| LibraryError::Parse {
+                path: sidecar_path(&path),
+                source,
+            })?;
+            Ok(Clip { path, sidecar })
+        })
+        .collect()
     }
 
     /// Indexes the clip at `clip`, or updates it (same ID or same path).
@@ -215,6 +321,140 @@ mod tests {
             )
             .unwrap();
         assert_eq!(row, (true, r#"["ace"]"#.to_owned()));
+        drop(library);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn lists_sorted_and_filtered() {
+        let dir = std::env::temp_dir().join(format!("spool-list-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let library = Library::open(&dir.join("library.db")).unwrap();
+        // ID, game, day of December, seconds, tags, favorite.
+        let clips = [
+            ("A", "Desktop", 10, 30, &["ace"][..], false),
+            (
+                "B",
+                "Counter-Strike 2",
+                11,
+                60,
+                &["Ace", "Clutch"][..],
+                true,
+            ),
+            ("C", "Été Racing", 12, 15, &[][..], false),
+        ];
+        for (id, game, day, secs, tags, favorite) in clips {
+            let mut sidecar = sample(id);
+            sidecar.game.name = game.into();
+            sidecar.created_at = format!("2026-12-{day}T20:00:00Z").parse().unwrap();
+            sidecar.duration_ms = secs * 1000;
+            sidecar.add_tags(tags.iter().copied());
+            sidecar.favorite = favorite;
+            library
+                .add(&dir.join(format!("{id}.mp4")), &sidecar)
+                .unwrap();
+        }
+        let ids = |query: Query| -> String {
+            let clips = library.list(&query).unwrap();
+            clips.iter().map(|c| c.sidecar.id.as_str()).collect()
+        };
+
+        assert_eq!(ids(Query::default()), "CBA");
+        assert_eq!(
+            library.list(&Query::default()).unwrap()[2].path,
+            dir.join("A.mp4")
+        );
+        let sorted = |sort| {
+            ids(Query {
+                sort,
+                ..Query::default()
+            })
+        };
+        assert_eq!(sorted(Sort::Oldest), "ABC");
+        assert_eq!(sorted(Sort::Longest), "BAC");
+        assert_eq!(sorted(Sort::Shortest), "CAB");
+        assert_eq!(sorted(Sort::Game), "BAC");
+
+        let game = |game: &str| Some(game.to_owned());
+        assert_eq!(
+            ids(Query {
+                game: game("desktop"),
+                ..Query::default()
+            }),
+            "A"
+        );
+        assert_eq!(
+            ids(Query {
+                game: game("ÉTÉ racing"),
+                ..Query::default()
+            }),
+            "C"
+        );
+        let tags = |tags: &[&str]| tags.iter().map(|&t| t.to_owned()).collect();
+        assert_eq!(
+            ids(Query {
+                tags: tags(&["ACE"]),
+                ..Query::default()
+            }),
+            "BA"
+        );
+        assert_eq!(
+            ids(Query {
+                tags: tags(&["ace", "clutch"]),
+                ..Query::default()
+            }),
+            "B"
+        );
+        assert_eq!(
+            ids(Query {
+                favorites_only: true,
+                ..Query::default()
+            }),
+            "B"
+        );
+        let at = |day: u8| Some(format!("2026-12-{day}T00:00:00Z").parse().unwrap());
+        assert_eq!(
+            ids(Query {
+                since: at(11),
+                ..Query::default()
+            }),
+            "CB"
+        );
+        assert_eq!(
+            ids(Query {
+                until: at(12),
+                ..Query::default()
+            }),
+            "BA"
+        );
+        assert_eq!(
+            ids(Query {
+                min_duration_ms: Some(30_000),
+                ..Query::default()
+            }),
+            "BA"
+        );
+        assert_eq!(
+            ids(Query {
+                max_duration_ms: Some(30_000),
+                ..Query::default()
+            }),
+            "CA"
+        );
+        let search = |text: &str| Query {
+            search: Some(text.to_owned()),
+            ..Query::default()
+        };
+        assert_eq!(ids(search("été")), "C");
+        assert_eq!(ids(search("lutc")), "B");
+        assert_eq!(ids(search("nothing")), "");
+        assert_eq!(
+            ids(Query {
+                limit: Some(2),
+                ..Query::default()
+            }),
+            "CB"
+        );
         drop(library);
         fs::remove_dir_all(&dir).unwrap();
     }

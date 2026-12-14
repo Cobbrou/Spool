@@ -6,8 +6,11 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use anyhow::{Context, bail};
+use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
 use spool_ipc::{Client, Request, Response};
-use spool_library::{Library, Sidecar, edit_sidecar};
+use spool_library::{Library, Query, Sidecar, Sort, edit_sidecar};
 
 const USAGE: &str = "\
 Usage: spool <command>
@@ -16,6 +19,18 @@ Commands:
   clip      Save the replay buffer as a clip
   status    Show what spoold is doing
   logs      Open the folder of spoold's logs, to attach to a bug report
+  list [<option>...]
+            List the clips of the library, newest first:
+              --game <name>      of this game
+              --tag <tag>        with this tag (repeat for several)
+              --favorites        favorites only
+              --since <date>     saved on or after this day (2026-12-31)
+              --until <date>     saved on or before this day
+              --min <seconds>    at least this long
+              --max <seconds>    at most this long
+              --search <text>    with this text in the game or a tag
+              --sort <order>     newest, oldest, longest, shortest or game
+              --limit <count>    at most this many
   favorite <clip>
             Mark a clip as a favorite
   unfavorite <clip>
@@ -54,6 +69,7 @@ fn run(args: &[&str]) -> anyhow::Result<()> {
             return Ok(());
         }
         ["logs"] => return logs(),
+        ["list", options @ ..] => return list(options),
         ["favorite", clip] => return edit(clip, |s| s.favorite = true),
         ["unfavorite", clip] => return edit(clip, |s| s.favorite = false),
         ["tag", clip, tags @ ..] if !tags.is_empty() => {
@@ -95,6 +111,90 @@ fn run(args: &[&str]) -> anyhow::Result<()> {
         Response::Hello { .. } => bail!("spoold answered out of turn"),
     }
     Ok(())
+}
+
+/// Lists the clips of the library, sorted and filtered (LIB-05), without
+/// spoold. Never creates the index: spoold builds it whole.
+fn list(options: &[&str]) -> anyhow::Result<()> {
+    let mut query = Query::default();
+    let mut options = options.iter().copied();
+    while let Some(option) = options.next() {
+        let mut value = || {
+            options
+                .next()
+                .with_context(|| format!("`{option}` needs a value\n\n{USAGE}"))
+        };
+        match option {
+            "--favorites" => query.favorites_only = true,
+            "--game" => query.game = Some(value()?.to_owned()),
+            "--tag" => query.tags.push(value()?.to_owned()),
+            "--search" => query.search = Some(value()?.to_owned()),
+            "--since" => query.since = Some(day_start(value()?, false)?),
+            "--until" => query.until = Some(day_start(value()?, true)?),
+            "--min" => query.min_duration_ms = Some(millis(value()?)?),
+            "--max" => query.max_duration_ms = Some(millis(value()?)?),
+            "--limit" => query.limit = Some(value()?.parse().context("`--limit` takes a count")?),
+            "--sort" => {
+                query.sort = match value()? {
+                    "newest" => Sort::Newest,
+                    "oldest" => Sort::Oldest,
+                    "longest" => Sort::Longest,
+                    "shortest" => Sort::Shortest,
+                    "game" => Sort::Game,
+                    other => bail!(
+                        "unknown order `{other}`: use newest, oldest, longest, shortest or game"
+                    ),
+                }
+            }
+            _ => bail!("unknown option `{option}`\n\n{USAGE}"),
+        }
+    }
+    let db = spool_core::paths::library_db().context("cannot find the user's local data folder")?;
+    if !db.exists() {
+        bail!("no library yet: start spoold, which builds it from your clips");
+    }
+    let clips = Library::open(&db)?.list(&query)?;
+    let tz = TimeZone::system();
+    for clip in &clips {
+        let s = &clip.sidecar;
+        println!(
+            "{}  {:>6.1} s  {} {}{}  {}",
+            s.created_at
+                .to_zoned_datetime(tz.clone())
+                .strftime("%Y-%m-%d %H:%M"),
+            s.duration_ms as f64 / 1000.0,
+            if s.favorite { '★' } else { ' ' },
+            s.game.name,
+            match s.tags.as_slice() {
+                [] => String::new(),
+                tags => format!(" [{}]", tags.join(", ")),
+            },
+            clip.path.display(),
+        );
+    }
+    println!(
+        "{} clip{}",
+        clips.len(),
+        if clips.len() == 1 { "" } else { "s" }
+    );
+    Ok(())
+}
+
+/// The start of the local day `date` (2026-12-31), or of the day after it
+/// with `end`, for `--until` to include the whole day.
+fn day_start(date: &str, end: bool) -> anyhow::Result<Timestamp> {
+    let day: Date = date
+        .parse()
+        .with_context(|| format!("`{date}` is not a date: write it as 2026-12-31"))?;
+    let day = if end { day.tomorrow()? } else { day };
+    Ok(day.to_zoned_datetime(TimeZone::system())?.timestamp())
+}
+
+/// A number of seconds, in milliseconds.
+fn millis(text: &str) -> anyhow::Result<u64> {
+    text.parse()
+        .map(|s: u64| s.saturating_mul(1000))
+        .with_context(|| format!("`{text}` is not a number of seconds"))
 }
 
 /// Organizes a clip (LIB-06) without spoold: its sidecar, then the index.

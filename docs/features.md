@@ -99,7 +99,7 @@ Identifiers (`CAP-01`, `BUF-02`…) are reused in issues, PRs and commits.
 | LIB-02 | JSON sidecar | `clip.spool.json` next to each clip, portable source of truth | — | M | P2 |
 | LIB-03 | Thumbnails & hover preview | Generated in the background with hardware decoding | Medal | M | P2 |
 | LIB-04 | Built-in player | Playback, scrubbing, speed, audio-track selection | All | M | P2 |
-| LIB-05 | Sort, filters, search | By game, date, duration, tags, favorites, location | Medal | M | P2 |
+| LIB-05 | Sort, filters, search | By game, date, duration, tags, favorites, location (once clips have remote copies, phase 3) | Medal | M | P2 |
 | LIB-06 | Tags & favorites | Manual organization | Medal | S | P2 |
 | LIB-07 | Automatic retention | "Delete non-favorite clips older than 30 days", local disk quota | Outplayed, Steam | S | P2 |
 | LIB-08 | Library rebuild | Re-index from a folder or remote storage via sidecars | — | S | P3 |

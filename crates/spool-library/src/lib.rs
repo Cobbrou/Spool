@@ -1,6 +1,7 @@
 //! The clip library: a JSON sidecar next to each clip, its portable source
 //! of truth (LIB-02), and the SQLite index of every clip (LIB-01), a cache
-//! that the sidecars rebuild (`docs/architecture.md` §7.3,
+//! that the sidecars rebuild and that sorts and filters them (LIB-05)
+//! (`docs/architecture.md` §7.3,
 //! [ADR-0016](../../docs/adr/0016-clip-sidecars-and-index.md)).
 
 mod index;
@@ -11,7 +12,7 @@ use std::path::PathBuf;
 
 use thiserror::Error;
 
-pub use index::Library;
+pub use index::{Clip, Library, Query, Sort};
 pub use sidecar::{AudioTrack, Game, SCHEMA, Sidecar, Video, edit_sidecar, new_id, sidecar_path};
 
 #[derive(Debug, Error)]
