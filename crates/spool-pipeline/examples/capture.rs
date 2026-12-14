@@ -18,6 +18,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut config = Config {
         window: None,
+        monitor: None,
         backend: CaptureBackend::Auto,
         cursor: false,
         adapter: 0,

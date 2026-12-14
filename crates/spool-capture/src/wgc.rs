@@ -86,6 +86,8 @@ impl WgcSource {
         let item: GraphicsCaptureItem = match target {
             // SAFETY: CreateForWindow validates the handle and fails on a bad one.
             Target::Window(hwnd) => unsafe { interop.CreateForWindow(hwnd)? },
+            // SAFETY: CreateForMonitor validates the monitor handle.
+            Target::Monitor(hmon) => unsafe { interop.CreateForMonitor(hmon)? },
             // SAFETY: MonitorFromPoint with DEFAULTTOPRIMARY always returns a monitor.
             Target::PrimaryMonitor => unsafe {
                 interop.CreateForMonitor(MonitorFromPoint(
@@ -238,6 +240,7 @@ pub fn refresh_rate(target: Target) -> Option<u32> {
     let monitor = unsafe {
         match target {
             Target::Window(hwnd) => MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY),
+            Target::Monitor(hmon) => hmon,
             Target::PrimaryMonitor => {
                 MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY)
             }

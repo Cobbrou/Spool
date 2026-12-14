@@ -2,7 +2,11 @@
 
 use std::path::Path;
 
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
+use windows::Win32::Graphics::Gdi::{
+    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
+    MONITORINFOEXW, MonitorFromWindow,
+};
 use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
@@ -65,6 +69,93 @@ fn executable(hwnd: HWND) -> Option<String> {
     queried.ok()?;
     let path = String::from_utf16_lossy(&path[..len as usize]);
     Some(Path::new(&path).file_name()?.to_string_lossy().into_owned())
+}
+
+/// Finds a monitor by its Win32 device name (e.g. `\\.\DISPLAY2` or `DISPLAY2`),
+/// matched without case (CAP-09).
+pub fn find_monitor(device_name: &str) -> Option<HMONITOR> {
+    struct Search<'a> {
+        wanted: &'a str,
+        found: Option<HMONITOR>,
+    }
+
+    unsafe extern "system" fn visit(
+        monitor: HMONITOR,
+        _: HDC,
+        _: *mut RECT,
+        param: LPARAM,
+    ) -> windows::core::BOOL {
+        // SAFETY: `param` is `&mut Search` from `find_monitor`, alive for the
+        // duration of `EnumDisplayMonitors`.
+        let search = unsafe { &mut *(param.0 as *mut Search<'_>) };
+        let mut info = MONITORINFOEXW {
+            monitorInfo: MONITORINFO {
+                cbSize: size_of::<MONITORINFOEXW>() as u32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        // SAFETY: `info` has `cbSize` set to `size_of::<MONITORINFOEXW>()`.
+        if unsafe { GetMonitorInfoW(monitor, (&raw mut info).cast()).as_bool() } {
+            let len = info
+                .szDevice
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(info.szDevice.len());
+            let name = String::from_utf16_lossy(&info.szDevice[..len]);
+            let short = name.strip_prefix(r"\\.\").unwrap_or(&name);
+            let wanted_short = search.wanted.strip_prefix(r"\\.\").unwrap_or(search.wanted);
+            if name.eq_ignore_ascii_case(search.wanted) || short.eq_ignore_ascii_case(wanted_short)
+            {
+                search.found = Some(monitor);
+                return false.into();
+            }
+        }
+        true.into()
+    }
+
+    let mut search = Search {
+        wanted: device_name.trim(),
+        found: None,
+    };
+    if search.wanted.is_empty() {
+        return None;
+    }
+    // SAFETY: `visit` only dereferences `search` during this synchronous call.
+    let _ =
+        unsafe { EnumDisplayMonitors(None, None, Some(visit), LPARAM((&raw mut search) as isize)) };
+    search.found
+}
+
+/// Returns the monitor showing the top-level window of `exe`, if found (CAP-09).
+pub fn monitor_of_window(exe: &str) -> Option<HMONITOR> {
+    let hwnd = find_window(exe)?;
+    // SAFETY: `hwnd` was just returned by `find_window`; `DEFAULTTOPRIMARY`
+    // ensures a valid monitor handle even if the window just moved.
+    Some(unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY) })
+}
+
+/// Returns the Win32 device name (e.g. `\\.\DISPLAY2`) of the monitor showing
+/// the top-level window of `exe`, if found (CAP-09).
+pub fn monitor_name_of_window(exe: &str) -> Option<String> {
+    let monitor = monitor_of_window(exe)?;
+    let mut info = MONITORINFOEXW {
+        monitorInfo: MONITORINFO {
+            cbSize: size_of::<MONITORINFOEXW>() as u32,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    // SAFETY: `info` has `cbSize` set to `size_of::<MONITORINFOEXW>()`.
+    if !unsafe { GetMonitorInfoW(monitor, (&raw mut info).cast()).as_bool() } {
+        return None;
+    }
+    let len = info
+        .szDevice
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(info.szDevice.len());
+    Some(String::from_utf16_lossy(&info.szDevice[..len]))
 }
 
 #[cfg(test)]

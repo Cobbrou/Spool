@@ -79,8 +79,11 @@ pub enum PipelineError {
 #[derive(Clone, Debug)]
 pub struct Config {
     /// Executable name of the game whose window is captured (CAP-02); `None`:
-    /// the main monitor.
+    /// the configured monitor (or primary monitor).
     pub window: Option<String>,
+    /// Monitor device name (e.g. `\\.\DISPLAY2`) when capturing a monitor
+    /// (CAP-09); `None`: the primary monitor.
+    pub monitor: Option<String>,
     pub backend: CaptureBackend,
     /// Include the mouse cursor in the capture (CAP-08).
     pub cursor: bool,
@@ -481,13 +484,26 @@ fn run_video(
         })
     };
     let mut source = match &config.window {
-        None => Some(open(
-            &device,
-            Target::PrimaryMonitor,
-            config.backend,
-            interval(Target::PrimaryMonitor),
-            config.cursor,
-        )?),
+        None => {
+            let target = config
+                .monitor
+                .as_deref()
+                .and_then(|name| {
+                    let found = spool_capture::find_monitor(name);
+                    if found.is_none() {
+                        warn!("monitor \"{name}\" not found: falling back to the primary monitor");
+                    }
+                    found.map(Target::Monitor)
+                })
+                .unwrap_or(Target::PrimaryMonitor);
+            Some(open(
+                &device,
+                target,
+                config.backend,
+                interval(target),
+                config.cursor,
+            )?)
+        }
         // Opened once the game runs: fail now if it never could be.
         Some(_) if config.backend == CaptureBackend::Dxgi => {
             return Err(CaptureError::DxgiWindow.into());
@@ -790,6 +806,7 @@ mod tests {
     fn record(window: Option<String>, backend: CaptureBackend) {
         let config = Config {
             window,
+            monitor: None,
             backend,
             cursor: false,
             adapter: 0,

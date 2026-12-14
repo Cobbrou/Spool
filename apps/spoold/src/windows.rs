@@ -216,6 +216,7 @@ fn pipeline_config(config: &Config, pause: Option<Arc<AtomicBool>>) -> spool_pip
     ];
     spool_pipeline::Config {
         window: config.capture.window.clone(),
+        monitor: config.capture.monitor.clone(),
         backend: match config.capture.backend {
             config::CaptureBackend::Auto => CaptureBackend::Auto,
             config::CaptureBackend::Wgc => CaptureBackend::Wgc,
@@ -712,6 +713,15 @@ fn sync_pipeline(
     };
     if !can_follow && base_config.capture.window.is_none() {
         desired_config.capture.window = None;
+    }
+    // CAP-09: when following the game on monitor capture (e.g. DXGI backend),
+    // follow the monitor showing the game window unless a monitor is pinned.
+    if desired_config.capture.follow_game
+        && desired_config.capture.window.is_none()
+        && desired_config.capture.monitor.is_none()
+        && let Some(game) = &current
+    {
+        desired_config.capture.monitor = spool_pipeline::monitor_name_of_window(&game.exe);
     }
     let desired_followed = current
         .as_ref()

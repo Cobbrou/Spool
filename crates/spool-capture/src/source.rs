@@ -9,6 +9,7 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_TEXTURE2D_DESC, ID3D11Device,
     ID3D11DeviceContext, ID3D11Texture2D,
 };
+use windows::Win32::Graphics::Gdi::HMONITOR;
 
 use crate::dxgi::DxgiSource;
 use crate::wgc::WgcSource;
@@ -37,6 +38,8 @@ pub enum CaptureError {
 #[derive(Clone, Copy, Debug)]
 pub enum Target {
     PrimaryMonitor,
+    /// A specific monitor handle (CAP-09).
+    Monitor(HMONITOR),
     /// A game in independent flip bypasses the compositor: monitor capture
     /// misses it, window capture does not (phase 0, spike 2).
     Window(HWND),
@@ -96,26 +99,36 @@ pub fn open(
         tracing::info!("capture: Windows.Graphics.Capture");
         Ok::<_, CaptureError>(source)
     };
-    let dxgi = || {
+    let dxgi = |monitor: Option<HMONITOR>| {
         if cursor {
             tracing::warn!("DXGI Desktop Duplication does not capture the mouse cursor");
         }
-        let source = DxgiSource::new(device)?;
+        let source = DxgiSource::new(device, monitor)?;
         tracing::info!("capture: DXGI Desktop Duplication");
         Ok::<_, CaptureError>(source)
     };
     Ok(match (backend, target) {
         (Backend::Dxgi, Target::Window(_)) => return Err(CaptureError::DxgiWindow),
-        (Backend::Dxgi, Target::PrimaryMonitor) => Box::new(dxgi()?),
+        (Backend::Dxgi, Target::PrimaryMonitor) => Box::new(dxgi(None)?),
+        (Backend::Dxgi, Target::Monitor(hmon)) => Box::new(dxgi(Some(hmon))?),
         (Backend::Wgc, _) | (Backend::Auto, Target::Window(_)) => Box::new(wgc()?),
-        // CAP-03.
+        // CAP-03 / CAP-09.
         (Backend::Auto, Target::PrimaryMonitor) => match wgc() {
             Ok(source) => Box::new(source),
             Err(e) => {
                 tracing::warn!(
                     "Windows.Graphics.Capture unavailable ({e}): falling back to DXGI Desktop Duplication"
                 );
-                Box::new(dxgi()?)
+                Box::new(dxgi(None)?)
+            }
+        },
+        (Backend::Auto, Target::Monitor(hmon)) => match wgc() {
+            Ok(source) => Box::new(source),
+            Err(e) => {
+                tracing::warn!(
+                    "Windows.Graphics.Capture unavailable ({e}): falling back to DXGI Desktop Duplication"
+                );
+                Box::new(dxgi(Some(hmon))?)
             }
         },
     })

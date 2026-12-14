@@ -100,16 +100,19 @@ pub struct Buffer {
     pub only_while_gaming: bool,
 }
 
-/// What and how to capture (CAP-01, CAP-02, CAP-03, CAP-04, CAP-08).
+/// What and how to capture (CAP-01, CAP-02, CAP-03, CAP-04, CAP-08, CAP-09).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Capture {
     /// Executable name of the game whose window is captured; `None`: the
-    /// main monitor (or the detected game's window when `follow_game` is on).
+    /// configured monitor (or the detected game's window when `follow_game` is on).
     pub window: Option<String>,
+    /// Monitor device name (e.g. `\\.\DISPLAY2`) to capture when capturing a
+    /// monitor (CAP-09); `None` captures the primary monitor.
+    pub monitor: Option<String>,
     /// Automatically capture the detected game's window via WGC while it runs,
-    /// falling back to the main monitor when no game runs (CAP-04). Ignored
-    /// when `window` is set or `backend` is `dxgi`.
+    /// falling back to the monitor when no game runs (CAP-04). When `backend`
+    /// is `dxgi`, follows the detected game's monitor instead (CAP-09).
     pub follow_game: bool,
     /// Include the mouse cursor in clips and screenshots (CAP-08). Supported
     /// by Windows.Graphics.Capture; DXGI Desktop Duplication does not draw it.
@@ -168,6 +171,7 @@ pub struct GameProfile {
     pub audio_microphone: Option<bool>,
     pub audio_bitrate_kbps: Option<u32>,
     pub folder: Option<PathBuf>,
+    pub monitor: Option<String>,
     pub follow_game: Option<bool>,
     pub cursor: Option<bool>,
 }
@@ -454,6 +458,9 @@ impl Config {
             }
             if let Some(folder) = &profile.folder {
                 config.storage.folder = Some(folder.clone());
+            }
+            if let Some(monitor) = &profile.monitor {
+                config.capture.monitor = Some(monitor.clone());
             }
             if let Some(follow_game) = profile.follow_game {
                 config.capture.follow_game = follow_game;

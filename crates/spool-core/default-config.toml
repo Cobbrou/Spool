@@ -37,6 +37,9 @@ only_while_gaming = false
 # it runs, and falls back to the main monitor when no game is running.
 # Ignored when `window` is set or `backend = "dxgi"`.
 follow_game = false
+# Monitor device name to capture when capturing a screen (CAP-09), e.g.
+# "\\\\.\\DISPLAY2" (see `spool probe`). Unset: the primary monitor.
+# monitor = "\\\\.\\DISPLAY1"
 # Include the mouse cursor in clips and screenshots (Windows.Graphics.Capture;
 # DXGI Desktop Duplication does not draw the cursor).
 cursor = false

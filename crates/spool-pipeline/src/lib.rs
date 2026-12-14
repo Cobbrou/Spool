@@ -14,6 +14,8 @@ use spool_buffer::{Packet, ReplayBuffer};
 mod replay;
 #[cfg(target_os = "windows")]
 pub use replay::*;
+#[cfg(target_os = "windows")]
+pub use spool_capture::monitor_name_of_window;
 
 /// A time base, `(num, den)`: one tick is `num / den` seconds.
 pub type TimeBase = (i32, i32);

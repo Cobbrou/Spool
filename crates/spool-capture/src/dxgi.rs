@@ -15,7 +15,7 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO, IDXGIDevice,
     IDXGIOutput1, IDXGIOutputDuplication,
 };
-use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint};
+use windows::Win32::Graphics::Gdi::{HMONITOR, MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint};
 use windows::Win32::System::Performance::QueryPerformanceFrequency;
 use windows::core::Interface;
 
@@ -35,19 +35,21 @@ pub struct DxgiSource {
 }
 
 impl DxgiSource {
-    pub fn new(device: &ID3D11Device) -> Result<Self, CaptureError> {
+    pub fn new(device: &ID3D11Device, monitor: Option<HMONITOR>) -> Result<Self, CaptureError> {
         // SAFETY: plain getters on a valid device; MonitorFromPoint with
         // DEFAULTTOPRIMARY always returns a monitor.
-        let (adapter, primary) = unsafe {
+        let (adapter, target_monitor) = unsafe {
             (
                 device.cast::<IDXGIDevice>()?.GetAdapter()?,
-                MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY),
+                monitor.unwrap_or_else(|| {
+                    MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY)
+                }),
             )
         };
         // SAFETY: EnumOutputs fails past the last output; GetDesc is a getter.
         let output = (0..)
             .map_while(|i| unsafe { adapter.EnumOutputs(i) }.ok())
-            .find(|output| unsafe { output.GetDesc() }.is_ok_and(|d| d.Monitor == primary))
+            .find(|output| unsafe { output.GetDesc() }.is_ok_and(|d| d.Monitor == target_monitor))
             .ok_or(CaptureError::NoOutput)?
             .cast::<IDXGIOutput1>()?;
         let mut frequency = 0;
@@ -135,7 +137,7 @@ mod tests {
     #[ignore = "needs the GPU of the main monitor as adapter 0 and a desktop session"]
     fn duplicates_the_primary_monitor() {
         let device = spool_gpu::d3d11::create_device(0).unwrap();
-        let mut source = DxgiSource::new(&device).unwrap();
+        let mut source = DxgiSource::new(&device, None).unwrap();
         // The first acquired frame is the whole current desktop.
         let frame = source.next_frame(Duration::from_secs(2)).unwrap().unwrap();
         assert!(frame.width > 0 && frame.height > 0);

@@ -1,8 +1,17 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { getLocaleMode, setLocaleMode, t, type LocaleMode } from '../i18n.svelte';
   import { getThemeMode, setThemeMode } from '../theme.svelte';
-  import type { Config, ConfigState, InstallBlocker, ThemeMode, UpdateCheckResult } from '../types';
+  import type {
+    Config,
+    ConfigState,
+    InstallBlocker,
+    ProbeReport,
+    ProbedDisplay,
+    ThemeMode,
+    UpdateCheckResult,
+  } from '../types';
 
   type Tab = 'general' | 'capture' | 'audio' | 'hotkeys' | 'games' | 'storage';
 
@@ -29,6 +38,17 @@
     onInstallUpdate: () => void;
     onToast: (text: string, tone?: 'info' | 'success' | 'error') => void;
   } = $props();
+
+  let displays = $state<ProbedDisplay[]>([]);
+
+  onMount(async () => {
+    try {
+      const report = await invoke<ProbeReport>('probe_capabilities');
+      displays = report.adapters.flatMap((a) => a.displays);
+    } catch {
+      // Non-fatal: keep primary monitor option.
+    }
+  });
 
   function blockerText(blocker: InstallBlocker): string {
     switch (blocker.kind) {
@@ -372,6 +392,26 @@
               </div>
             {/if}
           {/if}
+
+          <div class="field-row">
+            <label for="capture-monitor">{t('field-capture-monitor')}</label>
+            <select
+              id="capture-monitor"
+              class="select"
+              value={draft.capture.monitor ?? ''}
+              onchange={(e) => {
+                if (!draft) return;
+                draft.capture.monitor = e.currentTarget.value || null;
+              }}
+            >
+              <option value="">{t('field-monitor-primary')}</option>
+              {#each displays as d (d.name)}
+                <option value={d.name}>
+                  {d.name} ({d.width}×{d.height}{d.refresh_hz ? ` @ ${d.refresh_hz} Hz` : ''}{d.main ? ' ★' : ''})
+                </option>
+              {/each}
+            </select>
+          </div>
 
           <div class="field-row">
             <label for="capture-backend">{t('field-capture-backend')}</label>

@@ -61,6 +61,7 @@ export type Config = {
   };
   capture: {
     window: string | null;
+    monitor: string | null;
     follow_game: boolean;
     cursor: boolean;
     backend: 'auto' | 'wgc' | 'dxgi';
