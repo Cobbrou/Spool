@@ -129,6 +129,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            apps/spool-app/src-tauri -> apps/spool-app/src-tauri/target
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
