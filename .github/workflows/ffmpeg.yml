@@ -1,0 +1,50 @@
+# Builds Spool's FFmpeg with tools/build-ffmpeg.sh and publishes it as the
+# `ffmpeg-<version>` pre-release (ADR-0015): the DLLs, import libraries and
+# headers that tools/fetch-ffmpeg.ps1 downloads, and the source archive that
+# every Spool release attaches. Run by hand after changing the script, then
+# pin the new archives in tools/fetch-ffmpeg.ps1.
+#
+#   gh workflow run ffmpeg.yml
+name: FFmpeg
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and publish FFmpeg
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: >-
+            make nasm diffutils zip
+            mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-pkgconf
+
+      - name: Build
+        shell: msys2 {0}
+        run: tools/build-ffmpeg.sh dist
+
+      # A pre-release, so that GitHub never serves it as the latest Spool
+      # release, which the update check reads (ADR-0011).
+      - name: Publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag=$(basename dist/*-source.tar -source.tar)
+          gh release create "$tag" dist/* --prerelease --target "$GITHUB_SHA" \
+            --title "$tag (build dependency)" \
+            --notes "FFmpeg as built by tools/build-ffmpeg.sh at $GITHUB_SHA, for Spool's builds and installers (ADR-0015). Not a Spool release."
+          (cd dist && sha256sum -- *)
