@@ -1,7 +1,7 @@
 [package]
 name = "spool-app"
 description = "The Spool window: the clip library, its player, trims and copies."
-version = "0.2.1"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.98"
 license = "GPL-3.0-or-later"
@@ -11,6 +11,10 @@ publish = false
 # Kept out of the Cargo workspace: Tauri needs the built frontend (dist/) to
 # compile, and webkit2gtk on Linux. CI builds it in its own job.
 [workspace]
+
+[features]
+# Embeds `frontendDist` (../dist) instead of loading `devUrl` (localhost:5173).
+custom-protocol = ["tauri/custom-protocol"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

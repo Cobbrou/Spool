@@ -147,7 +147,7 @@ jobs:
           corepack enable pnpm
           pnpm --dir apps/spool-app install --frozen-lockfile
           pnpm --dir apps/spool-app build
-          cargo build --release --locked --manifest-path apps/spool-app/src-tauri/Cargo.toml
+          cargo build --release --locked --features custom-protocol --manifest-path apps/spool-app/src-tauri/Cargo.toml
 
       - name: Build the installer
         run: |
