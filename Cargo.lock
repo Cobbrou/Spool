@@ -2156,6 +2156,7 @@ dependencies = [
  "anyhow",
  "spool-core",
  "spool-ipc",
+ "spool-library",
  "spool-platform",
 ]
 

@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use thiserror::Error;
 
 pub use index::Library;
-pub use sidecar::{AudioTrack, Game, SCHEMA, Sidecar, Video, new_id, sidecar_path};
+pub use sidecar::{AudioTrack, Game, SCHEMA, Sidecar, Video, edit_sidecar, new_id, sidecar_path};
 
 #[derive(Debug, Error)]
 pub enum LibraryError {
@@ -25,6 +25,10 @@ pub enum LibraryError {
         path: PathBuf,
         source: serde_json::Error,
     },
+    #[error(
+        "{clip} has no Spool sidecar next to it: Spool saved it before writing sidecars (v0.1.0-alpha.1 or earlier), or it is not a Spool clip"
+    )]
+    NoSidecar { clip: PathBuf },
     #[error("{path} comes from a newer Spool (sidecar schema {schema}): update Spool to read it")]
     Schema { path: PathBuf, schema: u32 },
     #[error("cannot encode a sidecar: {0}")]

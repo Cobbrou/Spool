@@ -105,6 +105,44 @@ impl Sidecar {
         }
         serde_json::from_str(&text).map_err(parse)
     }
+
+    /// Adds the tags it lacks (LIB-06), trimmed, blank ones skipped. Case
+    /// is ignored: `Ace` is already there if `ace` is.
+    pub fn add_tags<'a>(&mut self, tags: impl IntoIterator<Item = &'a str>) {
+        for tag in tags.into_iter().map(str::trim) {
+            if !tag.is_empty() && !self.tags.iter().any(|t| same_tag(t, tag)) {
+                self.tags.push(tag.to_owned());
+            }
+        }
+    }
+
+    /// Removes these tags, case ignored.
+    pub fn remove_tags<'a>(&mut self, tags: impl IntoIterator<Item = &'a str> + Clone) {
+        self.tags
+            .retain(|t| !tags.clone().into_iter().any(|tag| same_tag(t, tag)));
+    }
+}
+
+/// Applies `change` to the sidecar of `clip` and writes it back, leaving
+/// the index alone: [`Library::edit`](crate::Library::edit) updates both.
+pub fn edit_sidecar(
+    clip: &Path,
+    change: impl FnOnce(&mut Sidecar),
+) -> Result<Sidecar, LibraryError> {
+    let path = sidecar_path(clip);
+    if !path.exists() {
+        return Err(LibraryError::NoSidecar {
+            clip: clip.to_owned(),
+        });
+    }
+    let mut sidecar = Sidecar::read(&path)?;
+    change(&mut sidecar);
+    sidecar.write(clip)?;
+    Ok(sidecar)
+}
+
+fn same_tag(a: &str, b: &str) -> bool {
+    a.trim().to_lowercase() == b.trim().to_lowercase()
 }
 
 /// A new ULID: 48 bits of milliseconds since 1970, then 80 random bits, in
@@ -190,6 +228,16 @@ pub(crate) mod tests {
             Err(LibraryError::Parse { .. })
         ));
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn tags_ignore_case_blanks_and_repeats() {
+        let mut sidecar = sample("A");
+        sidecar.add_tags([" ace", "Clutch", "", "ACE", "clutch "]);
+        assert_eq!(sidecar.tags, ["ace", "Clutch"]);
+        sidecar.add_tags(["Été"]);
+        sidecar.remove_tags(["CLUTCH", "été", "missing"]);
+        assert_eq!(sidecar.tags, ["ace"]);
     }
 
     #[test]

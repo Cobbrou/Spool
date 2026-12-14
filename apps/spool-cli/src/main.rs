@@ -1,10 +1,13 @@
 //! `spool`, the command line of the daemon (UX-10): sends one request to
-//! `spoold` and prints its answer.
+//! `spoold` and prints its answer, or organizes a clip of the library
+//! itself (LIB-06).
 
+use std::path::Path;
 use std::process::ExitCode;
 
 use anyhow::{Context, bail};
 use spool_ipc::{Client, Request, Response};
+use spool_library::{Library, Sidecar, edit_sidecar};
 
 const USAGE: &str = "\
 Usage: spool <command>
@@ -13,6 +16,14 @@ Commands:
   clip      Save the replay buffer as a clip
   status    Show what spoold is doing
   logs      Open the folder of spoold's logs, to attach to a bug report
+  favorite <clip>
+            Mark a clip as a favorite
+  unfavorite <clip>
+            Remove a clip from the favorites
+  tag <clip> <tag>...
+            Add tags to a clip
+  untag <clip> <tag>...
+            Remove tags from a clip
   update check
             Ask GitHub whether a newer Spool is out
   help      Show this help
@@ -43,6 +54,14 @@ fn run(args: &[&str]) -> anyhow::Result<()> {
             return Ok(());
         }
         ["logs"] => return logs(),
+        ["favorite", clip] => return edit(clip, |s| s.favorite = true),
+        ["unfavorite", clip] => return edit(clip, |s| s.favorite = false),
+        ["tag", clip, tags @ ..] if !tags.is_empty() => {
+            return edit(clip, |s| s.add_tags(tags.iter().copied()));
+        }
+        ["untag", clip, tags @ ..] if !tags.is_empty() => {
+            return edit(clip, |s| s.remove_tags(tags.iter().copied()));
+        }
         ["clip"] => Request::SaveClip,
         ["status"] => Request::GetStatus,
         ["update", "check"] => Request::CheckUpdate,
@@ -74,6 +93,25 @@ fn run(args: &[&str]) -> anyhow::Result<()> {
         Response::UpToDate { version } => println!("Spool {version} is up to date"),
         Response::Error { message } => bail!("{message}"),
         Response::Hello { .. } => bail!("spoold answered out of turn"),
+    }
+    Ok(())
+}
+
+/// Organizes a clip (LIB-06) without spoold: its sidecar, then the index.
+/// An index spoold has not created yet is left alone, for spoold to build
+/// it whole from the sidecars.
+fn edit(clip: &str, change: impl FnOnce(&mut Sidecar)) -> anyhow::Result<()> {
+    let clip = Path::new(clip);
+    let db = spool_core::paths::library_db().context("cannot find the user's local data folder")?;
+    let sidecar = if db.exists() {
+        Library::open(&db)?.edit(clip, change)?
+    } else {
+        edit_sidecar(clip, change)?
+    };
+    println!("Favorite: {}", if sidecar.favorite { "yes" } else { "no" });
+    match sidecar.tags.as_slice() {
+        [] => println!("Tags: none"),
+        tags => println!("Tags: {}", tags.join(", ")),
     }
     Ok(())
 }

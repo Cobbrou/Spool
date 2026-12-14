@@ -16,6 +16,7 @@ path = "src/main.rs"
 anyhow = "1"
 spool-core = { path = "../../crates/spool-core" }
 spool-ipc = { path = "../../crates/spool-ipc" }
+spool-library = { path = "../../crates/spool-library" }
 spool-platform = { path = "../../crates/spool-platform" }
 
 [lints]

@@ -5,13 +5,14 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use rusqlite::{Connection, params};
 use rusqlite_migration::{M, Migrations};
 use tracing::warn;
 
 use crate::LibraryError;
-use crate::sidecar::{Sidecar, clip_path};
+use crate::sidecar::{Sidecar, clip_path, edit_sidecar};
 
 /// Append only: an applied migration never changes.
 const MIGRATIONS: &[&str] = &["CREATE TABLE clips (
@@ -45,6 +46,8 @@ impl Library {
         let mut db = Connection::open(path).map_err(open)?;
         db.pragma_update(None, "journal_mode", "WAL")
             .map_err(open)?;
+        // spoold and `spool` (later the UI) write it at the same time.
+        db.busy_timeout(Duration::from_secs(5)).map_err(open)?;
         Migrations::new(MIGRATIONS.iter().map(|sql| M::up(sql)).collect())
             .to_latest(&mut db)
             .map_err(|source| LibraryError::Migrate {
@@ -63,6 +66,23 @@ impl Library {
     /// Indexes the clip at `clip`, or updates it (same ID or same path).
     pub fn add(&self, clip: &Path, sidecar: &Sidecar) -> Result<(), LibraryError> {
         insert(&self.db, clip, sidecar)
+    }
+
+    /// Applies `change` to the sidecar of `clip` (tags, favorite: LIB-06),
+    /// writes it back, then updates the index. Returns the new sidecar.
+    pub fn edit(
+        &self,
+        clip: &Path,
+        change: impl FnOnce(&mut Sidecar),
+    ) -> Result<Sidecar, LibraryError> {
+        // The index holds absolute paths, as spoold writes them.
+        let clip = std::path::absolute(clip).map_err(|source| LibraryError::Read {
+            path: clip.to_owned(),
+            source,
+        })?;
+        let sidecar = edit_sidecar(&clip, change)?;
+        self.add(&clip, &sidecar)?;
+        Ok(sidecar)
     }
 
     /// Replaces the index with the clips under `folder` that have a sidecar,
@@ -133,6 +153,7 @@ fn find_sidecars(dir: &Path, found: &mut Vec<PathBuf>) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sidecar::sidecar_path;
     use crate::sidecar::tests::sample;
 
     #[test]
@@ -162,6 +183,38 @@ mod tests {
         drop(library);
         let library = Library::open(&dir.join("library.db")).unwrap();
         assert_eq!(library.count().unwrap(), 2);
+        drop(library);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn edits_reach_the_sidecar_and_the_index() {
+        let dir = std::env::temp_dir().join(format!("spool-edit-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let library = Library::open(&dir.join("library.db")).unwrap();
+        let clip = dir.join("a.mp4");
+        assert!(matches!(
+            library.edit(&clip, |s| s.favorite = true),
+            Err(LibraryError::NoSidecar { .. })
+        ));
+
+        sample("A").write(&clip).unwrap();
+        let edited = library
+            .edit(&clip, |s| {
+                s.favorite = true;
+                s.add_tags(["ace"]);
+            })
+            .unwrap();
+        assert_eq!(Sidecar::read(&sidecar_path(&clip)).unwrap(), edited);
+        let row: (bool, String) = library
+            .db
+            .query_row(
+                "SELECT favorite, json_extract(sidecar, '$.tags') FROM clips WHERE id = 'A'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(row, (true, r#"["ace"]"#.to_owned()));
         drop(library);
         fs::remove_dir_all(&dir).unwrap();
     }
