@@ -1,0 +1,30 @@
+[package]
+name = "spool-app"
+description = "The Spool window: the clip library and its player."
+version = "0.1.0-alpha.1"
+edition = "2024"
+rust-version = "1.98"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/Cobbrou/Spool"
+publish = false
+
+# Kept out of the Cargo workspace: Tauri needs the built frontend (dist/) to
+# compile, and webkit2gtk on Linux. CI builds it in its own job.
+[workspace]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+spool-core = { path = "../../../crates/spool-core" }
+spool-library = { path = "../../../crates/spool-library" }
+tauri = { version = "2", features = ["protocol-asset"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+dbg_macro = "warn"

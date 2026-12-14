@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "apps/*", "tools/bench-game", "tools/spike-wgc"]
+# Tauri needs its built frontend to compile: CI builds it in its own job.
+exclude = ["apps/spool-app"]
 
 [workspace.package]
 version = "0.1.0-alpha.1"

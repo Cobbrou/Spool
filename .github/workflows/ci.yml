@@ -1,4 +1,4 @@
-# Format, lint, test and audit the Cargo workspace (docs/quality.md §3).
+# Format, lint, test and audit the Cargo workspace and spool-app (docs/quality.md §3).
 name: CI
 
 on:
@@ -83,3 +83,33 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: EmbarkStudios/cargo-deny-action@v2
+      # spool-app lives outside the workspace (Tauri needs its built frontend).
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: apps/spool-app/src-tauri/Cargo.toml
+
+  app:
+    name: spool-app
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: apps/spool-app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: corepack enable pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test
+      - run: pnpm build
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/spool-app/src-tauri
+      - run: cargo fmt --check
+        working-directory: apps/spool-app/src-tauri
+      - run: cargo clippy --all-targets -- -D warnings
+        working-directory: apps/spool-app/src-tauri
