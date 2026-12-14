@@ -1,0 +1,4 @@
+# LF everywhere, whatever core.autocrlf says: include_str! must embed the
+# same text on every machine (CI checks out with CRLF on Windows).
+* text=auto eol=lf
+*.cmd text eol=crlf
