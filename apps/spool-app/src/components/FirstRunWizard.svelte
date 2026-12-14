@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
+  import HotkeyRecorder from './HotkeyRecorder.svelte';
   import { getLocaleMode, setLocaleMode, t, type LocaleMode } from '../i18n.svelte';
   import { getThemeMode, setThemeMode } from '../theme.svelte';
   import type { Config, ProbeReport, ThemeMode } from '../types';
@@ -180,12 +181,12 @@
 
         <div class="row">
           <label for="wiz-hk-clip">{t('field-hotkey-clip')}</label>
-          <input id="wiz-hk-clip" class="input mono" type="text" bind:value={draft.hotkeys.save_clip} />
+          <HotkeyRecorder id="wiz-hk-clip" bind:value={draft.hotkeys.save_clip} />
         </div>
 
         <div class="row">
           <label for="wiz-hk-ss">{t('field-hotkey-screenshot')}</label>
-          <input id="wiz-hk-ss" class="input mono" type="text" bind:value={draft.hotkeys.screenshot} />
+          <HotkeyRecorder id="wiz-hk-ss" bind:value={draft.hotkeys.screenshot} />
         </div>
 
         <div class="row">
@@ -397,11 +398,6 @@
     margin: 2px 0 0;
     font-size: 12px;
     color: var(--text-muted);
-  }
-
-  .mono {
-    font-family: ui-monospace, 'Cascadia Mono', monospace;
-    width: 150px;
   }
 
   .updates-choice {

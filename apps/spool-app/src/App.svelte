@@ -191,6 +191,19 @@
     }
   }
 
+  async function handleStartDaemon() {
+    busyAction = 'start_daemon';
+    try {
+      await invoke('start_daemon');
+      await pollDaemon();
+      pushToast(t('daemon-started'), 'success');
+    } catch (e) {
+      pushToast(t('daemon-start-error', { error: String(e) }), 'error');
+    } finally {
+      busyAction = null;
+    }
+  }
+
   function clearFilters() {
     kind = 'all';
     favoritesOnly = false;
@@ -214,6 +227,13 @@
     void loadClips();
     void loadConfig();
     void pollDaemon();
+    // Retry quickly on startup while auto-launched spoold finishes initializing.
+    const t1 = setTimeout(() => {
+      if (!daemon) void pollDaemon();
+    }, 800);
+    const t2 = setTimeout(() => {
+      if (!daemon) void pollDaemon();
+    }, 2000);
 
     const onFocus = () => {
       void loadClips();
@@ -223,6 +243,8 @@
     const timer = setInterval(pollDaemon, 5000);
     return () => {
       stopTheme();
+      clearTimeout(t1);
+      clearTimeout(t2);
       removeEventListener('focus', onFocus);
       clearInterval(timer);
     };
@@ -280,6 +302,7 @@
         if (configState) showWizard = true;
       }}
       onDaemonAction={handleDaemonAction}
+      onStartDaemon={handleStartDaemon}
     />
 
     <main class="main-area">
@@ -290,6 +313,7 @@
           {checkingUpdate}
           onSaved={(config: Config) => {
             if (configState) configState = { ...configState, config, first_run: false };
+            setTimeout(() => void pollDaemon(), 1200);
           }}
           onCheckUpdate={() => checkForUpdates(true)}
           onInstallUpdate={() => {

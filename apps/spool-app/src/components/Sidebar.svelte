@@ -29,6 +29,7 @@
     onOpenSettings,
     onOpenWizard,
     onDaemonAction,
+    onStartDaemon,
   }: {
     view: View;
     kind: FilterKind;
@@ -51,6 +52,7 @@
     onOpenSettings: () => void;
     onOpenWizard: () => void;
     onDaemonAction: (action: 'save_clip' | 'save_screenshot' | 'start_recording' | 'stop_recording') => void;
+    onStartDaemon: () => void;
   } = $props();
 
   const isAll = $derived(view === 'library' && kind === 'all' && !favoritesOnly && !selectedGame && !selectedTag);
@@ -142,6 +144,16 @@
           onclick={() => onDaemonAction(daemon.recording ? 'stop_recording' : 'start_recording')}
         >
           {daemon.recording ? t('daemon-action-record-stop') : t('daemon-action-record-start')}
+        </button>
+      </div>
+    {:else}
+      <div class="quick-actions">
+        <button
+          class="btn btn-sm btn-primary"
+          disabled={busyAction !== null}
+          onclick={onStartDaemon}
+        >
+          {t('daemon-action-start')}
         </button>
       </div>
     {/if}

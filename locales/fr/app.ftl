@@ -231,3 +231,9 @@ field-crashes-title = Rapports de plantage locaux
 field-crashes-hint = Les minidumps et rapports sont gardés uniquement en local et jamais envoyés automatiquement.
 field-crashes-open = Ouvrir le dossier des plantages
 
+hotkey-press = Appuyez sur une touche…
+hotkey-cancel-hint = Cliquez puis appuyez sur le raccourci (Échap pour annuler)
+daemon-action-start = Démarrer le démon
+daemon-started = Démon Spool démarré
+daemon-start-error = Impossible de démarrer le démon : { $error }
+

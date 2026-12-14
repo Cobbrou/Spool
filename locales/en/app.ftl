@@ -231,3 +231,9 @@ field-crashes-title = Local crash reports
 field-crashes-hint = Minidumps and panic reports are saved locally only and never sent automatically.
 field-crashes-open = Open crashes folder
 
+hotkey-press = Press keys…
+hotkey-cancel-hint = Click then press your shortcut (Esc to cancel)
+daemon-action-start = Start daemon
+daemon-started = Spool daemon started
+daemon-start-error = Could not start daemon: { $error }
+

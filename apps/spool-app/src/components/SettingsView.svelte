@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
+  import HotkeyRecorder from './HotkeyRecorder.svelte';
   import { getLocaleMode, setLocaleMode, t, type LocaleMode } from '../i18n.svelte';
   import { getThemeMode, setThemeMode } from '../theme.svelte';
   import type {
@@ -519,15 +520,15 @@
         <div class="field-group">
           <div class="field-row">
             <label for="hk-clip">{t('field-hotkey-clip')}</label>
-            <input id="hk-clip" class="input key-input" type="text" bind:value={draft.hotkeys.save_clip} />
+            <HotkeyRecorder id="hk-clip" bind:value={draft.hotkeys.save_clip} />
           </div>
           <div class="field-row">
             <label for="hk-ss">{t('field-hotkey-screenshot')}</label>
-            <input id="hk-ss" class="input key-input" type="text" bind:value={draft.hotkeys.screenshot} />
+            <HotkeyRecorder id="hk-ss" bind:value={draft.hotkeys.screenshot} />
           </div>
           <div class="field-row">
             <label for="hk-rec">{t('field-hotkey-record')}</label>
-            <input id="hk-rec" class="input key-input" type="text" bind:value={draft.hotkeys.record} />
+            <HotkeyRecorder id="hk-rec" bind:value={draft.hotkeys.record} />
           </div>
 
           <hr class="divider" />
@@ -542,12 +543,7 @@
           {/each}
 
           <div class="add-row">
-            <input
-              class="input"
-              type="text"
-              bind:value={newShortKeys}
-              placeholder={t('field-hotkey-short-keys')}
-            />
+            <HotkeyRecorder bind:value={newShortKeys} placeholder={t('field-hotkey-short-keys')} />
             <input
               class="input num-input"
               type="number"

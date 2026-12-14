@@ -252,11 +252,40 @@ fn get_config() -> Result<ConfigState, String> {
     })
 }
 
-/// Validates and writes `config.toml` atomically.
-#[tauri::command]
+/// Validates and writes `config.toml` atomically, then restarts `spoold`
+/// (unless a manual recording is active) so changed hotkeys and capture
+/// settings take effect immediately.
+#[tauri::command(async)]
 fn save_config(config: Config) -> Result<(), String> {
     let config_path = paths::config_file().ok_or("cannot find the configuration folder")?;
-    config.save(&config_path).map_err(|e| e.to_string())
+    config.save(&config_path).map_err(|e| e.to_string())?;
+    #[cfg(target_os = "windows")]
+    restart_daemon_if_safe();
+    Ok(())
+}
+
+/// Starts `spoold.exe` if it is not already running and waits briefly for its
+/// IPC pipe to accept connections.
+#[tauri::command(async)]
+fn start_daemon() -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        if Client::connect().is_ok() {
+            return Ok(());
+        }
+        let spoold = find_spoold_exe()
+            .ok_or_else(|| "spoold.exe was not found next to spool-app.exe".to_owned())?;
+        spawn_spoold(&spoold).map_err(|e| e.to_string())?;
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_millis(200));
+            if Client::connect().is_ok() {
+                return Ok(());
+            }
+        }
+        Err("spoold started but did not answer over IPC in time".into())
+    }
+    #[cfg(not(target_os = "windows"))]
+    Err("starting spoold from the UI works on Windows only so far".into())
 }
 
 /// Queries `spoold` over IPC for its live status; `None` if not running.
@@ -505,28 +534,71 @@ fn open_crashes_folder() -> Result<(), String> {
     ))
 }
 
+#[cfg(target_os = "windows")]
+fn find_spoold_exe() -> Option<PathBuf> {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let adjacent = dir.join("spoold.exe");
+        if adjacent.is_file() {
+            return Some(adjacent);
+        }
+    }
+    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+        let installed = PathBuf::from(local_app_data)
+            .join("Programs")
+            .join("Spool")
+            .join("spoold.exe");
+        if installed.is_file() {
+            return Some(installed);
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn spawn_spoold(path: &Path) -> std::io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    std::process::Command::new(path)
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map(|_| ())
+}
+
+/// Restarts `spoold.exe` after a config change unless a manual recording is
+/// active, so updated hotkeys and video/audio settings apply right away.
+#[cfg(target_os = "windows")]
+fn restart_daemon_if_safe() {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    if let Some(info) = query_daemon()
+        && info.status.recording
+    {
+        return;
+    }
+    let Some(spoold) = find_spoold_exe() else {
+        return;
+    };
+    let _ = std::process::Command::new("taskkill")
+        .args(["/F", "/IM", "spoold.exe"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    std::thread::sleep(Duration::from_millis(300));
+    let _ = spawn_spoold(&spoold);
+}
+
 /// Starts `spoold.exe` in the background if it sits alongside `spool-app.exe`
 /// and is not already running, so opening Spool works out of the box.
 #[cfg(target_os = "windows")]
 fn ensure_daemon_running() {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
     std::thread::spawn(|| {
         if Client::connect().is_ok() {
             return;
         }
-        let Ok(exe) = std::env::current_exe() else {
-            return;
-        };
-        let Some(dir) = exe.parent() else {
-            return;
-        };
-        let spoold = dir.join("spoold.exe");
-        if spoold.is_file() {
-            let _ = std::process::Command::new(spoold)
-                .creation_flags(CREATE_NO_WINDOW)
-                .spawn();
+        if let Some(spoold) = find_spoold_exe() {
+            let _ = spawn_spoold(&spoold);
         }
     });
 }
@@ -568,6 +640,7 @@ fn main() {
             save_config,
             daemon_status,
             daemon_action,
+            start_daemon,
             check_update,
             install_update,
             open_release_notes,

@@ -3,6 +3,7 @@ import { FluentResource } from '@fluent/bundle';
 import { expect, test } from 'vitest';
 import { clock } from './format';
 import { countGames, countTags, filterAndSort } from './lib/filter';
+import { formatHotkeyEvent } from './lib/hotkey';
 import type { Item } from './types';
 
 function makeItem(overrides: Partial<Item> & { id: string }): Item {
@@ -154,4 +155,21 @@ test('filterAndSort and facet counts stay fast with 5,000 clips (Phase 2 exit cr
   expect(gameCounts).toHaveLength(5);
   expect(tagCounts).toHaveLength(5);
   expect(elapsedMs).toBeLessThan(250);
+});
+
+test('formatHotkeyEvent formats key combinations for global_hotkey', () => {
+  expect(
+    formatHotkeyEvent({ key: 'F10', code: 'F10', ctrlKey: false, altKey: true, shiftKey: false, metaKey: false }),
+  ).toBe('Alt+F10');
+  expect(
+    formatHotkeyEvent({ key: 's', code: 'KeyS', ctrlKey: true, altKey: false, shiftKey: true, metaKey: false }),
+  ).toBe('Ctrl+Shift+S');
+  // AZERTY unshifted Digit1 produces "&" as key, should still map to "1".
+  expect(
+    formatHotkeyEvent({ key: '&', code: 'Digit1', ctrlKey: false, altKey: true, shiftKey: false, metaKey: false }),
+  ).toBe('Alt+1');
+  // Lone modifier press is ignored.
+  expect(
+    formatHotkeyEvent({ key: 'Control', code: 'ControlLeft', ctrlKey: true, altKey: false, shiftKey: false, metaKey: false }),
+  ).toBeNull();
 });
