@@ -3521,7 +3521,7 @@ dependencies = [
 
 [[package]]
 name = "spool-app"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -3541,7 +3541,7 @@ dependencies = [
 
 [[package]]
 name = "spool-audio"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "thiserror 2.0.21",
  "tracing",
@@ -3550,11 +3550,11 @@ dependencies = [
 
 [[package]]
 name = "spool-buffer"
-version = "0.2.1"
+version = "0.2.2"
 
 [[package]]
 name = "spool-core"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "directories",
  "jiff",
@@ -3566,7 +3566,7 @@ dependencies = [
 
 [[package]]
 name = "spool-encode"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "rsmpeg",
  "serde",
@@ -3579,7 +3579,7 @@ dependencies = [
 
 [[package]]
 name = "spool-games"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "keyvalues-parser",
  "serde",
@@ -3590,7 +3590,7 @@ dependencies = [
 
 [[package]]
 name = "spool-gpu"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "thiserror 2.0.21",
  "windows 0.101.0",
@@ -3598,7 +3598,7 @@ dependencies = [
 
 [[package]]
 name = "spool-ipc"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "interprocess",
  "serde",
@@ -3610,7 +3610,7 @@ dependencies = [
 
 [[package]]
 name = "spool-library"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "getrandom 0.4.4",
  "jiff",
@@ -3625,7 +3625,7 @@ dependencies = [
 
 [[package]]
 name = "spool-mux"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "rsmpeg",
  "spool-buffer",
@@ -3634,7 +3634,7 @@ dependencies = [
 
 [[package]]
 name = "spool-platform"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "fluent-bundle",
  "global-hotkey",
@@ -3648,7 +3648,7 @@ dependencies = [
 
 [[package]]
 name = "spool-update"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "reqwest 0.12.28",
  "semver",

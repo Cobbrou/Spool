@@ -5,7 +5,7 @@ members = ["crates/*", "apps/*", "tools/bench-game", "tools/spike-wgc"]
 exclude = ["apps/spool-app"]
 
 [workspace.package]
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 # MSRV = latest stable - 2 (ADR-0009). Bump it with each new stable release.
 rust-version = "1.98"

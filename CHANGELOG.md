@@ -4,6 +4,10 @@ All notable changes to Spool are documented in this file. It is generated
 from commit messages by [git-cliff](https://git-cliff.org/); versions follow
 [Semantic Versioning](https://semver.org/) and the [roadmap](docs/roadmap.md).
 
+## [0.2.2] — 2026-12-15
+
+Patch release adding interactive keybind recording, audio device selection, detected games in Settings, clip deletion & external-delete pruning, AppData sidecar storage, live hotkey/config reload over IPC, and closing the Spool window when quitting from the system tray.
+
 ## [0.2.1] — 2026-12-14
 
 Patch release with faster cached release builds (`Swatinem/rust-cache` + thin LTO), validating signed in-app updates (`v0.2.0` → `v0.2.1`) from the Spool UI.
