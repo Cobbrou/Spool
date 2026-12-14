@@ -20,6 +20,9 @@ length_secs = 30
 # Memory cap of the video buffer, in MB; it wins over length_secs.
 # 30 s of 1080p60 at 20 Mb/s take about 75 MB.
 max_memory_mb = 512
+# Only run capture and encoding while a known game is running (no GPU or
+# audio work on the desktop).
+only_while_gaming = false
 
 [capture]
 # The game to capture, by its executable name (Task Manager, Details tab),

@@ -92,6 +92,9 @@ pub struct ShortClip {
 pub struct Buffer {
     pub length_secs: u32,
     pub max_memory_mb: u32,
+    /// Only run the capture and encoding pipeline while a game is detected
+    /// (BUF-08).
+    pub only_while_gaming: bool,
 }
 
 /// What and how to capture (CAP-01, CAP-02, CAP-03).
@@ -298,6 +301,7 @@ impl Default for Buffer {
         Self {
             length_secs: 30,
             max_memory_mb: 512,
+            only_while_gaming: false,
         }
     }
 }

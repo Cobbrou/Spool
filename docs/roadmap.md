@@ -159,7 +159,8 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 - [x] GAME-05 — Exclusion list: `games.exclude` in `config.toml` ignores listed executables for game detection and pauses monitor capture and screenshots while one is in the foreground
 - [ ] Games: GAME-03, GAME-04, CAP-04, CAP-09, ENC-09
 - [x] BUF-03 — Multiple durations: `hotkeys.short_clips` in `config.toml`, each hotkey saving only the last N seconds of the buffer, and `spool clip <seconds>`
-- [ ] Buffer: BUF-05 (manual recording), BUF-08
+- [x] BUF-08 — Buffer only while gaming: `buffer.only_while_gaming` in `config.toml` starts the capture and encoding pipeline only when a game is detected and stops it when the game exits
+- [ ] Buffer: BUF-05 (manual recording)
 - [x] EDT-01 — Lossless trim: a new clip next to the original, from the keyframe at or before the start (up to 1 s earlier), in `spool-app` (start and end marks in the player) and with `spool trim` ([ADR-0020](./adr/0020-lossless-trim.md))
 - [x] SHR-01 — Copy to clipboard: the clip or screenshot as a file (`CF_HDROP`), pasted into Discord, a chat or a folder, from the player in `spool-app` or with `spool copy`; dragging a card out of the window to come
 - [ ] UX: UX-06, UX-08, UX-09, UX-12 (in-app updates), UX-13, UX-15 (beta channel), CAP-08, PRV-05

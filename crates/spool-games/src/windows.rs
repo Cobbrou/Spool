@@ -98,12 +98,21 @@ impl Detector {
     /// Starts the `games` thread, which reads the installed games then
     /// follows the foreground window until the process ends.
     pub fn start(rules: Rules) -> io::Result<Self> {
+        Self::start_notifying(rules, || {})
+    }
+
+    /// Like [`Self::start`], calling `on_change` on the `games` thread
+    /// whenever the detected game starts, changes or ends.
+    pub fn start_notifying(
+        rules: Rules,
+        on_change: impl Fn() + Send + 'static,
+    ) -> io::Result<Self> {
         let playing = Arc::default();
         let excluded = Arc::new(AtomicBool::new(false));
         let (shared_playing, shared_excluded) = (Arc::clone(&playing), Arc::clone(&excluded));
         thread::Builder::new()
             .name("games".into())
-            .spawn(move || watch(rules, shared_playing, shared_excluded))?;
+            .spawn(move || watch(rules, shared_playing, shared_excluded, Box::new(on_change)))?;
         Ok(Self { playing, excluded })
     }
 
@@ -130,10 +139,12 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn end_if_closed(playing: &mut Option<Playing>) {
+fn end_if_closed(playing: &mut Option<Playing>) -> bool {
     if let Some(ended) = playing.take_if(|playing| !playing.process.running()) {
         info!("game ended: {}", ended.game.name);
+        return true;
     }
+    false
 }
 
 /// What the foreground hook needs, owned by the `games` thread.
@@ -143,6 +154,7 @@ struct Watch {
     scanned: Instant,
     playing: Arc<Mutex<Option<Playing>>>,
     excluded: Arc<AtomicBool>,
+    on_change: Box<dyn Fn() + Send>,
 }
 
 impl Watch {
@@ -169,7 +181,12 @@ thread_local! {
 }
 
 /// The `games` thread.
-fn watch(rules: Rules, playing: Arc<Mutex<Option<Playing>>>, excluded: Arc<AtomicBool>) {
+fn watch(
+    rules: Rules,
+    playing: Arc<Mutex<Option<Playing>>>,
+    excluded: Arc<AtomicBool>,
+    on_change: Box<dyn Fn() + Send>,
+) {
     let catalog = scan(&rules);
     info!(
         "game detection on: {} installed games, {} custom, {} excluded",
@@ -183,6 +200,7 @@ fn watch(rules: Rules, playing: Arc<Mutex<Option<Playing>>>, excluded: Arc<Atomi
         scanned: Instant::now(),
         playing,
         excluded,
+        on_change,
     }));
     // A game already in front when Spool starts.
     // SAFETY: no precondition.
@@ -251,7 +269,10 @@ fn on_foreground(window: HWND) {
                     path.display()
                 );
             }
-            end_if_closed(&mut lock(&watch.playing));
+            let ended = end_if_closed(&mut lock(&watch.playing));
+            if ended {
+                (watch.on_change)();
+            }
             return;
         }
         if was_excluded {
@@ -262,16 +283,27 @@ fn on_foreground(window: HWND) {
             watch.scan();
             game = watch.catalog.find(&path);
         }
-        let mut playing = lock(&watch.playing);
-        end_if_closed(&mut playing);
-        let Some(game) = game else {
-            debug!("in the foreground, not a known game: {}", path.display());
-            return;
+        let changed = {
+            let mut playing = lock(&watch.playing);
+            let ended = end_if_closed(&mut playing);
+            match game {
+                None => {
+                    debug!("in the foreground, not a known game: {}", path.display());
+                    ended
+                }
+                Some(game) => {
+                    let is_new = playing.as_ref().is_none_or(|playing| playing.game != game);
+                    if is_new {
+                        info!("game detected: {} ({})", game.name, path.display());
+                    }
+                    *playing = Some(Playing { game, process });
+                    is_new
+                }
+            }
         };
-        if playing.as_ref().is_none_or(|playing| playing.game != game) {
-            info!("game detected: {} ({})", game.name, path.display());
+        if changed {
+            (watch.on_change)();
         }
-        *playing = Some(Playing { game, process });
     });
 }
 
