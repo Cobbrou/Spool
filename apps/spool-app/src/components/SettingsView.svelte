@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { invoke } from '@tauri-apps/api/core';
+  import { convertFileSrc, invoke } from '@tauri-apps/api/core';
   import HotkeyRecorder from './HotkeyRecorder.svelte';
   import { getLocaleMode, setLocaleMode, t, type LocaleMode } from '../i18n.svelte';
   import { getThemeMode, setThemeMode } from '../theme.svelte';
@@ -40,7 +40,22 @@
     onToast: (text: string, tone?: 'info' | 'success' | 'error') => void;
   } = $props();
 
+  interface DetectedGame {
+    name: string;
+    dir: string;
+    steam_app_id: number | null;
+    icon: string | null;
+  }
+
   let displays = $state<ProbedDisplay[]>([]);
+  let detectedGames = $state<DetectedGame[]>([]);
+  let detectedFilter = $state('');
+
+  const filteredDetectedGames = $derived.by(() => {
+    const q = detectedFilter.trim().toLowerCase();
+    if (!q) return detectedGames;
+    return detectedGames.filter((g) => g.name.toLowerCase().includes(q) || g.dir.toLowerCase().includes(q));
+  });
 
   onMount(async () => {
     try {
@@ -48,6 +63,11 @@
       displays = report.adapters.flatMap((a) => a.displays);
     } catch {
       // Non-fatal: keep primary monitor option.
+    }
+    try {
+      detectedGames = await invoke<DetectedGame[]>('detected_games');
+    } catch {
+      // Non-fatal.
     }
   });
 
@@ -560,6 +580,39 @@
       {:else if tab === 'games'}
         <div class="field-group">
           <div>
+            <h3>{t('field-games-detected', { count: detectedGames.length })}</h3>
+            <p class="hint">{t('field-games-detected-hint')}</p>
+          </div>
+
+          {#if detectedGames.length > 0}
+            <input
+              class="input"
+              type="search"
+              bind:value={detectedFilter}
+              placeholder={t('field-games-detected-search')}
+            />
+            <div class="detected-list">
+              {#each filteredDetectedGames as game (game.dir)}
+                <div class="detected-row">
+                  {#if game.icon}
+                    <img class="detected-icon" src={convertFileSrc(game.icon)} alt="" loading="lazy" />
+                  {:else}
+                    <span class="detected-badge" aria-hidden="true">{game.name.slice(0, 1).toUpperCase()}</span>
+                  {/if}
+                  <div class="detected-meta">
+                    <span class="detected-name">{game.name}</span>
+                    <span class="detected-dir mono muted">{game.dir}</span>
+                  </div>
+                </div>
+              {/each}
+            </div>
+          {:else}
+            <p class="hint">{t('field-games-detected-empty')}</p>
+          {/if}
+
+          <hr class="divider" />
+
+          <div>
             <h3>{t('field-games-custom')}</h3>
             <p class="hint">{t('field-games-custom-hint')}</p>
           </div>
@@ -800,9 +853,69 @@
     text-align: right;
   }
 
-  .key-input {
-    width: 170px;
-    font-family: ui-monospace, 'Cascadia Mono', monospace;
+  .detected-list {
+    max-height: 240px;
+    overflow-y: auto;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    background: var(--bg-surface);
+    display: flex;
+    flex-direction: column;
+  }
+
+  .detected-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
+  .detected-row:last-child {
+    border-bottom: 0;
+  }
+
+  .detected-icon,
+  .detected-badge {
+    width: 24px;
+    height: 24px;
+    border-radius: 5px;
+    flex-shrink: 0;
+  }
+
+  .detected-icon {
+    object-fit: cover;
+  }
+
+  .detected-badge {
+    display: grid;
+    place-items: center;
+    background: var(--accent-soft);
+    color: var(--accent-hover);
+    font-size: 11px;
+    font-weight: 700;
+  }
+
+  .detected-meta {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .detected-name {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .detected-dir {
+    font-size: 11px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .mono {

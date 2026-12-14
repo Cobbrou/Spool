@@ -520,6 +520,47 @@ fn game_artwork(games: Vec<GameArtworkQuery>) -> HashMap<String, GameArtworkInfo
     out
 }
 
+/// An installed game automatically detected from local launchers (GAME-01).
+#[derive(Serialize)]
+struct DetectedGame {
+    name: String,
+    dir: PathBuf,
+    steam_app_id: Option<u32>,
+    icon: Option<PathBuf>,
+}
+
+/// Lists installed games detected locally from Steam, Epic, GOG and Battle.net
+/// (GAME-01, GAME-04, zero network calls).
+#[tauri::command(async)]
+fn detected_games() -> Vec<DetectedGame> {
+    #[cfg(target_os = "windows")]
+    {
+        let steam = spool_games::steam_dir();
+        let custom = paths::games_cache_dir();
+        let mut games: Vec<DetectedGame> = spool_games::installed_games()
+            .into_iter()
+            .map(|g| {
+                let art = spool_games::resolve_artwork(
+                    &g.name,
+                    g.steam_app_id,
+                    steam.as_deref(),
+                    custom.as_deref(),
+                );
+                DetectedGame {
+                    name: g.name,
+                    dir: g.dir,
+                    steam_app_id: g.steam_app_id,
+                    icon: art.icon,
+                }
+            })
+            .collect();
+        games.sort_by_key(|g| g.name.to_lowercase());
+        games
+    }
+    #[cfg(not(target_os = "windows"))]
+    Vec::new()
+}
+
 /// Opens the local crash reports and minidumps folder (PRV-05).
 #[tauri::command]
 fn open_crashes_folder() -> Result<(), String> {
@@ -646,6 +687,7 @@ fn main() {
             open_release_notes,
             probe_capabilities,
             game_artwork,
+            detected_games,
             open_crashes_folder
         ])
         .run(tauri::generate_context!());

@@ -236,4 +236,8 @@ hotkey-cancel-hint = Click then press your shortcut (Esc to cancel)
 daemon-action-start = Start daemon
 daemon-started = Spool daemon started
 daemon-start-error = Could not start daemon: { $error }
+field-games-detected = Detected games ({ $count })
+field-games-detected-hint = Automatically found from your local Steam, Epic, GOG and Battle.net libraries.
+field-games-detected-search = Filter detected games…
+field-games-detected-empty = No installed games detected yet.
 

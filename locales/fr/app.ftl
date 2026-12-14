@@ -236,4 +236,8 @@ hotkey-cancel-hint = Cliquez puis appuyez sur le raccourci (Échap pour annuler)
 daemon-action-start = Démarrer le démon
 daemon-started = Démon Spool démarré
 daemon-start-error = Impossible de démarrer le démon : { $error }
+field-games-detected = Jeux détectés ({ $count })
+field-games-detected-hint = Trouvés automatiquement dans vos bibliothèques locales Steam, Epic, GOG et Battle.net.
+field-games-detected-search = Filtrer les jeux détectés…
+field-games-detected-empty = Aucun jeu installé détecté pour l'instant.
 
