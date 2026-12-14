@@ -1,6 +1,7 @@
 //! The tray icon and the global hotkey, on a Win32 message loop.
 
 use std::str::FromStr;
+use std::sync::mpsc::{self, Receiver, Sender};
 
 use fluent_bundle::FluentArgs;
 use global_hotkey::hotkey::{HotKey, HotKeyParseError};
@@ -8,11 +9,17 @@ use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use thiserror::Error;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{BadIcon, Icon, TrayIconBuilder, TrayIconEvent};
+use windows::Win32::Foundation::{LPARAM, WPARAM};
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetMessageW, MSG, TranslateMessage,
+    DispatchMessageW, GetMessageW, MSG, PostThreadMessageW, TranslateMessage, WM_APP,
 };
 
 use crate::i18n::Strings;
+
+/// Application-defined Win32 message posted to wake [`run`]'s message loop
+/// when a [`PlatformCommand`] is queued.
+const WM_RELOAD: u32 = WM_APP + 1;
 
 #[derive(Debug, Error)]
 pub enum PlatformError {
@@ -37,6 +44,75 @@ pub enum PlatformError {
     Tray(#[from] tray_icon::Error),
     #[error("cannot create the tray icon: {0}")]
     Icon(#[from] BadIcon),
+    #[error("the tray and hotkey loop has stopped")]
+    Stopped,
+}
+
+/// Hotkeys to register with Windows (UX-01, BUF-03, BUF-05, LIB-09).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HotkeyBindings {
+    pub save_clip: String,
+    pub screenshot: String,
+    pub record: String,
+    pub short_clips: Vec<(String, u32)>,
+}
+
+enum PlatformCommand {
+    Reload {
+        hotkeys: HotkeyBindings,
+        check_automatically: bool,
+        reply: Sender<Result<(), PlatformError>>,
+    },
+}
+
+/// Handle to push live updates (such as reloaded hotkeys) to the message loop
+/// running in [`run`].
+#[derive(Clone)]
+pub struct PlatformHandle {
+    thread_id: u32,
+    sender: Sender<PlatformCommand>,
+}
+
+/// Receiving end passed to [`run`] on the thread that created the channel.
+pub struct PlatformInbox(Receiver<PlatformCommand>);
+
+/// Creates a handle/inbox pair bound to the calling thread (which must be the
+/// thread that calls [`run`]).
+pub fn channel() -> (PlatformHandle, PlatformInbox) {
+    // SAFETY: `GetCurrentThreadId` has no preconditions and always succeeds.
+    let thread_id = unsafe { GetCurrentThreadId() };
+    let (sender, receiver) = mpsc::channel();
+    (
+        PlatformHandle { thread_id, sender },
+        PlatformInbox(receiver),
+    )
+}
+
+impl PlatformHandle {
+    /// Replaces the registered global hotkeys and updates the tray menu labels
+    /// on the message-loop thread, waiting for the outcome.
+    pub fn reload(
+        &self,
+        hotkeys: HotkeyBindings,
+        check_automatically: bool,
+    ) -> Result<(), PlatformError> {
+        let (reply, response) = mpsc::channel();
+        self.sender
+            .send(PlatformCommand::Reload {
+                hotkeys,
+                check_automatically,
+                reply,
+            })
+            .map_err(|_| PlatformError::Stopped)?;
+        // SAFETY: `thread_id` is the Win32 thread ID captured in `channel()`;
+        // posting an application-defined message with zero WPARAM/LPARAM is
+        // safe even if the thread has already exited (in which case `recv`
+        // returns `Disconnected`).
+        unsafe {
+            let _ = PostThreadMessageW(self.thread_id, WM_RELOAD, WPARAM(0), LPARAM(0));
+        }
+        response.recv().map_err(|_| PlatformError::Stopped)?
+    }
 }
 
 /// What the user asked for, from the hotkey or the tray menu.
@@ -53,33 +129,120 @@ pub enum Action {
     CheckAutomatically(bool),
 }
 
-/// Shows the tray icon and registers `hotkey` (save a clip), `screenshot`,
-/// `record` (toggle manual recording) and `short_clips` (keys, seconds: save
-/// the end of the buffer), then runs the message loop on the calling thread
-/// until the user picks "Quit". `on_action` runs on this thread for each
-/// hotkey press and each menu pick: it must return quickly.
-/// `check_automatically` is the initial state of its menu item. A screenshot,
-/// record or short clip hotkey that cannot be registered is logged: the
-/// others still work.
-pub fn run(
-    hotkey: &str,
-    screenshot: &str,
-    record: &str,
-    short_clips: &[(&str, u32)],
-    check_automatically: bool,
-    mut on_action: impl FnMut(Action),
-) -> Result<(), PlatformError> {
-    let parsed = HotKey::from_str(hotkey).map_err(|source| PlatformError::Hotkey {
-        hotkey: hotkey.to_owned(),
-        source,
-    })?;
-    let manager = GlobalHotKeyManager::new()?;
-    manager
-        .register(parsed)
-        .map_err(|source| PlatformError::Register {
-            hotkey: hotkey.to_owned(),
-            source,
-        })?;
+type ShortClipHotkeys = Vec<(HotKey, String, u32)>;
+
+struct RegisteredHotkeys {
+    save_clip: HotKey,
+    screenshot: Option<HotKey>,
+    record: Option<HotKey>,
+    short_clips: ShortClipHotkeys,
+}
+
+impl RegisteredHotkeys {
+    fn register(
+        manager: &GlobalHotKeyManager,
+        bindings: &HotkeyBindings,
+    ) -> Result<Self, PlatformError> {
+        let save_clip =
+            HotKey::from_str(&bindings.save_clip).map_err(|source| PlatformError::Hotkey {
+                hotkey: bindings.save_clip.clone(),
+                source,
+            })?;
+        manager
+            .register(save_clip)
+            .map_err(|source| PlatformError::Register {
+                hotkey: bindings.save_clip.clone(),
+                source,
+            })?;
+        let (screenshot, record, short_clips) = register_optional(manager, bindings);
+        log_registered(bindings, &short_clips);
+        Ok(Self {
+            save_clip,
+            screenshot,
+            record,
+            short_clips,
+        })
+    }
+
+    fn unregister_all(&self, manager: &GlobalHotKeyManager) {
+        let mut keys = Vec::with_capacity(3 + self.short_clips.len());
+        keys.push(self.save_clip);
+        if let Some(shot) = self.screenshot {
+            keys.push(shot);
+        }
+        if let Some(rec) = self.record {
+            keys.push(rec);
+        }
+        keys.extend(self.short_clips.iter().map(|(key, _, _)| *key));
+        for key in keys {
+            if let Err(e) = manager.unregister(key) {
+                tracing::warn!("cannot unregister hotkey {key:?}: {e}");
+            }
+        }
+    }
+
+    fn reload(
+        &mut self,
+        manager: &GlobalHotKeyManager,
+        bindings: &HotkeyBindings,
+    ) -> Result<(), PlatformError> {
+        // Parse the required hotkey before unregistering anything so an
+        // invalid binding leaves the existing hotkeys untouched.
+        let new_save =
+            HotKey::from_str(&bindings.save_clip).map_err(|source| PlatformError::Hotkey {
+                hotkey: bindings.save_clip.clone(),
+                source,
+            })?;
+        self.unregister_all(manager);
+        if let Err(source) = manager.register(new_save) {
+            // Best-effort restore of the previous hotkeys so the user is not
+            // left without working bindings.
+            let _ = manager.register(self.save_clip);
+            if let Some(shot) = self.screenshot {
+                let _ = manager.register(shot);
+            }
+            if let Some(rec) = self.record {
+                let _ = manager.register(rec);
+            }
+            for (key, _, _) in &self.short_clips {
+                let _ = manager.register(*key);
+            }
+            return Err(PlatformError::Register {
+                hotkey: bindings.save_clip.clone(),
+                source,
+            });
+        }
+        let (screenshot, record, short_clips) = register_optional(manager, bindings);
+        log_registered(bindings, &short_clips);
+        *self = Self {
+            save_clip: new_save,
+            screenshot,
+            record,
+            short_clips,
+        };
+        Ok(())
+    }
+
+    fn action_for(&self, id: u32) -> Option<Action> {
+        if id == self.save_clip.id() {
+            Some(Action::SaveClip(None))
+        } else if self.screenshot.is_some_and(|shot| id == shot.id()) {
+            Some(Action::Screenshot)
+        } else if self.record.is_some_and(|rec| id == rec.id()) {
+            Some(Action::ToggleRecording)
+        } else {
+            self.short_clips
+                .iter()
+                .find(|(key, _, _)| id == key.id())
+                .map(|(_, _, secs)| Action::SaveClip(Some(*secs)))
+        }
+    }
+}
+
+fn register_optional(
+    manager: &GlobalHotKeyManager,
+    bindings: &HotkeyBindings,
+) -> (Option<HotKey>, Option<HotKey>, ShortClipHotkeys) {
     // Not worth failing over, unlike the clip hotkey.
     let optional = |keys: &str| {
         HotKey::from_str(keys)
@@ -99,20 +262,52 @@ pub fn run(
             .inspect_err(|e| tracing::warn!("{e}"))
             .ok()
     };
-    let shot = optional(screenshot);
-    let rec = optional(record);
-    let shorts: Vec<(HotKey, &str, u32)> = short_clips
+    let shot = optional(&bindings.screenshot);
+    let rec = optional(&bindings.record);
+    let shorts = bindings
+        .short_clips
         .iter()
-        .filter_map(|&(keys, secs)| Some((optional(keys)?, keys, secs)))
+        .filter_map(|(keys, secs)| Some((optional(keys)?, keys.clone(), *secs)))
         .collect();
+    (shot, rec, shorts)
+}
+
+fn log_registered(bindings: &HotkeyBindings, shorts: &[(HotKey, String, u32)]) {
+    tracing::info!(
+        "ready: {} saves a clip, {} takes a screenshot, {} toggles recording",
+        bindings.save_clip,
+        bindings.screenshot,
+        bindings.record
+    );
+    for (_, keys, secs) in shorts {
+        tracing::info!("{keys} saves the last {secs} s");
+    }
+}
+
+/// Shows the tray icon and registers `bindings` (save clip, screenshot, record
+/// and short clips), then runs the message loop on the calling thread until
+/// the user picks "Quit". `inbox` receives live reload requests from
+/// [`PlatformHandle::reload`]. `on_action` runs on this thread for each hotkey
+/// press and each menu pick: it must return quickly.
+/// `check_automatically` is the initial state of its menu item. A screenshot,
+/// record or short clip hotkey that cannot be registered is logged: the
+/// others still work.
+pub fn run(
+    bindings: &HotkeyBindings,
+    check_automatically: bool,
+    inbox: PlatformInbox,
+    mut on_action: impl FnMut(Action),
+) -> Result<(), PlatformError> {
+    let manager = GlobalHotKeyManager::new()?;
+    let mut registered = RegisteredHotkeys::register(&manager, bindings)?;
 
     let strings = Strings::system();
     let mut args = FluentArgs::new();
-    args.set("hotkey", hotkey);
+    args.set("hotkey", bindings.save_clip.as_str());
     let save = MenuItem::new(strings.get("tray-save-clip", Some(&args)), true, None);
-    args.set("hotkey", screenshot);
+    args.set("hotkey", bindings.screenshot.as_str());
     let take = MenuItem::new(strings.get("tray-screenshot", Some(&args)), true, None);
-    args.set("hotkey", record);
+    args.set("hotkey", bindings.record.as_str());
     let toggle_rec = MenuItem::new(strings.get("tray-record", Some(&args)), true, None);
     let check = MenuItem::new(strings.get("tray-check-update", None), true, None);
     let auto = CheckMenuItem::new(
@@ -137,12 +332,34 @@ pub fn run(
         .with_tooltip(strings.get("tray-tooltip", None))
         .with_icon(icon()?)
         .build()?;
-    tracing::info!(
-        "ready: {hotkey} saves a clip, {screenshot} takes a screenshot, {record} toggles recording"
-    );
-    for (_, keys, secs) in &shorts {
-        tracing::info!("{keys} saves the last {secs} s");
-    }
+
+    let apply_reloads = |registered: &mut RegisteredHotkeys| {
+        for command in inbox.0.try_iter() {
+            match command {
+                PlatformCommand::Reload {
+                    hotkeys,
+                    check_automatically,
+                    reply,
+                } => {
+                    let outcome = registered.reload(&manager, &hotkeys);
+                    if outcome.is_ok() {
+                        let mut args = FluentArgs::new();
+                        args.set("hotkey", hotkeys.save_clip.as_str());
+                        save.set_text(strings.get("tray-save-clip", Some(&args)));
+                        args.set("hotkey", hotkeys.screenshot.as_str());
+                        take.set_text(strings.get("tray-screenshot", Some(&args)));
+                        args.set("hotkey", hotkeys.record.as_str());
+                        toggle_rec.set_text(strings.get("tray-record", Some(&args)));
+                        auto.set_checked(check_automatically);
+                    }
+                    let _ = reply.send(outcome);
+                }
+            }
+        }
+    };
+
+    // Apply any reload queued before the message loop started.
+    apply_reloads(&mut registered);
 
     // The hotkey and the menu send their events to channels while a message
     // is dispatched; they are read after each one. Their event handlers are
@@ -155,20 +372,13 @@ pub fn run(
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        apply_reloads(&mut registered);
         for event in GlobalHotKeyEvent::receiver().try_iter() {
             if event.state != HotKeyState::Pressed {
                 continue;
             }
-            if event.id == parsed.id() {
-                on_action(Action::SaveClip(None));
-            } else if shot.is_some_and(|shot| event.id == shot.id()) {
-                on_action(Action::Screenshot);
-            } else if rec.is_some_and(|rec| event.id == rec.id()) {
-                on_action(Action::ToggleRecording);
-            } else if let Some(&(_, _, secs)) =
-                shorts.iter().find(|(key, _, _)| event.id == key.id())
-            {
-                on_action(Action::SaveClip(Some(secs)));
+            if let Some(action) = registered.action_for(event.id) {
+                on_action(action);
             }
         }
         for event in MenuEvent::receiver().try_iter() {
@@ -206,4 +416,71 @@ fn icon() -> Result<Icon, BadIcon> {
         })
         .collect();
     Icon::from_rgba(rgba, SIZE, SIZE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reload_unregisters_removed_short_clip_hotkey() {
+        let manager = GlobalHotKeyManager::new().unwrap();
+        let initial = HotkeyBindings {
+            save_clip: "Ctrl+Alt+Shift+F20".into(),
+            screenshot: "Ctrl+Alt+Shift+F21".into(),
+            record: "Ctrl+Alt+Shift+F22".into(),
+            short_clips: vec![("Ctrl+Alt+Shift+F23".into(), 10)],
+        };
+        let mut registered = RegisteredHotkeys::register(&manager, &initial).unwrap();
+        let short_key = registered.short_clips[0].0;
+        assert_eq!(
+            registered.action_for(short_key.id()),
+            Some(Action::SaveClip(Some(10)))
+        );
+
+        let updated = HotkeyBindings {
+            short_clips: Vec::new(),
+            ..initial.clone()
+        };
+        registered.reload(&manager, &updated).unwrap();
+        assert!(registered.short_clips.is_empty());
+        assert_eq!(registered.action_for(short_key.id()), None);
+
+        // The removed hotkey is truly unregistered from Windows, so it can be
+        // registered again without colliding.
+        manager.register(short_key).unwrap();
+        manager.unregister(short_key).unwrap();
+
+        registered.unregister_all(&manager);
+    }
+
+    #[test]
+    fn reload_keeps_previous_hotkeys_when_new_save_clip_is_invalid() {
+        let manager = GlobalHotKeyManager::new().unwrap();
+        let initial = HotkeyBindings {
+            save_clip: "Ctrl+Alt+Shift+F20".into(),
+            screenshot: "Ctrl+Alt+Shift+F21".into(),
+            record: "Ctrl+Alt+Shift+F22".into(),
+            short_clips: vec![("Ctrl+Alt+Shift+F23".into(), 15)],
+        };
+        let mut registered = RegisteredHotkeys::register(&manager, &initial).unwrap();
+        let old_save = registered.save_clip;
+        let old_short = registered.short_clips[0].0;
+
+        let invalid = HotkeyBindings {
+            save_clip: "NotAKey".into(),
+            ..initial
+        };
+        assert!(matches!(
+            registered.reload(&manager, &invalid),
+            Err(PlatformError::Hotkey { .. })
+        ));
+        assert_eq!(registered.save_clip, old_save);
+        assert_eq!(
+            registered.action_for(old_short.id()),
+            Some(Action::SaveClip(Some(15)))
+        );
+
+        registered.unregister_all(&manager);
+    }
 }

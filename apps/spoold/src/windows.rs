@@ -27,7 +27,7 @@ use spool_library::{
 use spool_pipeline::{
     AudioInput, AudioSource, CaptureBackend, Pipeline, PipelineError, RateControl, VideoSettings,
 };
-use spool_platform::{Action, Notifier};
+use spool_platform::{Action, HotkeyBindings, Notifier};
 use tracing::{Level, debug, error, info, warn};
 
 /// The game of what is saved while no game is played.
@@ -41,6 +41,12 @@ enum Command {
     ToggleRecording,
     /// The detected game started, changed or ended (BUF-08).
     GameChanged,
+    /// Apply a reloaded `config.toml` without restarting the daemon.
+    Reload {
+        config: Box<Config>,
+        folder: PathBuf,
+        reply: Sender<Response>,
+    },
     Quit,
 }
 
@@ -57,6 +63,11 @@ enum UpdateCommand {
     Check(Option<Sender<Response>>),
     /// "Check for updates automatically" was switched.
     Automatically(bool),
+    /// Both update settings were reloaded from `config.toml`.
+    Configure {
+        automatically: bool,
+        channel: spool_update::Channel,
+    },
 }
 
 /// The first automatic check waits for the session to settle; then daily
@@ -72,15 +83,7 @@ const GAME_POLL: Duration = Duration::from_secs(2);
 
 pub fn run(config: Config, path: PathBuf) -> anyhow::Result<()> {
     report(&config, &path);
-    let folder = match &config.storage.folder {
-        Some(folder) => folder.clone(),
-        None => paths::default_clips_dir().with_context(|| {
-            format!(
-                "cannot find the Videos folder: set storage.folder in {}",
-                path.display()
-            )
-        })?,
-    };
+    let folder = resolve_clips_folder(&config, &path)?;
     // First: a second spoold stops here, before it captures anything.
     let server = Server::bind()?;
     autostart(config.startup.at_login);
@@ -91,18 +94,7 @@ pub fn run(config: Config, path: PathBuf) -> anyhow::Result<()> {
     let controller = thread::Builder::new()
         .name("controller".into())
         .spawn(move || {
-            let notifier = Notifier::new(
-                controller_config.feedback.sound,
-                controller_config.feedback.notification,
-            );
-            control(
-                controller_config,
-                folder,
-                &notifier,
-                &inbox,
-                game_wake,
-                &started,
-            );
+            control(controller_config, folder, &inbox, game_wake, &started);
         })?;
     start
         .recv()
@@ -115,7 +107,8 @@ pub fn run(config: Config, path: PathBuf) -> anyhow::Result<()> {
         .name("updates".into())
         .spawn(move || check_updates(&update_inbox, auto, channel))?;
 
-    let (ipc, ipc_updates) = (commands.clone(), updates.clone());
+    let (platform_handle, platform_inbox) = spool_platform::channel();
+    let (ipc, ipc_updates, ipc_path) = (commands.clone(), updates.clone(), path.clone());
     thread::Builder::new().name("ipc".into()).spawn(move || {
         server.serve(move |request| match request {
             Request::CheckUpdate => {
@@ -123,23 +116,17 @@ pub fn run(config: Config, path: PathBuf) -> anyhow::Result<()> {
                 let _ = ipc_updates.send(UpdateCommand::Check(Some(reply)));
                 response.recv().unwrap_or_else(|_| stopping())
             }
+            Request::ReloadConfig => reload_config(&ipc_path, &platform_handle, &ipc_updates, &ipc),
             request => ask(&ipc, request),
         })
     })?;
 
     let tray = commands.clone();
-    let short_clips: Vec<(&str, u32)> = config
-        .hotkeys
-        .short_clips
-        .iter()
-        .map(|short| (short.keys.as_str(), short.secs))
-        .collect();
+    let bindings = hotkey_bindings(&config);
     let result = spool_platform::run(
-        &config.hotkeys.save_clip,
-        &config.hotkeys.screenshot,
-        &config.hotkeys.record,
-        &short_clips,
+        &bindings,
         auto,
+        platform_inbox,
         move |action| match action {
             Action::SaveClip(duration_secs) => {
                 let request = Request::SaveClip { duration_secs };
@@ -167,6 +154,73 @@ pub fn run(config: Config, path: PathBuf) -> anyhow::Result<()> {
         .join()
         .map_err(|_| anyhow!("the controller thread panicked"))?;
     Ok(result?)
+}
+
+fn resolve_clips_folder(config: &Config, path: &Path) -> anyhow::Result<PathBuf> {
+    match &config.storage.folder {
+        Some(folder) => Ok(folder.clone()),
+        None => paths::default_clips_dir().with_context(|| {
+            format!(
+                "cannot find the Videos folder: set storage.folder in {}",
+                path.display()
+            )
+        }),
+    }
+}
+
+fn hotkey_bindings(config: &Config) -> HotkeyBindings {
+    HotkeyBindings {
+        save_clip: config.hotkeys.save_clip.clone(),
+        screenshot: config.hotkeys.screenshot.clone(),
+        record: config.hotkeys.record.clone(),
+        short_clips: config
+            .hotkeys
+            .short_clips
+            .iter()
+            .map(|short| (short.keys.clone(), short.secs))
+            .collect(),
+    }
+}
+
+fn reload_config(
+    path: &Path,
+    platform: &spool_platform::PlatformHandle,
+    updates: &Sender<UpdateCommand>,
+    commands: &Sender<Command>,
+) -> Response {
+    let config = match Config::load(path) {
+        Ok(config) => config,
+        Err(e) => {
+            return Response::Error {
+                message: e.to_string(),
+            };
+        }
+    };
+    let folder = match resolve_clips_folder(&config, path) {
+        Ok(folder) => folder,
+        Err(e) => {
+            return Response::Error {
+                message: e.to_string(),
+            };
+        }
+    };
+    if let Err(e) = platform.reload(hotkey_bindings(&config), config.updates.check_automatically) {
+        return Response::Error {
+            message: e.to_string(),
+        };
+    }
+    autostart(config.startup.at_login);
+    let _ = updates.send(UpdateCommand::Configure {
+        automatically: config.updates.check_automatically,
+        channel: to_update_channel(config.updates.channel),
+    });
+    let (reply, response) = mpsc::channel();
+    let _ = commands.send(Command::Reload {
+        config: Box::new(config),
+        folder,
+        reply,
+    });
+    response.recv().unwrap_or_else(|_| stopping())
 }
 
 /// What a bug report needs first: the machine, its GPUs and displays, and
@@ -302,42 +356,49 @@ fn same_pipeline_settings(a: &Config, b: &Config) -> bool {
         && a.capture == b.capture
 }
 
-/// The `controller` thread: starts the pipeline (or waits for a game when
-/// `only_while_gaming` is on), applies per-game profiles as games start and
-/// exit, and runs requests one at a time until [`Command::Quit`].
-fn control(
-    base_config: Config,
-    base_folder: PathBuf,
-    notifier: &Notifier,
-    inbox: &Receiver<Command>,
-    game_wake: Sender<Command>,
-    started: &SyncSender<Result<(), PipelineError>>,
-) {
-    let rules = game_rules(&base_config);
-    let games = Detector::start_notifying(rules, move || {
-        let _ = game_wake.send(Command::GameChanged);
-    })
-    .inspect_err(|e| warn!("no game detection: {e}"))
-    .ok();
-    let pause = games.as_ref().map(Detector::excluded);
-    let only_while_gaming = base_config.buffer.only_while_gaming && games.is_some();
-    let wants_follow = wants_follow_game(&base_config);
-    let can_follow = if !wants_follow {
+fn can_follow_game(config: &Config, has_games: bool) -> bool {
+    if !wants_follow_game(config) {
         false
-    } else if base_config.capture.window.is_some() {
+    } else if config.capture.window.is_some() {
         info!("capture.follow_game is ignored because capture.window is set");
         false
-    } else if base_config.capture.backend == config::CaptureBackend::Dxgi {
+    } else if config.capture.backend == config::CaptureBackend::Dxgi {
         warn!("capture.follow_game is ignored because capture.backend is dxgi (monitor only)");
         false
     } else if !spool_pipeline::supports_window_capture() {
         warn!("capture.follow_game requires Windows.Graphics.Capture; using monitor capture");
         false
     } else {
-        games.is_some()
-    };
-    let reacts_to_games = only_while_gaming || !base_config.games.profiles.is_empty() || can_follow;
-    let retention = &base_config.retention.local;
+        has_games
+    }
+}
+
+/// The `controller` thread: starts the pipeline (or waits for a game when
+/// `only_while_gaming` is on), applies per-game profiles as games start and
+/// exit, and runs requests one at a time until [`Command::Quit`].
+fn control(
+    mut base_config: Config,
+    mut base_folder: PathBuf,
+    inbox: &Receiver<Command>,
+    game_wake: Sender<Command>,
+    started: &SyncSender<Result<(), PipelineError>>,
+) {
+    let mut notifier = Notifier::new(
+        base_config.feedback.sound,
+        base_config.feedback.notification,
+    );
+    let mut current_rules = game_rules(&base_config);
+    let wake_for_games = game_wake.clone();
+    let mut games = Detector::start_notifying(current_rules.clone(), move || {
+        let _ = wake_for_games.send(Command::GameChanged);
+    })
+    .inspect_err(|e| warn!("no game detection: {e}"))
+    .ok();
+    let mut pause = games.as_ref().map(Detector::excluded);
+    let mut only_while_gaming = base_config.buffer.only_while_gaming && games.is_some();
+    let mut can_follow = can_follow_game(&base_config, games.is_some());
+    let mut reacts_to_games =
+        only_while_gaming || !base_config.games.profiles.is_empty() || can_follow;
 
     let mut active = Active {
         pipeline: pipeline_config(&base_config, pause.clone()),
@@ -396,7 +457,7 @@ fn control(
         }
     }
     let library = open_library(&base_folder);
-    retain(library.as_ref(), retention);
+    retain(library.as_ref(), &base_config.retention.local);
     // Rings the `thumbnails` thread; it stops once this is dropped.
     let (thumbnails, wake) = mpsc::sync_channel(1);
     let adapter = base_config.video.adapter;
@@ -410,6 +471,7 @@ fn control(
     let counters = tracing::enabled!(Level::DEBUG);
     let mut next_counters = Instant::now() + COUNTERS_EVERY;
     let mut recording: Option<ActiveRecording> = None;
+    let mut reload_pending = false;
     loop {
         let poll_game = (only_while_gaming && pipeline.is_some())
             || active.profile_game.is_some()
@@ -466,6 +528,56 @@ fn control(
                 }
                 continue;
             }
+            Command::Reload {
+                config,
+                folder,
+                reply,
+            } => {
+                info!("configuration reloaded");
+                notifier = Notifier::new(config.feedback.sound, config.feedback.notification);
+                let new_rules = game_rules(&config);
+                let mut pause_changed = false;
+                if new_rules != current_rules {
+                    let wake = game_wake.clone();
+                    games = Detector::start_notifying(new_rules.clone(), move || {
+                        let _ = wake.send(Command::GameChanged);
+                    })
+                    .inspect_err(|e| warn!("no game detection: {e}"))
+                    .ok();
+                    pause = games.as_ref().map(Detector::excluded);
+                    current_rules = new_rules;
+                    pause_changed = true;
+                }
+                base_config = *config;
+                base_folder = folder;
+                only_while_gaming = base_config.buffer.only_while_gaming && games.is_some();
+                can_follow = can_follow_game(&base_config, games.is_some());
+                reacts_to_games =
+                    only_while_gaming || !base_config.games.profiles.is_empty() || can_follow;
+                retain(library.as_ref(), &base_config.retention.local);
+                if recording.is_none() {
+                    if pause_changed && let Some(running) = pipeline.take() {
+                        stop_pipeline(running);
+                    }
+                    sync_pipeline(
+                        &base_config,
+                        &base_folder,
+                        &pause,
+                        only_while_gaming,
+                        can_follow,
+                        &mut active,
+                        &mut pipeline,
+                        &mut failed_game,
+                        games.as_ref(),
+                        &mut last,
+                    );
+                    reload_pending = false;
+                } else {
+                    reload_pending = true;
+                }
+                let _ = reply.send(Response::ConfigReloaded);
+                continue;
+            }
             Command::ToggleRecording => {
                 let request = if recording.is_some() {
                     Request::StopRecording
@@ -503,7 +615,7 @@ fn control(
                             clip_sidecar(id, &active.pipeline, at, length, game)
                         });
                         notifier.clip_saved(&path, length);
-                        retain(library.as_ref(), retention);
+                        retain(library.as_ref(), &base_config.retention.local);
                         // Full: a pass is already due, which sees this clip.
                         let _ = thumbnails.try_send(());
                         Response::ClipSaved {
@@ -537,7 +649,7 @@ fn control(
                             screenshot_sidecar(id, at, size, game)
                         });
                         notifier.screenshot_saved(&path);
-                        retain(library.as_ref(), retention);
+                        retain(library.as_ref(), &base_config.retention.local);
                         Response::ScreenshotSaved { path }
                     }
                     Err(e) => {
@@ -604,7 +716,7 @@ fn control(
                             clip_sidecar(id, &active.pipeline, rec.at, length, rec.game)
                         });
                         notifier.recording_stopped(&rec.path, length);
-                        retain(library.as_ref(), retention);
+                        retain(library.as_ref(), &base_config.retention.local);
                         let _ = thumbnails.try_send(());
                         Response::RecordingStopped {
                             path: rec.path,
@@ -631,15 +743,18 @@ fn control(
                 recording: recording.is_some(),
             }),
             // Answered by the IPC server and the `updates` thread.
-            Request::Hello { .. } | Request::CheckUpdate => Response::Error {
-                message: "unexpected request".into(),
-            },
+            Request::Hello { .. } | Request::CheckUpdate | Request::ReloadConfig => {
+                Response::Error {
+                    message: "unexpected request".into(),
+                }
+            }
         };
         let apply_deferred = matches!(response, Response::RecordingStopped { .. });
         if let Some(reply) = reply {
             let _ = reply.send(response);
         }
-        if apply_deferred && recording.is_none() && reacts_to_games {
+        if apply_deferred && recording.is_none() && (reacts_to_games || reload_pending) {
+            reload_pending = false;
             sync_pipeline(
                 &base_config,
                 &base_folder,
@@ -1097,7 +1212,11 @@ fn to_update_channel(channel: spool_core::config::UpdateChannel) -> spool_update
 /// check fails quietly (logged) and notifies each new version once.
 // ponytail: notifies even during a game, where Windows holds the toast in
 // the notification center; wait for the game's end with game detection.
-fn check_updates(inbox: &Receiver<UpdateCommand>, mut auto: bool, channel: spool_update::Channel) {
+fn check_updates(
+    inbox: &Receiver<UpdateCommand>,
+    mut auto: bool,
+    mut channel: spool_update::Channel,
+) {
     let notifier = Notifier::new(false, false);
     let current = env!("CARGO_PKG_VERSION");
     let mut next = Instant::now() + FIRST_CHECK;
@@ -1113,6 +1232,23 @@ fn check_updates(inbox: &Receiver<UpdateCommand>, mut auto: bool, channel: spool
                 info!("automatic update check: {}", if on { "on" } else { "off" });
                 auto = on;
                 next = Instant::now() + FIRST_CHECK;
+            }
+            Ok(UpdateCommand::Configure {
+                automatically,
+                channel: new_channel,
+            }) => {
+                if auto != automatically {
+                    info!(
+                        "automatic update check: {}",
+                        if automatically { "on" } else { "off" }
+                    );
+                    auto = automatically;
+                    next = Instant::now() + FIRST_CHECK;
+                }
+                if channel != new_channel {
+                    channel = new_channel;
+                    notified = None;
+                }
             }
             Ok(UpdateCommand::Check(reply)) => {
                 let response = match spool_update::check_channel(current, channel) {

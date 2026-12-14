@@ -20,7 +20,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use spool_core::config::Config;
 use spool_core::paths;
-use spool_ipc::{Client, Request, Response, Status};
+use spool_ipc::{Client, IpcError, Request, Response, Status};
 use spool_library::{Clip, Library, Query, Sidecar, thumbnail_path, trim_clip};
 use spool_update::{InstallBlocker, InstallContext, InstallSource, check_install_safety};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -267,16 +267,35 @@ fn get_config() -> Result<ConfigState, String> {
     })
 }
 
-/// Validates and writes `config.toml` atomically, then restarts `spoold`
-/// (unless a manual recording is active) so changed hotkeys and capture
-/// settings take effect immediately.
+/// Validates and writes `config.toml` atomically, then asks `spoold` over IPC
+/// to reload it live so changed hotkeys and settings take effect immediately
+/// without dropping the replay buffer. Falls back to restarting an older
+/// daemon whose IPC protocol predates live reload.
 #[tauri::command(async)]
 fn save_config(config: Config) -> Result<(), String> {
     let config_path = paths::config_file().ok_or("cannot find the configuration folder")?;
     config.save(&config_path).map_err(|e| e.to_string())?;
-    #[cfg(target_os = "windows")]
-    restart_daemon_if_safe();
-    Ok(())
+    reload_daemon()
+}
+
+fn reload_daemon() -> Result<(), String> {
+    match Client::connect() {
+        Ok(mut client) => match client
+            .request(&Request::ReloadConfig)
+            .map_err(|e| e.to_string())?
+        {
+            Response::ConfigReloaded => Ok(()),
+            Response::Error { message } => Err(message),
+            other => Err(format!("unexpected daemon response: {other:?}")),
+        },
+        Err(IpcError::NotRunning) => Ok(()),
+        Err(IpcError::Protocol { .. }) => {
+            #[cfg(target_os = "windows")]
+            restart_daemon_if_safe();
+            Ok(())
+        }
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// Starts `spoold.exe` if it is not already running and waits briefly for its
@@ -665,8 +684,8 @@ fn spawn_spoold(path: &Path) -> std::io::Result<()> {
         .map(|_| ())
 }
 
-/// Restarts `spoold.exe` after a config change unless a manual recording is
-/// active, so updated hotkeys and video/audio settings apply right away.
+/// Fallback for restarting an older `spoold.exe` that does not speak
+/// `Request::ReloadConfig` yet.
 #[cfg(target_os = "windows")]
 fn restart_daemon_if_safe() {
     use std::os::windows::process::CommandExt;
@@ -684,7 +703,12 @@ fn restart_daemon_if_safe() {
         .args(["/F", "/IM", "spoold.exe"])
         .creation_flags(CREATE_NO_WINDOW)
         .output();
-    std::thread::sleep(Duration::from_millis(300));
+    for _ in 0..20 {
+        std::thread::sleep(Duration::from_millis(100));
+        if matches!(Client::connect(), Err(IpcError::NotRunning)) {
+            break;
+        }
+    }
     let _ = spawn_spoold(&spoold);
 }
 

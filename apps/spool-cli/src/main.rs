@@ -153,6 +153,7 @@ fn run(args: &[&str]) -> anyhow::Result<()> {
             println!("Spool {version} is available: {notes_url}");
         }
         Response::UpToDate { version } => println!("Spool {version} is up to date"),
+        Response::ConfigReloaded => println!("Configuration reloaded"),
         Response::Error { message } => bail!("{message}"),
         Response::Hello { .. } => bail!("spoold answered out of turn"),
     }

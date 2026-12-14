@@ -20,7 +20,7 @@ use thiserror::Error;
 use tracing::warn;
 
 /// Bumped on any change an older peer cannot read.
-pub const PROTOCOL: u32 = 5;
+pub const PROTOCOL: u32 = 6;
 
 /// The largest message either side accepts.
 const MAX_MESSAGE: usize = 1 << 20;
@@ -46,6 +46,9 @@ pub enum Request {
     GetStatus,
     /// Checks GitHub for a newer Spool now (UX-14).
     CheckUpdate,
+    /// Reloads `config.toml` from disk, re-registering hotkeys and applying
+    /// changed settings without restarting the daemon.
+    ReloadConfig,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -79,6 +82,8 @@ pub enum Response {
     UpToDate {
         version: String,
     },
+    /// `config.toml` was reloaded and applied.
+    ConfigReloaded,
     /// The request failed; `message` is meant for the user.
     Error {
         message: String,
