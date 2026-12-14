@@ -100,13 +100,17 @@ pub struct Buffer {
     pub only_while_gaming: bool,
 }
 
-/// What and how to capture (CAP-01, CAP-02, CAP-03).
+/// What and how to capture (CAP-01, CAP-02, CAP-03, CAP-04).
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Capture {
     /// Executable name of the game whose window is captured; `None`: the
-    /// main monitor.
+    /// main monitor (or the detected game's window when `follow_game` is on).
     pub window: Option<String>,
+    /// Automatically capture the detected game's window via WGC while it runs,
+    /// falling back to the main monitor when no game runs (CAP-04). Ignored
+    /// when `window` is set or `backend` is `dxgi`.
+    pub follow_game: bool,
     pub backend: CaptureBackend,
 }
 
@@ -161,6 +165,7 @@ pub struct GameProfile {
     pub audio_microphone: Option<bool>,
     pub audio_bitrate_kbps: Option<u32>,
     pub folder: Option<PathBuf>,
+    pub follow_game: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -393,48 +398,57 @@ impl Config {
         find(exe).or_else(|| find(name))
     }
 
-    /// Returns a copy of `self` with any matching per-game profile applied
-    /// (GAME-03).
+    /// Returns a copy of `self` with any matching per-game profile (GAME-03)
+    /// and automatic source selection (CAP-04) applied.
     pub fn for_game(&self, name: &str, exe: &str) -> Self {
         let mut config = self.clone();
-        let Some(profile) = self.profile_for(name, exe) else {
-            return config;
-        };
-        if let Some(width) = profile.width {
-            config.video.width = width;
+        if let Some(profile) = self.profile_for(name, exe) {
+            if let Some(width) = profile.width {
+                config.video.width = width;
+            }
+            if let Some(height) = profile.height {
+                config.video.height = height;
+            }
+            if let Some(fps) = profile.fps {
+                config.video.fps = fps;
+            }
+            if let Some(quality) = profile.quality {
+                config.video.quality = quality;
+            }
+            if let Some(rate_control) = profile.rate_control {
+                config.video.rate_control = rate_control;
+            }
+            if let Some(bitrate_kbps) = profile.bitrate_kbps {
+                config.video.bitrate_kbps = bitrate_kbps;
+            }
+            if let Some(qp) = profile.qp {
+                config.video.qp = qp;
+            }
+            if let Some(length_secs) = profile.buffer_length_secs {
+                config.buffer.length_secs = length_secs;
+            }
+            if let Some(system) = profile.audio_system {
+                config.audio.system = system;
+            }
+            if let Some(microphone) = profile.audio_microphone {
+                config.audio.microphone = microphone;
+            }
+            if let Some(bitrate_kbps) = profile.audio_bitrate_kbps {
+                config.audio.bitrate_kbps = bitrate_kbps;
+            }
+            if let Some(folder) = &profile.folder {
+                config.storage.folder = Some(folder.clone());
+            }
+            if let Some(follow_game) = profile.follow_game {
+                config.capture.follow_game = follow_game;
+            }
         }
-        if let Some(height) = profile.height {
-            config.video.height = height;
-        }
-        if let Some(fps) = profile.fps {
-            config.video.fps = fps;
-        }
-        if let Some(quality) = profile.quality {
-            config.video.quality = quality;
-        }
-        if let Some(rate_control) = profile.rate_control {
-            config.video.rate_control = rate_control;
-        }
-        if let Some(bitrate_kbps) = profile.bitrate_kbps {
-            config.video.bitrate_kbps = bitrate_kbps;
-        }
-        if let Some(qp) = profile.qp {
-            config.video.qp = qp;
-        }
-        if let Some(length_secs) = profile.buffer_length_secs {
-            config.buffer.length_secs = length_secs;
-        }
-        if let Some(system) = profile.audio_system {
-            config.audio.system = system;
-        }
-        if let Some(microphone) = profile.audio_microphone {
-            config.audio.microphone = microphone;
-        }
-        if let Some(bitrate_kbps) = profile.audio_bitrate_kbps {
-            config.audio.bitrate_kbps = bitrate_kbps;
-        }
-        if let Some(folder) = &profile.folder {
-            config.storage.folder = Some(folder.clone());
+        if config.capture.follow_game
+            && config.capture.window.is_none()
+            && config.capture.backend != CaptureBackend::Dxgi
+            && !exe.is_empty()
+        {
+            config.capture.window = Some(exe.to_owned());
         }
         config
     }
@@ -694,6 +708,75 @@ mod tests {
             parse("[games.profiles.Test]\nbuffer_length_secs = 5"),
             Err(ConfigError::BufferLength { value: 5, .. })
         ));
+    }
+
+    #[test]
+    fn follow_game_selects_the_detected_game_window() {
+        let auto = parse(
+            "[capture]\n\
+             follow_game = true\n\
+             [games.profiles.\"ELDEN RING\"]\n\
+             follow_game = false",
+        )
+        .unwrap();
+        assert_eq!(
+            auto.for_game("Counter-Strike 2", "cs2.exe").capture.window,
+            Some("cs2.exe".into())
+        );
+        // Per-game profile can opt out of window capture for one game.
+        assert_eq!(
+            auto.for_game("ELDEN RING", "eldenring.exe").capture.window,
+            None
+        );
+        assert_eq!(auto.for_game("Empty", "").capture.window, None);
+
+        // Explicit capture.window always wins over follow_game.
+        let pinned = parse(
+            "[capture]\n\
+             window = \"pinned.exe\"\n\
+             follow_game = true",
+        )
+        .unwrap();
+        assert_eq!(
+            pinned
+                .for_game("Counter-Strike 2", "cs2.exe")
+                .capture
+                .window,
+            Some("pinned.exe".into())
+        );
+
+        // DXGI only captures the monitor: follow_game is ignored.
+        let dxgi = parse(
+            "[capture]\n\
+             backend = \"dxgi\"\n\
+             follow_game = true",
+        )
+        .unwrap();
+        assert_eq!(
+            dxgi.for_game("Counter-Strike 2", "cs2.exe").capture.window,
+            None
+        );
+
+        // Per-game profile can opt in to follow_game when globally off.
+        let opt_in = parse(
+            "[games.profiles.VALORANT]\n\
+             follow_game = true",
+        )
+        .unwrap();
+        assert_eq!(
+            opt_in
+                .for_game("VALORANT", "VALORANT-Win64-Shipping.exe")
+                .capture
+                .window,
+            Some("VALORANT-Win64-Shipping.exe".into())
+        );
+        assert_eq!(
+            opt_in
+                .for_game("Counter-Strike 2", "cs2.exe")
+                .capture
+                .window,
+            None
+        );
     }
 
     #[test]

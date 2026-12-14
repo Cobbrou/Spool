@@ -158,7 +158,8 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 - [x] GAME-02 — Custom games: `games.custom` in `config.toml` treats an executable (by file name or full path) as a named game
 - [x] GAME-03 — Per-game profiles: `[games.profiles."<name or exe>"]` in `config.toml` overrides video, audio, buffer length and clips folder for a detected game, restarting the pipeline only when capture/encode settings change; upload rules wait for phase 3
 - [x] GAME-05 — Exclusion list: `games.exclude` in `config.toml` ignores listed executables for game detection and pauses monitor capture and screenshots while one is in the foreground
-- [ ] Games: GAME-04, CAP-04, CAP-09, ENC-09
+- [x] CAP-04 — Automatic source selection: `capture.follow_game` in `config.toml` (overridable per game in `[games.profiles]`) automatically captures the detected game's window via WGC while it runs and falls back to the main monitor when it exits
+- [ ] Games: GAME-04, CAP-09, ENC-09
 - [x] BUF-03 — Multiple durations: `hotkeys.short_clips` in `config.toml`, each hotkey saving only the last N seconds of the buffer, and `spool clip <seconds>`
 - [x] BUF-05 — Manual recording: start and stop a full recording (`hotkeys.record` / `Alt+F12`, tray menu, or `spool record start` / `stop`), written as a crash-safe fragmented MP4 (`frag_keyframe+empty_moov+default_base_moof`) and indexed in the library
 - [x] BUF-08 — Buffer only while gaming: `buffer.only_while_gaming` in `config.toml` starts the capture and encoding pipeline only when a game is detected and stops it when the game exits

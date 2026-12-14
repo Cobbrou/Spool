@@ -258,13 +258,25 @@ fn game_rules(config: &Config) -> Rules {
 }
 
 /// The configuration currently applied to the pipeline and clip storage
-/// (either the global one or a per-game profile, GAME-03).
+/// (either the global one or a per-game profile, GAME-03 / CAP-04).
 struct Active {
     config: Config,
     pipeline: spool_pipeline::Config,
     folder: PathBuf,
     /// Display name of the game whose profile is active, if any.
     profile_game: Option<String>,
+    /// Display name of the game whose window is automatically captured
+    /// (CAP-04), if any.
+    followed_game: Option<String>,
+}
+
+fn wants_follow_game(config: &Config) -> bool {
+    config.capture.follow_game
+        || config
+            .games
+            .profiles
+            .values()
+            .any(|profile| profile.follow_game == Some(true))
 }
 
 fn same_pipeline_settings(a: &Config, b: &Config) -> bool {
@@ -294,6 +306,22 @@ fn control(
     .ok();
     let pause = games.as_ref().map(Detector::excluded);
     let only_while_gaming = base_config.buffer.only_while_gaming && games.is_some();
+    let wants_follow = wants_follow_game(&base_config);
+    let can_follow = if !wants_follow {
+        false
+    } else if base_config.capture.window.is_some() {
+        info!("capture.follow_game is ignored because capture.window is set");
+        false
+    } else if base_config.capture.backend == config::CaptureBackend::Dxgi {
+        warn!("capture.follow_game is ignored because capture.backend is dxgi (monitor only)");
+        false
+    } else if !spool_pipeline::supports_window_capture() {
+        warn!("capture.follow_game requires Windows.Graphics.Capture; using monitor capture");
+        false
+    } else {
+        games.is_some()
+    };
+    let reacts_to_games = only_while_gaming || !base_config.games.profiles.is_empty() || can_follow;
     let retention = &base_config.retention.local;
 
     let mut active = Active {
@@ -301,6 +329,7 @@ fn control(
         folder: base_folder.clone(),
         config: base_config.clone(),
         profile_game: None,
+        followed_game: None,
     };
     let mut pipeline = if only_while_gaming {
         None
@@ -323,6 +352,7 @@ fn control(
             &base_folder,
             &pause,
             only_while_gaming,
+            can_follow,
             &mut active,
             &mut pipeline,
             &mut failed_game,
@@ -334,13 +364,14 @@ fn control(
         }
     } else {
         info!("replay buffer on: {} s", active.config.buffer.length_secs);
-        // A game with a profile may already be in the foreground at startup.
-        if !base_config.games.profiles.is_empty() {
+        // A game may already be in the foreground at startup.
+        if reacts_to_games {
             sync_pipeline(
                 &base_config,
                 &base_folder,
                 &pause,
                 only_while_gaming,
+                can_follow,
                 &mut active,
                 &mut pipeline,
                 &mut failed_game,
@@ -365,7 +396,9 @@ fn control(
     let mut next_counters = Instant::now() + COUNTERS_EVERY;
     let mut recording: Option<ActiveRecording> = None;
     loop {
-        let poll_game = (only_while_gaming && pipeline.is_some()) || active.profile_game.is_some();
+        let poll_game = (only_while_gaming && pipeline.is_some())
+            || active.profile_game.is_some()
+            || active.followed_game.is_some();
         let timeout = loop_timeout(counters && pipeline.is_some(), poll_game, next_counters);
         let command = match timeout {
             Some(wait) => inbox.recv_timeout(wait),
@@ -380,6 +413,7 @@ fn control(
                         &base_folder,
                         &pause,
                         only_while_gaming,
+                        can_follow,
                         &mut active,
                         &mut pipeline,
                         &mut failed_game,
@@ -401,14 +435,13 @@ fn control(
             Command::GameChanged => {
                 // Keep the pipeline untouched while a manual recording runs so
                 // it is never interrupted mid-recording.
-                if recording.is_none()
-                    && (only_while_gaming || !base_config.games.profiles.is_empty())
-                {
+                if recording.is_none() && reacts_to_games {
                     sync_pipeline(
                         &base_config,
                         &base_folder,
                         &pause,
                         only_while_gaming,
+                        can_follow,
                         &mut active,
                         &mut pipeline,
                         &mut failed_game,
@@ -587,8 +620,23 @@ fn control(
                 message: "unexpected request".into(),
             },
         };
+        let apply_deferred = matches!(response, Response::RecordingStopped { .. });
         if let Some(reply) = reply {
             let _ = reply.send(response);
+        }
+        if apply_deferred && recording.is_none() && reacts_to_games {
+            sync_pipeline(
+                &base_config,
+                &base_folder,
+                &pause,
+                only_while_gaming,
+                can_follow,
+                &mut active,
+                &mut pipeline,
+                &mut failed_game,
+                games.as_ref(),
+                &mut last,
+            );
         }
     }
     if let (Some(rec), Some(pipeline)) = (recording.take(), &mut pipeline) {
@@ -633,14 +681,16 @@ fn loop_timeout(counters: bool, poll_game: bool, next_counters: Instant) -> Opti
 }
 
 /// Keeps the running pipeline and active settings in sync with the detected
-/// game: starts/stops the pipeline for `buffer.only_while_gaming` (BUF-08)
-/// and applies or restores per-game profiles (GAME-03).
+/// game: starts/stops the pipeline for `buffer.only_while_gaming` (BUF-08),
+/// applies or restores per-game profiles (GAME-03), and switches the capture
+/// source when `capture.follow_game` is on (CAP-04).
 #[allow(clippy::too_many_arguments)]
 fn sync_pipeline(
     base_config: &Config,
     base_folder: &Path,
     pause: &Option<Arc<AtomicBool>>,
     only_while_gaming: bool,
+    can_follow: bool,
     active: &mut Active,
     pipeline: &mut Option<Pipeline>,
     failed_game: &mut Option<String>,
@@ -648,7 +698,7 @@ fn sync_pipeline(
     last: &mut [u64; 3],
 ) {
     let current = games.and_then(Detector::current);
-    let (desired_config, desired_profile) = match &current {
+    let (mut desired_config, desired_profile) = match &current {
         Some(game) => {
             let has_profile = base_config.profile_for(&game.name, &game.exe).is_some();
             (
@@ -658,6 +708,13 @@ fn sync_pipeline(
         }
         None => (base_config.clone(), None),
     };
+    if !can_follow && base_config.capture.window.is_none() {
+        desired_config.capture.window = None;
+    }
+    let desired_followed = current
+        .as_ref()
+        .filter(|_| base_config.capture.window.is_none() && desired_config.capture.window.is_some())
+        .map(|game| game.name.clone());
     let desired_folder = desired_config
         .storage
         .folder
@@ -676,6 +733,7 @@ fn sync_pipeline(
         active.config = desired_config;
         active.folder = desired_folder;
         active.profile_game = None;
+        active.followed_game = None;
         return;
     }
 
@@ -701,6 +759,7 @@ fn sync_pipeline(
                 active.pipeline = desired_pipeline;
                 active.folder = desired_folder;
                 active.profile_game = desired_profile;
+                active.followed_game = desired_followed;
             }
             Err(e) => {
                 match &current {
@@ -714,9 +773,22 @@ fn sync_pipeline(
     }
 
     if !same_pipeline_settings(&active.config, &desired_config) {
-        match &desired_profile {
-            Some(name) => info!("applying profile for {name}: restarting replay buffer"),
-            None => info!("restoring default profile: restarting replay buffer"),
+        match (&desired_followed, &desired_profile) {
+            (Some(game), Some(_)) => {
+                info!("following {game} with its profile: restarting replay buffer");
+            }
+            (Some(game), None) => {
+                info!("following {game}: switching capture to its window");
+            }
+            (None, Some(name)) => {
+                info!("applying profile for {name}: restarting replay buffer");
+            }
+            (None, None) if active.followed_game.is_some() => {
+                info!("game ended: switching capture back to the monitor");
+            }
+            (None, None) => {
+                info!("restoring default profile: restarting replay buffer");
+            }
         }
         if let Some(running) = pipeline.take() {
             stop_pipeline(running);
@@ -731,13 +803,17 @@ fn sync_pipeline(
                 active.pipeline = desired_pipeline;
                 active.folder = desired_folder;
                 active.profile_game = desired_profile;
+                active.followed_game = desired_followed;
             }
             Err(e) => {
                 error!("cannot restart the replay buffer: {e}");
                 *failed_game = current.map(|game| game.exe);
             }
         }
-    } else if active.folder != desired_folder || active.profile_game != desired_profile {
+    } else if active.folder != desired_folder
+        || active.profile_game != desired_profile
+        || active.followed_game != desired_followed
+    {
         if let Some(name) = &desired_profile
             && active.folder != desired_folder
         {
@@ -749,6 +825,7 @@ fn sync_pipeline(
         active.config = desired_config;
         active.folder = desired_folder;
         active.profile_game = desired_profile;
+        active.followed_game = desired_followed;
     }
 }
 

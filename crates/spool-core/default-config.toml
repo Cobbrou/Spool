@@ -31,8 +31,12 @@ only_while_gaming = false
 # The game to capture, by its executable name (Task Manager, Details tab),
 # e.g. "eldenring.exe": only its window is recorded, without notifications
 # or other windows, and nothing while it is not running. Unset: the whole
-# main monitor, which misses some full-screen games.
+# main monitor (or the detected game's window when follow_game is on).
 # window = "eldenring.exe"
+# Follow the detected game automatically: captures its window via WGC while
+# it runs, and falls back to the main monitor when no game is running.
+# Ignored when `window` is set or `backend = "dxgi"`.
+follow_game = false
 # How: "auto" (Windows.Graphics.Capture; for the monitor, DXGI Desktop
 # Duplication where it is unavailable), "wgc", or "dxgi" (the main monitor
 # only, with `adapter` set to the GPU it is plugged into).

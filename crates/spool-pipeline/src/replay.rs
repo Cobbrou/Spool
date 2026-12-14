@@ -28,6 +28,12 @@ pub use spool_audio::wasapi::Endpoint as AudioSource;
 pub use spool_capture::Backend as CaptureBackend;
 pub use spool_encode::ffmpeg::{RateControl, Settings as VideoSettings};
 
+/// Whether this system supports window capture (Windows.Graphics.Capture,
+/// Windows 10 1903+).
+pub fn supports_window_capture() -> bool {
+    wgc::is_supported()
+}
+
 use crate::{HNS, TimeBase, audio_clip, rescale};
 
 /// How long an audio thread waits for WASAPI before checking the stop flag.
