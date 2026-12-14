@@ -205,6 +205,18 @@ fn trim(path: PathBuf, start_ms: u64, end_ms: u64) -> Result<Item, String> {
         .map_err(|e| e.to_string())
 }
 
+/// Deletes a clip or screenshot from disk (media file, sidecar, thumbnail) and
+/// removes it from the SQLite index.
+#[tauri::command(async)]
+fn delete_clip(path: PathBuf) -> Result<(), String> {
+    let db = paths::library_db().ok_or("cannot find the local application data folder")?;
+    let library = Library::open(&db).map_err(|e| e.to_string())?;
+    library
+        .delete(&path, paths::thumbnails_dir().as_deref())
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 /// Puts the clip or screenshot at `path` on the clipboard as a file
 /// (SHR-01), to paste it into Discord, a chat or a folder.
 #[tauri::command]
@@ -718,6 +730,7 @@ fn main() {
             toggle_favorite,
             set_tags,
             trim,
+            delete_clip,
             copy,
             open_folder,
             get_config,

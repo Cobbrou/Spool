@@ -182,6 +182,41 @@ impl Library {
         Ok(())
     }
 
+    /// Deletes `clip` from disk (media file, sidecar, optional thumbnail) and
+    /// removes its row from the index. Missing files are ignored; returns
+    /// whether a row existed in the index.
+    pub fn delete(&self, clip: &Path, thumbnails: Option<&Path>) -> Result<bool, LibraryError> {
+        let abs = std::path::absolute(clip).unwrap_or_else(|_| clip.to_owned());
+        let path_str = abs.to_string_lossy();
+        let id: Option<String> = self
+            .db
+            .query_row(
+                "SELECT id FROM clips WHERE path = ?1",
+                [path_str.as_ref()],
+                |row| row.get(0),
+            )
+            .ok();
+        let remove_if_present = |p: &Path| -> Result<(), LibraryError> {
+            match fs::remove_file(p) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+                Err(source) => Err(LibraryError::Write {
+                    path: p.to_owned(),
+                    source,
+                }),
+            }
+        };
+        remove_if_present(&abs)?;
+        remove_if_present(&sidecar_path(&abs))?;
+        if let (Some(dir), Some(clip_id)) = (thumbnails, id.as_deref()) {
+            let _ = remove_if_present(&crate::thumbnail_path(dir, clip_id));
+        }
+        let deleted = self
+            .db
+            .execute("DELETE FROM clips WHERE path = ?1", [path_str.as_ref()])?;
+        Ok(deleted > 0)
+    }
+
     /// Indexes the clip at `clip`, or updates it (same ID or same path).
     pub fn add(&self, clip: &Path, sidecar: &Sidecar) -> Result<(), LibraryError> {
         insert(&self.db, clip, sidecar)
@@ -564,6 +599,32 @@ mod tests {
             filter_elapsed < Duration::from_secs(1),
             "filtering 5,000 clips took {filter_elapsed:?}"
         );
+
+        drop(library);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn deletes_clip_sidecar_thumbnail_and_row() {
+        let dir = std::env::temp_dir().join(format!("spool-delete-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let thumbs = dir.join("thumbs");
+        fs::create_dir_all(&thumbs).unwrap();
+        let library = Library::open(&dir.join("library.db")).unwrap();
+        let clip = dir.join("clip.mp4");
+        fs::write(&clip, b"video").unwrap();
+        let sidecar = sample("DEL1");
+        let sidecar_file = sidecar.write(&clip).unwrap();
+        let thumb = crate::thumbnail_path(&thumbs, &sidecar.id);
+        fs::write(&thumb, b"jpg").unwrap();
+        library.add(&clip, &sidecar).unwrap();
+        assert_eq!(library.count().unwrap(), 1);
+
+        assert!(library.delete(&clip, Some(&thumbs)).unwrap());
+        assert_eq!(library.count().unwrap(), 0);
+        assert!(!clip.exists());
+        assert!(!sidecar_file.exists());
+        assert!(!thumb.exists());
 
         drop(library);
         fs::remove_dir_all(&dir).unwrap();

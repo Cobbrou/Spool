@@ -13,12 +13,14 @@
     item,
     onBack,
     onItemUpdated,
+    onItemDeleted,
     onTrimCreated,
     onToast,
   }: {
     item: Item;
     onBack: () => void;
     onItemUpdated: (updated: Item) => void;
+    onItemDeleted: (item: Item) => Promise<void>;
     onTrimCreated: (trim: Item) => void;
     onToast: (text: string, tone?: 'info' | 'success' | 'error') => void;
   } = $props();
@@ -32,6 +34,8 @@
   let trimEnd = $state(0);
   let trimming = $state(false);
   let copied = $state(false);
+  let confirmDelete = $state(false);
+  let deleting = $state(false);
   let newTag = $state('');
   let savingTags = $state(false);
 
@@ -133,6 +137,23 @@
     }
   }
 
+  async function handleDelete() {
+    if (!confirmDelete) {
+      confirmDelete = true;
+      setTimeout(() => {
+        confirmDelete = false;
+      }, 4000);
+      return;
+    }
+    deleting = true;
+    try {
+      await onItemDeleted(item);
+    } finally {
+      deleting = false;
+      confirmDelete = false;
+    }
+  }
+
   function handleKeydown(e: KeyboardEvent) {
     const tag = (e.target as HTMLElement | null)?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
@@ -188,6 +209,15 @@
         {t('library-favorite')}
       </button>
       <button class="btn" onclick={handleOpenFolder}>{t('player-open-folder')}</button>
+      <button
+        class="btn"
+        class:btn-danger={confirmDelete}
+        disabled={deleting}
+        onclick={handleDelete}
+        onblur={() => (confirmDelete = false)}
+      >
+        {confirmDelete ? t('clip-delete-confirm') : t('clip-delete')}
+      </button>
       <button class="btn btn-primary" onclick={handleCopy}>
         {copied ? t('copy-done') : t('copy')}
       </button>

@@ -243,4 +243,8 @@ field-games-detected-empty = No installed games detected yet.
 field-audio-output-device = Output device
 field-audio-input-device = Input device (microphone)
 field-audio-device-default = Windows default
+clip-delete = Delete
+clip-delete-confirm = Confirm delete?
+clip-deleted = Clip deleted
+clip-delete-error = Could not delete clip: { $error }
 

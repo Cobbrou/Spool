@@ -22,6 +22,7 @@
     onRefresh,
     onOpenItem,
     onToggleFavorite,
+    onDeleteItem,
     onSelectTag,
   }: {
     items: Item[];
@@ -41,12 +42,14 @@
     onRefresh: () => void;
     onOpenItem: (item: Item) => void;
     onToggleFavorite: (item: Item) => void;
+    onDeleteItem: (item: Item) => Promise<void>;
     onSelectTag: (tag: string) => void;
   } = $props();
 
   const PAGE_SIZE = 120;
 
   let hovered = $state<string | null>(null);
+  let confirmingDeleteId = $state<string | null>(null);
   let visibleCount = $state(PAGE_SIZE);
   let sentinel = $state<HTMLDivElement | undefined>(undefined);
 
@@ -232,6 +235,27 @@
                 title={item.favorite ? t('library-favorite-remove') : t('library-favorite-add')}
               >
                 {item.favorite ? '★' : '☆'}
+              </button>
+
+              <button
+                class="del-btn"
+                class:confirming={confirmingDeleteId === item.id}
+                onclick={(e) => {
+                  e.stopPropagation();
+                  if (confirmingDeleteId === item.id) {
+                    confirmingDeleteId = null;
+                    void onDeleteItem(item);
+                  } else {
+                    confirmingDeleteId = item.id;
+                  }
+                }}
+                onblur={() => {
+                  if (confirmingDeleteId === item.id) confirmingDeleteId = null;
+                }}
+                aria-label={confirmingDeleteId === item.id ? t('clip-delete-confirm') : t('clip-delete')}
+                title={confirmingDeleteId === item.id ? t('clip-delete-confirm') : t('clip-delete')}
+              >
+                {confirmingDeleteId === item.id ? t('clip-delete-confirm') : '🗑'}
               </button>
             </div>
 
@@ -523,6 +547,42 @@
 
   .fav-btn:hover {
     background: rgba(8, 10, 14, 0.9);
+  }
+
+  .del-btn {
+    position: absolute;
+    top: 8px;
+    left: 8px;
+    min-width: 28px;
+    height: 28px;
+    padding: 0 7px;
+    border-radius: 999px;
+    border: 0;
+    background: rgba(8, 10, 14, 0.68);
+    color: #e2e8f0;
+    font-size: 13px;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    opacity: 0;
+    transition: opacity 120ms ease, background 120ms ease, color 120ms ease;
+    backdrop-filter: blur(4px);
+  }
+
+  .card:hover .del-btn,
+  .del-btn.confirming,
+  .del-btn:focus-visible {
+    opacity: 1;
+  }
+
+  .del-btn:hover,
+  .del-btn.confirming {
+    background: var(--danger);
+    color: #fff;
+    font-size: 11.5px;
+    font-weight: 600;
   }
 
   .card-body {

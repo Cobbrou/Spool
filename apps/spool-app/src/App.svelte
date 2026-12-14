@@ -165,6 +165,17 @@
     }
   }
 
+  async function handleDeleteItem(item: Item) {
+    try {
+      await invoke('delete_clip', { path: item.path });
+      items = items.filter((existing) => existing.id !== item.id);
+      if (open?.id === item.id) open = null;
+      pushToast(t('clip-deleted'), 'success');
+    } catch (e) {
+      pushToast(t('clip-delete-error', { error: String(e) }), 'error');
+    }
+  }
+
   function replaceItem(updated: Item) {
     items = items.map((existing) => (existing.id === updated.id ? updated : existing));
     if (open?.id === updated.id) open = updated;
@@ -259,6 +270,7 @@
       item={open}
       onBack={() => (open = null)}
       onItemUpdated={replaceItem}
+      onItemDeleted={handleDeleteItem}
       onTrimCreated={async (trim) => {
         await loadClips();
         open = trim;
@@ -342,6 +354,7 @@
           onRefresh={loadClips}
           onOpenItem={(item) => (open = item)}
           onToggleFavorite={handleToggleFavorite}
+          onDeleteItem={handleDeleteItem}
           onSelectTag={(tag) => (selectedTag = tag)}
         />
       {/if}

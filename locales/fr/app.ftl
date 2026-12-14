@@ -243,4 +243,8 @@ field-games-detected-empty = Aucun jeu installé détecté pour l'instant.
 field-audio-output-device = Périphérique de sortie audio
 field-audio-input-device = Périphérique d'entrée (micro)
 field-audio-device-default = Par défaut (Windows)
+clip-delete = Supprimer
+clip-delete-confirm = Confirmer ?
+clip-deleted = Clip supprimé
+clip-delete-error = Impossible de supprimer le clip : { $error }
 
