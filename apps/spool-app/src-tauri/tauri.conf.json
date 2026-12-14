@@ -23,5 +23,12 @@
       "assetProtocol": { "enable": true, "scope": [] }
     }
   },
+  "plugins": {
+    "updater": {
+      "endpoints": [
+        "https://github.com/Cobbrou/Spool/releases/latest/download/latest.json"
+      ]
+    }
+  },
   "bundle": { "active": false }
 }

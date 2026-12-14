@@ -1,26 +1,224 @@
-# The Spool window (spool-app): the clip library, its player, trims and copies.
+# The Spool window (spool-app): library, player, trims, tags, settings, and onboarding.
+
+# Navigation & sidebar
+nav-library = Library
+nav-all = All media
+nav-clips = Clips
+nav-screenshots = Screenshots
+nav-favorites = Favorites
+nav-games = Games
+nav-tags = Tags
+nav-settings = Settings
+nav-setup-wizard = Setup wizard
+
+# Daemon status & quick actions
+daemon-online = Spool running
+daemon-offline = Daemon stopped
+daemon-recording = Recording
+daemon-playing = Playing { $game }
+daemon-idle = Ready · { $seconds }s buffer
+daemon-action-clip = Save clip
+daemon-action-screenshot = Screenshot
+daemon-action-record-start = Record
+daemon-action-record-stop = Stop recording
+daemon-clip-saved = Clip saved
+daemon-screenshot-saved = Screenshot saved
+daemon-recording-started = Recording started
+daemon-recording-stopped = Recording saved
+daemon-action-error = Action failed: { $error }
+
+# Library toolbar, filters & grid
+library-search-placeholder = Search games or tags… (/)
+library-search-clear = Clear search
+library-sort-label = Sort by
+library-sort-newest = Newest first
+library-sort-oldest = Oldest first
+library-sort-longest = Longest first
+library-sort-shortest = Shortest first
+library-sort-game = Game (A–Z)
+library-count = { $count } items
+library-filter-clear = Clear filters
 library-empty = No clips yet. Save one with Alt+F10, the default hotkey.
+library-empty-hint = Start Spool in the background, play a game, and press your clip hotkey to capture the last moments.
+library-no-results = No media matches your current filters.
 library-error = Cannot read the library: { $error }
 library-screenshot = Screenshot
 library-favorite = Favorite
+library-favorite-add = Add to favorites
+library-favorite-remove = Remove from favorites
+library-refresh = Refresh library
 
-player-back = Back to the library
+# Player & inspector
+player-back = Back to library
 player-speed = Speed
 player-audio = Audio track
+player-open-folder = Open folder
+player-details = Details
+player-resolution = Resolution
+player-fps = Frame rate
+player-codec = Codec
+player-duration = Duration
+player-date = Captured
+player-path = File
+player-shortcuts = Space: play/pause · ←/→: seek 5s · I/O: trim marks · F: favorite · Esc: back
+
+# Tags (LIB-06)
+tags-title = Tags
+tags-placeholder = Add a tag…
+tags-add = Add
+tags-remove = Remove tag { $tag }
+tags-empty = No tags yet
+tags-error = Cannot update tags: { $error }
+favorite-error = Cannot update favorite: { $error }
 
 # Trims (EDT-01): the part of a clip between two marks, saved as a new clip.
+trim-title = Lossless trim
 trim-start = Start here
 trim-end = End here
+trim-reset = Reset
 trim-save = Save trim
 trim-saving = Saving…
-trim-hint = The trim starts on the keyframe at or before its start, up to 1 s earlier.
+trim-saved = Trim saved as a new clip
+trim-hint = Starts on the keyframe at or before the start mark (up to 1 s earlier). Original clip is kept untouched.
 trim-error = Cannot trim: { $error }
+trim-range = Selection: { $start } – { $end } ({ $length })
 
 # Copies (SHR-01): the file on the clipboard, to paste into Discord, a chat or a folder.
-copy = Copy
-copy-done = Copied
+copy = Copy file
+copy-done = Copied to clipboard
 copy-error = Cannot copy: { $error }
 
 # Audio tracks, by the label spoold gives them in the sidecar.
 track-system-audio = System audio
 track-microphone = Microphone
+
+# Theme & language (UX-08, UX-09)
+theme-label = Theme
+theme-system = System
+theme-dark = Dark
+theme-light = Light
+language-label = Language
+language-auto = Automatic
+language-en = English
+language-fr = Français
+
+# Settings
+settings-title = Settings
+settings-subtitle = Changes are saved to config.toml. Restart the daemon to apply capture or hotkey changes.
+settings-save = Save changes
+settings-saving = Saving…
+settings-saved = Settings saved
+settings-reset = Discard
+settings-open-config-folder = Open config folder
+settings-tab-general = General
+settings-tab-capture = Capture & Video
+settings-tab-audio = Audio & Buffer
+settings-tab-hotkeys = Hotkeys
+settings-tab-games = Games & Privacy
+settings-tab-storage = Storage & Retention
+settings-error = Cannot load settings: { $error }
+settings-save-error = Cannot save settings: { $error }
+
+# Settings fields
+field-video-resolution = Output resolution
+field-video-fps = Frame rate (FPS)
+field-video-quality = Quality preset
+field-video-rate-control = Rate control
+field-video-bitrate = Custom bitrate (kb/s)
+field-video-qp = Custom QP
+field-quality-low = Low
+field-quality-medium = Medium
+field-quality-high = High
+field-quality-ultra = Ultra
+field-quality-custom = Custom
+field-capture-follow-game = Follow active game automatically
+field-capture-follow-game-hint = Captures the detected game window while it runs, falling back to the main monitor.
+field-capture-cursor = Show mouse cursor
+field-capture-cursor-hint = Include the cursor in clips and screenshots (WGC only).
+field-capture-backend = Capture backend
+field-backend-auto = Automatic
+field-backend-wgc = Windows Graphics Capture
+field-backend-dxgi = DXGI Desktop Duplication
+field-buffer-length = Replay buffer length (seconds)
+field-buffer-memory = Max buffer RAM (MB)
+field-buffer-only-gaming = Run replay buffer only while gaming
+field-buffer-only-gaming-hint = Starts capture only when a known game is detected and stops when you exit.
+field-audio-system = Capture system audio
+field-audio-mic = Capture microphone
+field-audio-bitrate = Audio bitrate (kb/s)
+field-hotkey-clip = Save replay clip
+field-hotkey-screenshot = Take screenshot
+field-hotkey-record = Start / stop manual recording
+field-hotkey-short-clips = Short clip hotkeys
+field-hotkey-short-add = Add short clip hotkey
+field-hotkey-short-keys = Hotkey (e.g. Alt+F9)
+field-hotkey-short-secs = Seconds
+field-games-custom = Custom games
+field-games-custom-hint = Treat these executables as games even when no launcher lists them.
+field-games-custom-exe = Executable (e.g. MyGame.exe)
+field-games-custom-name = Display name
+field-games-custom-add = Add game
+field-games-exclude = Excluded applications
+field-games-exclude-hint = Never detected as games and pauses monitor capture while in the foreground.
+field-games-exclude-placeholder = Executable (e.g. KeePassXC.exe)
+field-games-exclude-add = Add exclusion
+field-storage-folder = Clips folder
+field-storage-folder-hint = Leave empty to use the default folder: { $folder }
+field-retention-days = Auto-delete clips older than (days)
+field-retention-days-hint = Leave empty to disable age-based deletion.
+field-retention-size = Max local library size (GB)
+field-retention-size-hint = Leave empty to disable quota-based deletion.
+field-retention-favorites = Always keep favorites
+field-retention-synced = Only delete if synced remotely
+field-feedback-sound = Play sound when clip is saved
+field-feedback-notification = Show system notification
+field-startup-login = Start Spool at login
+field-updates-auto = Check for updates automatically (daily)
+field-logs-level = Log verbosity
+field-remove = Remove
+
+# First-run wizard (UX-06)
+wizard-title = Welcome to Spool
+wizard-subtitle = Fast, local-first game clipping. No account, no telemetry.
+wizard-step = Step { $current } of { $total }
+wizard-step1-title = Quality & Capture
+wizard-step1-desc = Choose how Spool records your gameplay. You can change these anytime in Settings.
+wizard-step2-title = Replay Buffer & Audio
+wizard-step2-desc = Configure how many seconds Spool keeps in memory and which audio tracks to record.
+wizard-step3-title = Hotkeys & Preferences
+wizard-step3-desc = Review your shortcuts and interface preferences.
+wizard-back = Back
+wizard-next = Next
+wizard-skip = Skip for now
+wizard-finish = Finish setup
+wizard-updates-question = Check for updates automatically every day?
+wizard-updates-yes = Yes, check daily
+wizard-updates-no = No, only when I ask
+wizard-updates-privacy = One HTTPS request to GitHub Releases with no identifier or telemetry. GitHub sees your IP address.
+
+# Signed in-app updates (UX-12, UX-14, ADR-0011)
+update-section-title = Software updates
+update-current-version = Current version: v{ $version }
+update-check-btn = Check for updates
+update-checking = Checking…
+update-up-to-date = You are up to date (v{ $version }).
+update-available = Spool v{ $version } is available
+update-badge = Update v{ $version }
+update-release-notes = Release notes
+update-install-btn = Download & install
+update-check-error = Update check failed: { $error }
+update-install-error = Update failed: { $error }
+update-privacy-note = Sends one HTTPS GET request to GitHub Releases with no identifier or cookie. GitHub sees your IP address.
+update-block-game = Close { $game } before installing an update.
+update-block-recording = Stop the active recording before installing an update.
+update-block-saving = Wait for the clip save to finish before installing.
+update-block-uploading = Wait for the upload to finish before installing.
+update-block-scoop = Managed by Scoop: run "scoop update spool" to update.
+update-block-portable = Portable build: download the new version from the release notes.
+update-modal-title = Install Spool v{ $version }?
+update-modal-body = Spool will download the installer, verify its Ed25519 signature, restart the daemon, and clear the current replay buffer.
+update-modal-cancel = Cancel
+update-modal-confirm = Verify & install
+update-modal-downloading = Downloading and verifying signature…
+update-modal-progress = { $percent }% ({ $downloaded } / { $total })
+

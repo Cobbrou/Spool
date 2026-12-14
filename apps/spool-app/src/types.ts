@@ -1,0 +1,154 @@
+export type MediaKind = 'clip' | 'screenshot';
+
+export type Item = {
+  path: string;
+  thumbnail: string | null;
+  id: string;
+  kind?: MediaKind;
+  created_at: string;
+  game: {
+    name: string;
+    exe?: string;
+    steam_app_id?: number;
+  };
+  duration_ms: number;
+  video: {
+    codec: string;
+    width: number;
+    height: number;
+    fps: number;
+  };
+  audio_tracks: { label: string; codec?: string }[];
+  tags: string[];
+  favorite: boolean;
+};
+
+export type SortOption = 'newest' | 'oldest' | 'longest' | 'shortest' | 'game';
+export type FilterKind = 'all' | 'clip' | 'screenshot';
+export type ThemeMode = 'system' | 'dark' | 'light';
+
+export type DaemonInfo = {
+  version: string;
+  uptime_secs: number;
+  buffer_secs: number;
+  skipped_frames: number;
+  clips_folder: string;
+  game: string | null;
+  recording: boolean;
+};
+
+export type ShortClip = {
+  keys: string;
+  secs: number;
+};
+
+export type CustomGame = {
+  exe: string;
+  name: string;
+};
+
+export type Config = {
+  hotkeys: {
+    save_clip: string;
+    screenshot: string;
+    record: string;
+    short_clips: ShortClip[];
+  };
+  buffer: {
+    length_secs: number;
+    max_memory_mb: number;
+    only_while_gaming: boolean;
+  };
+  capture: {
+    window: string | null;
+    follow_game: boolean;
+    cursor: boolean;
+    backend: 'auto' | 'wgc' | 'dxgi';
+  };
+  games: {
+    custom: CustomGame[];
+    exclude: string[];
+    profiles: Record<string, Record<string, unknown>>;
+  };
+  video: {
+    width: number;
+    height: number;
+    fps: number;
+    quality: 'low' | 'medium' | 'high' | 'ultra' | 'custom';
+    rate_control: 'cbr' | 'vbr' | 'cqp';
+    bitrate_kbps: number;
+    qp: number;
+    adapter: number;
+    min_update_interval_ms: number | null;
+  };
+  audio: {
+    system: boolean;
+    microphone: boolean;
+    bitrate_kbps: number;
+  };
+  storage: {
+    folder: string | null;
+  };
+  retention: {
+    local: {
+      delete_after_days: number | null;
+      max_size_gb: number | null;
+      keep_favorites: boolean;
+      only_if_synced: boolean;
+    };
+  };
+  feedback: {
+    sound: boolean;
+    notification: boolean;
+  };
+  startup: {
+    at_login: boolean;
+  };
+  updates: {
+    check_automatically: boolean;
+  };
+  logs: {
+    level: 'error' | 'warn' | 'info' | 'debug' | 'trace';
+  };
+};
+
+export type ConfigState = {
+  config: Config;
+  first_run: boolean;
+  config_path: string;
+  default_clips_dir: string | null;
+};
+
+export type ToastMessage = {
+  id: number;
+  text: string;
+  tone: 'info' | 'success' | 'error';
+};
+
+export type InstallSource = 'installer' | 'scoop' | 'portable';
+
+export type InstallBlocker =
+  | { kind: 'game_running'; game: string }
+  | { kind: 'recording_active' }
+  | { kind: 'save_in_progress' }
+  | { kind: 'upload_in_progress' }
+  | { kind: 'managed_externally'; install_source: InstallSource };
+
+export type AvailableUpdate = {
+  version: string;
+  notes_url: string;
+  pub_date: string | null;
+};
+
+export type UpdateCheckResult = {
+  current_version: string;
+  available: AvailableUpdate | null;
+  install_source: InstallSource;
+  blocker: InstallBlocker | null;
+};
+
+export type UpdateProgress = {
+  downloaded: number;
+  total: number | null;
+};
+

@@ -145,7 +145,7 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 **Goal**: a real application people want to open.
 
 ### Scope
-- [ ] `spool-app` application (Tauri + Svelte): library, player, trims and copies done ([`apps/spool-app`](../apps/spool-app/README.md)); settings, first-run wizard and the installer to come
+- [ ] `spool-app` application (Tauri + Svelte): library with search/filters/sorting/tags/favorites, player with visual trim bar and inspector, live daemon controls, settings editor, first-run wizard, themes and reactive EN/FR i18n done ([`apps/spool-app`](../apps/spool-app/README.md)); in-app updater and installer to come
 - [x] LIB-01 — SQLite clip index, rebuilt from the sidecars when empty
 - [x] LIB-02 — JSON sidecar next to each clip
 - [x] LIB-05 — Sort, filter and search the index by game, date, duration, tags and favorites, with `spool list` until the UI exists; filtering by location waits for phase 3 storage
@@ -166,7 +166,12 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 - [x] BUF-08 — Buffer only while gaming: `buffer.only_while_gaming` in `config.toml` starts the capture and encoding pipeline only when a game is detected and stops it when the game exits
 - [x] EDT-01 — Lossless trim: a new clip next to the original, from the keyframe at or before the start (up to 1 s earlier), in `spool-app` (start and end marks in the player) and with `spool trim` ([ADR-0020](./adr/0020-lossless-trim.md))
 - [x] SHR-01 — Copy to clipboard: the clip or screenshot as a file (`CF_HDROP`), pasted into Discord, a chat or a folder, from the player in `spool-app` or with `spool copy`; dragging a card out of the window to come
-- [ ] UX: UX-06, UX-08, UX-09, UX-12 (in-app updates), UX-13, UX-15 (beta channel), PRV-05
+- [x] UX-06 — First-run wizard in `spool-app`: 3-step onboarding for resolution/quality, replay buffer/audio and hotkeys/theme/language
+- [x] UX-08 — Internationalization in `spool-app`: reactive English and French switching (Fluent `locales/<lang>/app.ftl`)
+- [x] UX-09 — Light / Dark / System theme in `spool-app`
+- [x] UX-12 — Signed in-app updates (`tauri-plugin-updater` + `spool-update`, [ADR-0011](./adr/0011-update-delivery.md)): check, Ed25519 signature verification, download progress and confirmation modal in `spool-app`; refused while a game runs, a recording is active, or on Scoop/portable builds (needs the maintainer's public key in `tauri.conf.json` for production releases)
+- [x] UX-13 — Accessibility in `spool-app`: semantic landmarks, keyboard shortcuts, focus-visible rings, live toast announcements, `prefers-reduced-motion`
+- [ ] UX: UX-15 (beta channel), PRV-05
 
 ### Exit criteria
 - [ ] A closed UI has no impact on the daemon; an open UI stays smooth with 5,000 clips.

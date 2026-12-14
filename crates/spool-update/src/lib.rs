@@ -1,16 +1,17 @@
-//! Update check (UX-14, ADR-0011): downloads the `latest.json` manifest the
-//! release workflow attaches to the latest GitHub Release and tells whether
-//! it names a newer version. Checking only: installing comes with the UI
-//! (phase 2), through the Tauri updater.
+//! Update check (UX-14) and in-app install safety policy (UX-12, ADR-0011):
+//! downloads the `latest.json` manifest the release workflow attaches to the
+//! latest GitHub Release, compares versions with `semver`, detects how Spool
+//! was installed, and decides whether installing an update is safe right now.
 //!
 //! One HTTPS `GET` of a public file, with a generic `User-Agent` and nothing
 //! else: no identifier, no cookie. Blocking: call it outside the critical
 //! path.
 
+use std::path::Path;
 use std::time::Duration;
 
 use semver::Version;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 /// The stable channel: GitHub never serves a pre-release as "latest".
@@ -40,12 +41,103 @@ pub struct Update {
     pub version: Version,
     /// The release page, with its notes.
     pub notes_url: String,
+    /// Publication timestamp from the manifest, when present.
+    pub pub_date: Option<String>,
+}
+
+/// How Spool was installed on this machine (ADR-0011).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstallSource {
+    /// Installed by Spool's own installer (eligible for signed in-app updates).
+    #[default]
+    Installer,
+    /// Managed by Scoop: in-app install is disabled, user runs `scoop update`.
+    Scoop,
+    /// Portable build (`.portable` marker next to the executable): notify only.
+    Portable,
+}
+
+impl InstallSource {
+    /// Detects the installation source for the currently running executable.
+    pub fn current() -> Self {
+        std::env::current_exe()
+            .map(|exe| Self::detect(&exe))
+            .unwrap_or(Self::Installer)
+    }
+
+    /// Detects the installation source from an executable path.
+    pub fn detect(exe_path: &Path) -> Self {
+        let normalized = exe_path.to_string_lossy().to_ascii_lowercase();
+        if normalized.contains("\\scoop\\apps\\") || normalized.contains("/scoop/apps/") {
+            return Self::Scoop;
+        }
+        if let Some(dir) = exe_path.parent()
+            && dir.join(".portable").exists()
+        {
+            return Self::Portable;
+        }
+        Self::Installer
+    }
+}
+
+/// Snapshot of runtime state used to decide whether installing an update is
+/// safe right now (UX-12, ADR-0011).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct InstallContext<'a> {
+    pub active_game: Option<&'a str>,
+    pub recording: bool,
+    pub saving_clip: bool,
+    pub uploading: bool,
+    pub source: InstallSource,
+}
+
+/// Reason an in-app update cannot be installed right now (UX-12, ADR-0011).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Error)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum InstallBlocker {
+    #[error("close {game} before installing an update")]
+    GameRunning { game: String },
+    #[error("stop the active recording before installing an update")]
+    RecordingActive,
+    #[error("wait for the clip save to finish before installing an update")]
+    SaveInProgress,
+    #[error("wait for the upload to finish before installing an update")]
+    UploadInProgress,
+    #[error("this installation is managed externally ({install_source:?})")]
+    ManagedExternally { install_source: InstallSource },
+}
+
+/// Enforces ADR-0011's "never during play" and external-package-manager rules.
+pub fn check_install_safety(ctx: &InstallContext<'_>) -> Result<(), InstallBlocker> {
+    if ctx.source != InstallSource::Installer {
+        return Err(InstallBlocker::ManagedExternally {
+            install_source: ctx.source,
+        });
+    }
+    if ctx.recording {
+        return Err(InstallBlocker::RecordingActive);
+    }
+    if let Some(game) = ctx.active_game.filter(|g| !g.trim().is_empty()) {
+        return Err(InstallBlocker::GameRunning {
+            game: game.to_owned(),
+        });
+    }
+    if ctx.saving_clip {
+        return Err(InstallBlocker::SaveInProgress);
+    }
+    if ctx.uploading {
+        return Err(InstallBlocker::UploadInProgress);
+    }
+    Ok(())
 }
 
 /// The fields Spool reads from the Tauri updater manifest.
 #[derive(Deserialize)]
 struct Manifest {
     version: String,
+    #[serde(default)]
+    pub_date: Option<String>,
 }
 
 /// Checks [`MANIFEST_URL`] against `current` (e.g. `CARGO_PKG_VERSION`).
@@ -77,6 +169,7 @@ fn newer(manifest: &str, current: &Version) -> Result<Option<Update>, UpdateErro
     Ok((version > *current).then(|| Update {
         notes_url: format!("{RELEASES_URL}/v{version}"),
         version,
+        pub_date: manifest.pub_date,
     }))
 }
 
@@ -91,6 +184,7 @@ fn parse_version(text: &str) -> Result<Version, UpdateError> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::thread;
@@ -103,12 +197,14 @@ mod tests {
 
     #[test]
     fn offers_only_newer_versions() {
-        let manifest = r#"{"version":"v0.2.0","notes":"…","platforms":{}}"#;
+        let manifest =
+            r#"{"version":"v0.2.0","pub_date":"2026-12-14T20:00:00Z","notes":"…","platforms":{}}"#;
         assert_eq!(
             newer(manifest, &v("0.1.0")).unwrap(),
             Some(Update {
                 version: v("0.2.0"),
                 notes_url: "https://github.com/Cobbrou/Spool/releases/tag/v0.2.0".into(),
+                pub_date: Some("2026-12-14T20:00:00Z".into()),
             })
         );
         assert_eq!(newer(manifest, &v("0.2.0")).unwrap(), None);
@@ -127,6 +223,80 @@ mod tests {
             newer(r#"{"version":"latest"}"#, &v("0.1.0")),
             Err(UpdateError::Version { .. })
         ));
+    }
+
+    #[test]
+    fn install_safety_enforces_adr_0011_rules() {
+        assert_eq!(check_install_safety(&InstallContext::default()), Ok(()));
+
+        assert_eq!(
+            check_install_safety(&InstallContext {
+                active_game: Some("Valorant"),
+                ..Default::default()
+            }),
+            Err(InstallBlocker::GameRunning {
+                game: "Valorant".into()
+            })
+        );
+
+        assert_eq!(
+            check_install_safety(&InstallContext {
+                recording: true,
+                ..Default::default()
+            }),
+            Err(InstallBlocker::RecordingActive)
+        );
+
+        assert_eq!(
+            check_install_safety(&InstallContext {
+                saving_clip: true,
+                ..Default::default()
+            }),
+            Err(InstallBlocker::SaveInProgress)
+        );
+
+        assert_eq!(
+            check_install_safety(&InstallContext {
+                uploading: true,
+                ..Default::default()
+            }),
+            Err(InstallBlocker::UploadInProgress)
+        );
+
+        assert_eq!(
+            check_install_safety(&InstallContext {
+                source: InstallSource::Scoop,
+                ..Default::default()
+            }),
+            Err(InstallBlocker::ManagedExternally {
+                install_source: InstallSource::Scoop
+            })
+        );
+    }
+
+    #[test]
+    fn detects_scoop_and_portable_install_sources() {
+        assert_eq!(
+            InstallSource::detect(Path::new(
+                r"C:\Users\alice\scoop\apps\spool\current\spool-app.exe"
+            )),
+            InstallSource::Scoop
+        );
+        assert_eq!(
+            InstallSource::detect(Path::new(
+                r"C:\Users\alice\AppData\Local\Programs\Spool\spool-app.exe"
+            )),
+            InstallSource::Installer
+        );
+
+        let dir = std::env::temp_dir().join(format!("spool-portable-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(".portable"), "").unwrap();
+        assert_eq!(
+            InstallSource::detect(&dir.join("spool-app.exe")),
+            InstallSource::Portable
+        );
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Serves `response` once on a local port; returns the URL and the

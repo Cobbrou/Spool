@@ -1,26 +1,224 @@
-# La fenêtre de Spool (spool-app) : la bibliothèque de clips, son lecteur, les extraits et les copies.
+# La fenêtre de Spool (spool-app) : bibliothèque, lecteur, extraits, tags, paramètres et assistant.
+
+# Navigation et barre latérale
+nav-library = Bibliothèque
+nav-all = Tous les médias
+nav-clips = Clips
+nav-screenshots = Captures d'écran
+nav-favorites = Favoris
+nav-games = Jeux
+nav-tags = Tags
+nav-settings = Paramètres
+nav-setup-wizard = Assistant de configuration
+
+# État du démon et actions rapides
+daemon-online = Spool actif
+daemon-offline = Démon arrêté
+daemon-recording = Enregistrement
+daemon-playing = En jeu : { $game }
+daemon-idle = Prêt · tampon { $seconds } s
+daemon-action-clip = Enregistrer un clip
+daemon-action-screenshot = Capture d'écran
+daemon-action-record-start = Enregistrer
+daemon-action-record-stop = Arrêter l'enregistrement
+daemon-clip-saved = Clip enregistré
+daemon-screenshot-saved = Capture enregistrée
+daemon-recording-started = Enregistrement démarré
+daemon-recording-stopped = Enregistrement sauvegardé
+daemon-action-error = Échec de l'action : { $error }
+
+# Barre d'outils, filtres et grille de la bibliothèque
+library-search-placeholder = Rechercher un jeu ou un tag… (/)
+library-search-clear = Effacer la recherche
+library-sort-label = Trier par
+library-sort-newest = Plus récents
+library-sort-oldest = Plus anciens
+library-sort-longest = Plus longs
+library-sort-shortest = Plus courts
+library-sort-game = Jeu (A–Z)
+library-count = { $count } éléments
+library-filter-clear = Effacer les filtres
 library-empty = Aucun clip pour l'instant. Enregistrez-en un avec Alt+F10, le raccourci par défaut.
+library-empty-hint = Lancez Spool en arrière-plan, jouez à un jeu et appuyez sur votre raccourci pour sauvegarder les derniers instants.
+library-no-results = Aucun média ne correspond à vos filtres.
 library-error = Impossible de lire la bibliothèque : { $error }
 library-screenshot = Capture d'écran
 library-favorite = Favori
+library-favorite-add = Ajouter aux favoris
+library-favorite-remove = Retirer des favoris
+library-refresh = Actualiser la bibliothèque
 
+# Lecteur et inspecteur
 player-back = Retour à la bibliothèque
 player-speed = Vitesse
 player-audio = Piste audio
+player-open-folder = Ouvrir le dossier
+player-details = Détails
+player-resolution = Résolution
+player-fps = Images/s
+player-codec = Codec
+player-duration = Durée
+player-date = Capturé le
+player-path = Fichier
+player-shortcuts = Espace : lecture/pause · ←/→ : ±5 s · I/O : bornes de découpe · F : favori · Échap : retour
+
+# Tags (LIB-06)
+tags-title = Tags
+tags-placeholder = Ajouter un tag…
+tags-add = Ajouter
+tags-remove = Retirer le tag { $tag }
+tags-empty = Aucun tag
+tags-error = Impossible de modifier les tags : { $error }
+favorite-error = Impossible de modifier le favori : { $error }
 
 # Extraits (EDT-01) : la partie d'un clip entre deux repères, enregistrée comme un nouveau clip.
+trim-title = Découpe sans perte
 trim-start = Début ici
 trim-end = Fin ici
+trim-reset = Réinitialiser
 trim-save = Enregistrer l'extrait
 trim-saving = Enregistrement…
-trim-hint = L'extrait commence sur l'image clé à son début ou juste avant, jusqu'à 1 s plus tôt.
+trim-saved = Extrait enregistré comme nouveau clip
+trim-hint = Commence sur l'image clé au début ou juste avant (jusqu'à 1 s plus tôt). Le clip d'origine est conservé.
 trim-error = Impossible de couper : { $error }
+trim-range = Sélection : { $start } – { $end } ({ $length })
 
 # Copies (SHR-01) : le fichier dans le presse-papiers, à coller dans Discord, une discussion ou un dossier.
-copy = Copier
-copy-done = Copié
+copy = Copier le fichier
+copy-done = Copié dans le presse-papiers
 copy-error = Impossible de copier : { $error }
 
 # Pistes audio, d'après le libellé que spoold leur donne dans le sidecar.
 track-system-audio = Son du système
 track-microphone = Microphone
+
+# Thème et langue (UX-08, UX-09)
+theme-label = Thème
+theme-system = Système
+theme-dark = Sombre
+theme-light = Clair
+language-label = Langue
+language-auto = Automatique
+language-en = English
+language-fr = Français
+
+# Paramètres
+settings-title = Paramètres
+settings-subtitle = Les modifications sont enregistrées dans config.toml. Redémarrez le démon pour appliquer les réglages de capture ou les raccourcis.
+settings-save = Enregistrer
+settings-saving = Enregistrement…
+settings-saved = Paramètres enregistrés
+settings-reset = Annuler
+settings-open-config-folder = Ouvrir le dossier de config
+settings-tab-general = Général
+settings-tab-capture = Capture et vidéo
+settings-tab-audio = Audio et tampon
+settings-tab-hotkeys = Raccourcis
+settings-tab-games = Jeux et vie privée
+settings-tab-storage = Stockage et rétention
+settings-error = Impossible de charger les paramètres : { $error }
+settings-save-error = Impossible d'enregistrer les paramètres : { $error }
+
+# Champs des paramètres
+field-video-resolution = Résolution de sortie
+field-video-fps = Fréquence d'images (FPS)
+field-video-quality = Profil de qualité
+field-video-rate-control = Contrôle du débit
+field-video-bitrate = Débit personnalisé (kb/s)
+field-video-qp = QP personnalisé
+field-quality-low = Basse
+field-quality-medium = Moyenne
+field-quality-high = Haute
+field-quality-ultra = Ultra
+field-quality-custom = Personnalisée
+field-capture-follow-game = Suivre automatiquement le jeu actif
+field-capture-follow-game-hint = Capture la fenêtre du jeu détecté pendant qu'il tourne, puis revient à l'écran principal.
+field-capture-cursor = Afficher le curseur de la souris
+field-capture-cursor-hint = Inclut le curseur dans les clips et captures (WGC uniquement).
+field-capture-backend = Moteur de capture
+field-backend-auto = Automatique
+field-backend-wgc = Windows Graphics Capture
+field-backend-dxgi = DXGI Desktop Duplication
+field-buffer-length = Durée du tampon de replay (secondes)
+field-buffer-memory = Mémoire maximale du tampon (Mo)
+field-buffer-only-gaming = Activer le tampon uniquement en jeu
+field-buffer-only-gaming-hint = Démarre la capture uniquement lorsqu'un jeu connu est détecté et l'arrête à sa fermeture.
+field-audio-system = Capturer le son du système
+field-audio-mic = Capturer le microphone
+field-audio-bitrate = Débit audio (kb/s)
+field-hotkey-clip = Enregistrer un clip
+field-hotkey-screenshot = Prendre une capture d'écran
+field-hotkey-record = Démarrer / arrêter l'enregistrement manuel
+field-hotkey-short-clips = Raccourcis de clips courts
+field-hotkey-short-add = Ajouter un raccourci court
+field-hotkey-short-keys = Raccourci (ex. Alt+F9)
+field-hotkey-short-secs = Secondes
+field-games-custom = Jeux personnalisés
+field-games-custom-hint = Traite ces exécutables comme des jeux même s'ils ne viennent pas d'un launcher.
+field-games-custom-exe = Exécutable (ex. MonJeu.exe)
+field-games-custom-name = Nom affiché
+field-games-custom-add = Ajouter un jeu
+field-games-exclude = Applications exclues
+field-games-exclude-hint = Jamais détectées comme jeux et mettent en pause la capture d'écran lorsqu'elles sont au premier plan.
+field-games-exclude-placeholder = Exécutable (ex. KeePassXC.exe)
+field-games-exclude-add = Ajouter une exclusion
+field-storage-folder = Dossier des clips
+field-storage-folder-hint = Laissez vide pour utiliser le dossier par défaut : { $folder }
+field-retention-days = Supprimer automatiquement les clips de plus de (jours)
+field-retention-days-hint = Laissez vide pour désactiver la suppression par ancienneté.
+field-retention-size = Taille maximale de la bibliothèque locale (Go)
+field-retention-size-hint = Laissez vide pour désactiver le quota de disque.
+field-retention-favorites = Toujours conserver les favoris
+field-retention-synced = Supprimer uniquement si synchronisé à distance
+field-feedback-sound = Jouer un son à l'enregistrement d'un clip
+field-feedback-notification = Afficher une notification système
+field-startup-login = Lancer Spool au démarrage de Windows
+field-updates-auto = Vérifier automatiquement les mises à jour (tous les jours)
+field-logs-level = Niveau de détail des journaux
+field-remove = Retirer
+
+# Assistant de premier lancement (UX-06)
+wizard-title = Bienvenue sur Spool
+wizard-subtitle = Capture de jeu rapide et locale. Sans compte, sans télémétrie.
+wizard-step = Étape { $current } sur { $total }
+wizard-step1-title = Qualité et capture
+wizard-step1-desc = Choisissez comment Spool enregistre vos parties. Tout reste modifiable dans les Paramètres.
+wizard-step2-title = Tampon de replay et audio
+wizard-step2-desc = Réglez la durée conservée en mémoire et les pistes audio à enregistrer.
+wizard-step3-title = Raccourcis et préférences
+wizard-step3-desc = Vérifiez vos raccourcis clavier et les préférences d'interface.
+wizard-back = Précédent
+wizard-next = Suivant
+wizard-skip = Passer pour l'instant
+wizard-finish = Terminer la configuration
+wizard-updates-question = Vérifier automatiquement les mises à jour chaque jour ?
+wizard-updates-yes = Oui, vérifier chaque jour
+wizard-updates-no = Non, uniquement à ma demande
+wizard-updates-privacy = Une requête HTTPS vers GitHub Releases sans identifiant ni télémétrie. GitHub voit votre adresse IP.
+
+# Mises à jour signées intégrées (UX-12, UX-14, ADR-0011)
+update-section-title = Mises à jour
+update-current-version = Version actuelle : v{ $version }
+update-check-btn = Vérifier les mises à jour
+update-checking = Vérification…
+update-up-to-date = Vous utilisez déjà la dernière version (v{ $version }).
+update-available = Spool v{ $version } est disponible
+update-badge = Mise à jour v{ $version }
+update-release-notes = Notes de version
+update-install-btn = Télécharger et installer
+update-check-error = Échec de la vérification : { $error }
+update-install-error = Échec de la mise à jour : { $error }
+update-privacy-note = Envoie une requête HTTPS GET vers GitHub Releases sans identifiant ni cookie. GitHub voit votre adresse IP.
+update-block-game = Fermez { $game } avant d'installer une mise à jour.
+update-block-recording = Arrêtez l'enregistrement en cours avant d'installer une mise à jour.
+update-block-saving = Attendez la fin de l'enregistrement du clip avant d'installer.
+update-block-uploading = Attendez la fin de l'envoi avant d'installer.
+update-block-scoop = Géré par Scoop : lancez « scoop update spool » pour mettre à jour.
+update-block-portable = Version portable : téléchargez la nouvelle version depuis les notes de version.
+update-modal-title = Installer Spool v{ $version } ?
+update-modal-body = Spool va télécharger l'installeur, vérifier sa signature Ed25519, redémarrer le démon et vider le tampon de replay actuel.
+update-modal-cancel = Annuler
+update-modal-confirm = Vérifier et installer
+update-modal-downloading = Téléchargement et vérification de la signature…
+update-modal-progress = { $percent } % ({ $downloaded } / { $total })
+

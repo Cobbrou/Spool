@@ -1,273 +1,344 @@
 <script lang="ts">
-  // The library (LIB-01, LIB-03), its player (LIB-04) and trims (EDT-01).
-  // The webview plays the clip itself: hardware decoding, scrubbing on its
-  // timeline.
-  import { convertFileSrc, invoke } from '@tauri-apps/api/core';
+  // Spool Phase 2 window: Library (LIB-01..06, LIB-09), Player & Trims (EDT-01),
+  // Copy (SHR-01), Settings, First-Run Wizard (UX-06), i18n (UX-08), Themes (UX-09),
+  // and Keyboard Accessibility (UX-13).
+  import { invoke } from '@tauri-apps/api/core';
   import { onMount } from 'svelte';
-  import { clock } from './format';
-  import { lang, t, trackName } from './i18n';
+  import FirstRunWizard from './components/FirstRunWizard.svelte';
+  import LibraryView from './components/LibraryView.svelte';
+  import PlayerView from './components/PlayerView.svelte';
+  import SettingsView from './components/SettingsView.svelte';
+  import Sidebar from './components/Sidebar.svelte';
+  import Toast from './components/Toast.svelte';
+  import UpdateModal from './components/UpdateModal.svelte';
+  import { t } from './i18n.svelte';
+  import { countGames, countTags, filterAndSort, itemKind } from './lib/filter';
+  import { watchSystemTheme } from './theme.svelte';
+  import type {
+    Config,
+    ConfigState,
+    DaemonInfo,
+    FilterKind,
+    Item,
+    SortOption,
+    ToastMessage,
+    UpdateCheckResult,
+  } from './types';
 
-  type Item = {
-    path: string;
-    thumbnail: string | null;
-    id: string;
-    kind?: 'clip' | 'screenshot';
-    created_at: string;
-    game: { name: string };
-    duration_ms: number;
-    audio_tracks: { label: string }[];
-    favorite: boolean;
-  };
-  // Chromium's AudioTrackList, behind --enable-blink-features=AudioVideoTracks.
-  type Tracks = { length: number; [i: number]: { enabled: boolean } };
-
-  const SPEEDS = [0.25, 0.5, 1, 1.5, 2];
+  type View = 'library' | 'settings';
 
   let items = $state<Item[]>([]);
   let error = $state<string | null>(null);
   let open = $state<Item | null>(null);
-  let video = $state<HTMLVideoElement>();
-  let speed = $state(1);
-  let track = $state(0);
-  let hovered = $state<string | null>(null);
-  // The trim's marks, in seconds of the open clip.
-  let start = $state(0);
-  let end = $state(0);
-  let trimming = $state(false);
-  let copied = $state(false);
-  // What went wrong with the last trim or copy, as the page says it.
-  let failure = $state<string | null>(null);
+  let view = $state<View>('library');
 
-  async function load() {
+  // Filters & sorting (LIB-05).
+  let kind = $state<FilterKind>('all');
+  let favoritesOnly = $state(false);
+  let selectedGame = $state<string | null>(null);
+  let selectedTag = $state<string | null>(null);
+  let search = $state('');
+  let sort = $state<SortOption>('newest');
+  let searchInput = $state<HTMLInputElement>();
+
+  // Config, wizard (UX-06), updates (UX-12) & daemon IPC status.
+  let configState = $state<ConfigState | null>(null);
+  let showWizard = $state(false);
+  let daemon = $state<DaemonInfo | null>(null);
+  let busyAction = $state<string | null>(null);
+  let updateInfo = $state<UpdateCheckResult | null>(null);
+  let checkingUpdate = $state(false);
+  let showUpdateModal = $state(false);
+
+  // Toast notifications.
+  let toasts = $state<ToastMessage[]>([]);
+  let nextToastId = 1;
+
+  function pushToast(text: string, tone: 'info' | 'success' | 'error' = 'info') {
+    const id = nextToastId++;
+    toasts = [...toasts, { id, text, tone }];
+    setTimeout(() => {
+      toasts = toasts.filter((item) => item.id !== id);
+    }, 3600);
+  }
+
+  function dismissToast(id: number) {
+    toasts = toasts.filter((item) => item.id !== id);
+  }
+
+  const clipCount = $derived(items.filter((i) => itemKind(i) === 'clip').length);
+  const screenshotCount = $derived(items.filter((i) => itemKind(i) === 'screenshot').length);
+  const favoriteCount = $derived(items.filter((i) => i.favorite).length);
+  const games = $derived(countGames(items));
+  const tags = $derived(countTags(items));
+  const filteredItems = $derived(
+    filterAndSort(items, {
+      kind,
+      favoritesOnly,
+      game: selectedGame,
+      tag: selectedTag,
+      search,
+      sort,
+    }),
+  );
+
+  async function loadClips() {
     try {
       items = await invoke<Item[]>('clips');
       error = null;
+      if (open) {
+        const refreshed = items.find((i) => i.id === open?.id);
+        if (refreshed) open = refreshed;
+      }
     } catch (e) {
       error = String(e);
     }
   }
 
-  // New clips show when the window comes back to the front.
-  onMount(() => {
-    load();
-    addEventListener('focus', load);
-    return () => removeEventListener('focus', load);
-  });
-
-  function show(item: Item) {
-    open = item;
-    speed = 1;
-    track = 0;
-    start = 0;
-    end = item.duration_ms / 1000;
-    copied = false;
-    failure = null;
+  async function loadConfig() {
+    try {
+      const state = await invoke<ConfigState>('get_config');
+      configState = state;
+      if (state.first_run) {
+        showWizard = true;
+      }
+    } catch (e) {
+      pushToast(t('settings-error', { error: String(e) }), 'error');
+    }
   }
 
-  // Saves the marked part as a new clip, then plays it.
-  async function saveTrim(clip: Item) {
-    trimming = true;
+  async function pollDaemon() {
     try {
-      const trim = await invoke<Item>('trim', {
-        path: clip.path,
-        startMs: Math.round(start * 1000),
-        endMs: Math.round(end * 1000),
-      });
-      await load();
-      show(trim);
+      daemon = await invoke<DaemonInfo | null>('daemon_status');
+    } catch {
+      daemon = null;
+    }
+  }
+
+  async function checkForUpdates(manual = true) {
+    checkingUpdate = true;
+    try {
+      const result = await invoke<UpdateCheckResult>('check_update');
+      updateInfo = result;
+      if (manual) {
+        if (result.available) {
+          pushToast(t('update-available', { version: result.available.version }), 'info');
+        } else {
+          pushToast(t('update-up-to-date', { version: result.current_version }), 'success');
+        }
+      }
     } catch (e) {
-      failure = t('trim-error', { error: String(e) });
+      if (manual) {
+        pushToast(t('update-check-error', { error: String(e) }), 'error');
+      }
     } finally {
-      trimming = false;
+      checkingUpdate = false;
     }
   }
 
-  // Puts the file on the clipboard (SHR-01), to paste into Discord.
-  async function copy(item: Item) {
+  async function handleToggleFavorite(item: Item) {
     try {
-      await invoke('copy', { path: item.path });
-      copied = true;
-      failure = null;
+      const updated = await invoke<Item>('toggle_favorite', { path: item.path });
+      replaceItem(updated);
     } catch (e) {
-      failure = t('copy-error', { error: String(e) });
+      pushToast(t('favorite-error', { error: String(e) }), 'error');
     }
   }
 
-  // The webview plays one audio track at a time: the first, until another
-  // is chosen.
-  function chooseTrack(i: number) {
-    track = i;
-    const tracks = (video as unknown as { audioTracks?: Tracks } | undefined)?.audioTracks;
-    for (let j = 0; tracks && j < tracks.length; j++) tracks[j].enabled = j === i;
+  function replaceItem(updated: Item) {
+    items = items.map((existing) => (existing.id === updated.id ? updated : existing));
+    if (open?.id === updated.id) open = updated;
   }
 
-  const date = (at: string) => new Date(at).toLocaleString(lang, { dateStyle: 'medium', timeStyle: 'short' });
+  async function handleDaemonAction(action: 'save_clip' | 'save_screenshot' | 'start_recording' | 'stop_recording') {
+    busyAction = action;
+    try {
+      await invoke<string>('daemon_action', { action });
+      const msgKey =
+        action === 'save_clip'
+          ? 'daemon-clip-saved'
+          : action === 'save_screenshot'
+            ? 'daemon-screenshot-saved'
+            : action === 'start_recording'
+              ? 'daemon-recording-started'
+              : 'daemon-recording-stopped';
+      pushToast(t(msgKey), 'success');
+      await Promise.all([pollDaemon(), loadClips()]);
+    } catch (e) {
+      pushToast(t('daemon-action-error', { error: String(e) }), 'error');
+    } finally {
+      busyAction = null;
+    }
+  }
+
+  function clearFilters() {
+    kind = 'all';
+    favoritesOnly = false;
+    selectedGame = null;
+    selectedTag = null;
+    search = '';
+  }
+
+  function handleGlobalKey(e: KeyboardEvent) {
+    if (open || view !== 'library' || showWizard) return;
+    const tag = (e.target as HTMLElement | null)?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if (e.key === '/') {
+      e.preventDefault();
+      searchInput?.focus();
+    }
+  }
+
+  onMount(() => {
+    const stopTheme = watchSystemTheme();
+    void loadClips();
+    void loadConfig();
+    void pollDaemon();
+
+    const onFocus = () => {
+      void loadClips();
+      void pollDaemon();
+    };
+    addEventListener('focus', onFocus);
+    const timer = setInterval(pollDaemon, 5000);
+    return () => {
+      stopTheme();
+      removeEventListener('focus', onFocus);
+      clearInterval(timer);
+    };
+  });
 </script>
 
-<svelte:window onkeydown={(e) => e.key === 'Escape' && (open = null)} />
+<svelte:window onkeydown={handleGlobalKey} />
 
-{#if open}
-  <main class="player">
-    <header>
-      <button onclick={() => (open = null)}>← {t('player-back')}</button>
-      <span class="title">{open.game.name} · {date(open.created_at)}</span>
-      <button onclick={() => open && copy(open)}>{copied ? t('copy-done') : t('copy')}</button>
-      {#if open.kind !== 'screenshot'}
-        {@const clip = open}
-        <button onclick={() => (start = video?.currentTime ?? 0)}>{t('trim-start')}</button>
-        <button onclick={() => (end = video?.currentTime ?? end)}>{t('trim-end')}</button>
-        <button disabled={trimming || end <= start} title={t('trim-hint')} onclick={() => saveTrim(clip)}>
-          {trimming ? t('trim-saving') : t('trim-save')} ({clock(start * 1000)} – {clock(end * 1000)})
-        </button>
-        <label>
-          {t('player-speed')}
-          <select bind:value={speed}>
-            {#each SPEEDS as s (s)}<option value={s}>{s}×</option>{/each}
-          </select>
-        </label>
-        {#if open.audio_tracks.length > 1}
-          <label>
-            {t('player-audio')}
-            <select value={track} onchange={(e) => chooseTrack(Number(e.currentTarget.value))}>
-              {#each open.audio_tracks as audio, i (i)}<option value={i}>{trackName(audio.label)}</option>{/each}
-            </select>
-          </label>
-        {/if}
+<div class="app-shell">
+  {#if open}
+    <PlayerView
+      item={open}
+      onBack={() => (open = null)}
+      onItemUpdated={replaceItem}
+      onTrimCreated={async (trim) => {
+        await loadClips();
+        open = trim;
+      }}
+      onToast={pushToast}
+    />
+  {:else}
+    <Sidebar
+      {view}
+      {kind}
+      {favoritesOnly}
+      {selectedGame}
+      {selectedTag}
+      totalCount={items.length}
+      {clipCount}
+      {screenshotCount}
+      {favoriteCount}
+      {games}
+      {tags}
+      {daemon}
+      {busyAction}
+      availableUpdateVersion={updateInfo?.available?.version ?? null}
+      onSelectLibrary={(nextKind, nextFav) => {
+        view = 'library';
+        kind = nextKind;
+        favoritesOnly = nextFav;
+        selectedGame = null;
+        selectedTag = null;
+      }}
+      onSelectGame={(game) => {
+        view = 'library';
+        selectedGame = game;
+      }}
+      onSelectTag={(tag) => {
+        view = 'library';
+        selectedTag = tag;
+      }}
+      onOpenSettings={() => (view = 'settings')}
+      onOpenWizard={() => {
+        if (configState) showWizard = true;
+      }}
+      onDaemonAction={handleDaemonAction}
+    />
+
+    <main class="main-area">
+      {#if view === 'settings'}
+        <SettingsView
+          {configState}
+          {updateInfo}
+          {checkingUpdate}
+          onSaved={(config: Config) => {
+            if (configState) configState = { ...configState, config, first_run: false };
+          }}
+          onCheckUpdate={() => checkForUpdates(true)}
+          onInstallUpdate={() => {
+            if (updateInfo?.available && !updateInfo.blocker) {
+              showUpdateModal = true;
+            }
+          }}
+          onToast={pushToast}
+        />
+      {:else}
+        <LibraryView
+          items={filteredItems}
+          totalItems={items.length}
+          {error}
+          {search}
+          {sort}
+          {kind}
+          {favoritesOnly}
+          {selectedGame}
+          {selectedTag}
+          bind:searchInput
+          onSearchChange={(v) => (search = v)}
+          onSortChange={(v) => (sort = v)}
+          onClearFilters={clearFilters}
+          onRefresh={loadClips}
+          onOpenItem={(item) => (open = item)}
+          onToggleFavorite={handleToggleFavorite}
+          onSelectTag={(tag) => (selectedTag = tag)}
+        />
       {/if}
-    </header>
-    {#if failure}<p class="note" role="alert">{failure}</p>{/if}
-    {#if open.kind === 'screenshot'}
-      <img src={convertFileSrc(open.path)} alt={t('library-screenshot')} />
-    {:else}
-      <!-- svelte-ignore a11y_media_has_caption: game clips have no captions -->
-      <video
-        bind:this={video}
-        bind:playbackRate={speed}
-        src={convertFileSrc(open.path)}
-        controls
-        autoplay
-        controlslist="nodownload noplaybackrate noremoteplayback"
-        disablepictureinpicture
-      ></video>
-    {/if}
-  </main>
-{:else if error}
-  <p class="note">{t('library-error', { error })}</p>
-{:else if items.length === 0}
-  <p class="note">{t('library-empty')}</p>
-{:else}
-  <main class="grid">
-    {#each items as item (item.id)}
-      <button
-        class="item"
-        onclick={() => show(item)}
-        onmouseenter={() => (hovered = item.id)}
-        onmouseleave={() => (hovered = null)}
-      >
-        {#if hovered === item.id && item.kind !== 'screenshot'}
-          <!-- The preview on hover (LIB-03): the clip itself, muted. -->
-          <video src={convertFileSrc(item.path)} poster={item.thumbnail ? convertFileSrc(item.thumbnail) : undefined} muted autoplay loop></video>
-        {:else if item.kind === 'screenshot'}
-          <img src={convertFileSrc(item.path)} alt="" loading="lazy" />
-        {:else if item.thumbnail}
-          <img src={convertFileSrc(item.thumbnail)} alt="" loading="lazy" />
-        {:else}
-          <span class="blank"></span>
-        {/if}
-        <span class="meta">
-          <span>{item.game.name}{#if item.favorite}<span class="star" title={t('library-favorite')}>★</span>{/if}</span>
-          <span>
-            {date(item.created_at)} ·
-            {item.kind === 'screenshot' ? t('library-screenshot') : clock(item.duration_ms)}
-          </span>
-        </span>
-      </button>
-    {/each}
-  </main>
+    </main>
+  {/if}
+</div>
+
+{#if showWizard && configState}
+  <FirstRunWizard
+    initialConfig={configState.config}
+    onComplete={(config) => {
+      if (configState) configState = { ...configState, config, first_run: false };
+      showWizard = false;
+    }}
+    onClose={() => (showWizard = false)}
+    onToast={pushToast}
+  />
 {/if}
 
+{#if showUpdateModal && updateInfo?.available}
+  <UpdateModal
+    update={updateInfo.available}
+    onClose={() => (showUpdateModal = false)}
+    onToast={pushToast}
+  />
+{/if}
+
+<Toast {toasts} onDismiss={dismissToast} />
+
 <style>
-  :global(body) {
-    margin: 0;
-    background: #111;
-    color: #eee;
-    font: 14px system-ui, sans-serif;
-  }
-  button,
-  select {
-    font: inherit;
-  }
-  .note {
-    padding: 2rem;
-    color: #aaa;
-  }
-  .grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-    gap: 12px;
-    padding: 12px;
-  }
-  .item {
+  .app-shell {
     display: flex;
-    flex-direction: column;
-    padding: 0;
-    border: 0;
-    border-radius: 6px;
-    overflow: hidden;
-    background: #1c1c1c;
-    color: inherit;
-    text-align: left;
-    cursor: pointer;
-    /* Thousands of clips: the webview lays out only those on screen. */
-    content-visibility: auto;
-    contain-intrinsic-size: auto 200px;
-  }
-  .item:hover,
-  .item:focus-visible {
-    outline: 2px solid #4a8cff;
-  }
-  .item img,
-  .item video,
-  .blank {
     width: 100%;
-    aspect-ratio: 16 / 9;
-    object-fit: cover;
-    background: #000;
-  }
-  .meta {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    padding: 8px;
-    color: #aaa;
-  }
-  .meta > :first-child {
-    color: #eee;
-  }
-  .star {
-    margin-left: 0.4em;
-    color: #f5c542;
-  }
-  .player {
-    display: flex;
-    flex-direction: column;
     height: 100vh;
+    overflow: hidden;
+    background: var(--bg-app);
   }
-  .player header {
+
+  .main-area {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
     display: flex;
-    align-items: center;
-    gap: 16px;
-    padding: 8px 12px;
-  }
-  .player .title {
-    flex: 1;
-  }
-  .player video,
-  .player img {
-    flex: 1;
-    min-height: 0;
-    width: 100%;
-    object-fit: contain;
-    background: #000;
+    flex-direction: column;
   }
 </style>

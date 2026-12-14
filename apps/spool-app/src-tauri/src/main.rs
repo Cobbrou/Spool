@@ -1,8 +1,9 @@
 //! spool-app: the Spool window. Lists the clips of the index that spoold
 //! keeps (LIB-01) with their thumbnails (LIB-03), plays them in the webview
-//! (LIB-04), saves trims of them (EDT-01, ADR-0020) and copies them to the
-//! clipboard as files (SHR-01). Trims are the only files it writes, with
-//! their sidecar and index row, as `spool trim` does.
+//! (LIB-04), manages tags and favorites (LIB-06), saves trims of them
+//! (EDT-01, ADR-0020), copies them to the clipboard as files (SHR-01),
+//! edits `config.toml` (settings and first-run wizard, UX-06) and talks to
+//! `spoold` over IPC when it is running.
 //!
 //! The webview runs with `--enable-blink-features=AudioVideoTracks`
 //! (`tauri.conf.json`): without it Chromium plays a clip's first audio
@@ -16,9 +17,13 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use serde::Serialize;
+use spool_core::config::Config;
 use spool_core::paths;
+use spool_ipc::{Client, Request, Response, Status};
 use spool_library::{Clip, Library, Query, Sidecar, thumbnail_path, trim_clip};
-use tauri::{AppHandle, Manager, State};
+use spool_update::{InstallBlocker, InstallContext, InstallSource, check_install_safety};
+use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_updater::UpdaterExt;
 
 /// A clip or screenshot of the library, as the page shows it.
 #[derive(Serialize)]
@@ -28,6 +33,47 @@ struct Item {
     thumbnail: Option<PathBuf>,
     #[serde(flatten)]
     sidecar: Sidecar,
+}
+
+/// Configuration state returned to the Settings view and first-run wizard.
+#[derive(Serialize)]
+struct ConfigState {
+    config: Config,
+    /// True when `config.toml` did not exist before this call (UX-06).
+    first_run: bool,
+    config_path: PathBuf,
+    default_clips_dir: Option<PathBuf>,
+}
+
+/// Live daemon status returned over IPC when `spoold` is running.
+#[derive(Serialize)]
+struct DaemonInfo {
+    version: String,
+    #[serde(flatten)]
+    status: Status,
+}
+
+/// Update availability and install-safety snapshot returned to the UI (UX-12).
+#[derive(Serialize)]
+struct UpdateCheckResult {
+    current_version: String,
+    available: Option<AvailableUpdate>,
+    install_source: InstallSource,
+    blocker: Option<InstallBlocker>,
+}
+
+#[derive(Serialize)]
+struct AvailableUpdate {
+    version: String,
+    notes_url: String,
+    pub_date: Option<String>,
+}
+
+/// Download progress emitted during `install_update` (UX-12).
+#[derive(Clone, Serialize)]
+struct UpdateProgress {
+    downloaded: u64,
+    total: Option<u64>,
 }
 
 /// The folders the page may read files from: the thumbnails', and those of
@@ -73,6 +119,45 @@ fn item(clip: Clip, thumbnails: Option<&Path>) -> Item {
     }
 }
 
+/// Toggles the favorite flag of `path` in its sidecar and index (LIB-06).
+#[tauri::command]
+fn toggle_favorite(path: PathBuf) -> Result<Item, String> {
+    let db = paths::library_db().ok_or("cannot find the local application data folder")?;
+    let library = Library::open(&db).map_err(|e| e.to_string())?;
+    let sidecar = library
+        .edit(&path, |s| s.favorite = !s.favorite)
+        .map_err(|e| e.to_string())?;
+    Ok(item(
+        Clip { path, sidecar },
+        paths::thumbnails_dir().as_deref(),
+    ))
+}
+
+/// Replaces the tag list of `path` in its sidecar and index (LIB-06).
+#[tauri::command]
+fn set_tags(path: PathBuf, tags: Vec<String>) -> Result<Item, String> {
+    let db = paths::library_db().ok_or("cannot find the local application data folder")?;
+    let library = Library::open(&db).map_err(|e| e.to_string())?;
+    let mut clean: Vec<String> = Vec::new();
+    for raw in tags {
+        let tag = raw.trim().to_owned();
+        if !tag.is_empty()
+            && !clean
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(&tag))
+        {
+            clean.push(tag);
+        }
+    }
+    let sidecar = library
+        .edit(&path, |s| s.tags = clean)
+        .map_err(|e| e.to_string())?;
+    Ok(item(
+        Clip { path, sidecar },
+        paths::thumbnails_dir().as_deref(),
+    ))
+}
+
 /// Saves the part of `path` from `start_ms` to `end_ms` as a new clip next
 /// to it (EDT-01), and indexes it if spoold has made the index. Its
 /// thumbnail comes with spoold's next pass; its folder is already readable.
@@ -114,8 +199,179 @@ fn copy(path: PathBuf) -> Result<(), String> {
     ))
 }
 
+/// Opens the folder containing `path` (or `path` itself if it is a directory)
+/// in the system file manager.
+#[tauri::command]
+fn open_folder(path: PathBuf) -> Result<(), String> {
+    let dir = if path.is_dir() {
+        path
+    } else {
+        path.parent()
+            .map(Path::to_path_buf)
+            .ok_or_else(|| format!("cannot find the parent folder of {}", path.display()))?
+    };
+    #[cfg(target_os = "windows")]
+    return spool_platform::open_folder(&dir).map_err(|e| e.to_string());
+    #[cfg(not(target_os = "windows"))]
+    Err(format!(
+        "cannot open {}: opening folders works on Windows only so far",
+        dir.display()
+    ))
+}
+
+/// Reads `config.toml`, reporting whether it existed yet (for UX-06).
+#[tauri::command]
+fn get_config() -> Result<ConfigState, String> {
+    let config_path = paths::config_file().ok_or("cannot find the configuration folder")?;
+    let first_run = !config_path.exists();
+    let config = Config::load(&config_path).map_err(|e| e.to_string())?;
+    Ok(ConfigState {
+        config,
+        first_run,
+        config_path,
+        default_clips_dir: paths::default_clips_dir(),
+    })
+}
+
+/// Validates and writes `config.toml` atomically.
+#[tauri::command]
+fn save_config(config: Config) -> Result<(), String> {
+    let config_path = paths::config_file().ok_or("cannot find the configuration folder")?;
+    config.save(&config_path).map_err(|e| e.to_string())
+}
+
+/// Queries `spoold` over IPC for its live status; `None` if not running.
+fn query_daemon() -> Option<DaemonInfo> {
+    let mut client = Client::connect().ok()?;
+    let version = client.version.clone();
+    match client.request(&Request::GetStatus).ok()? {
+        Response::Status(status) => Some(DaemonInfo { version, status }),
+        _ => None,
+    }
+}
+
+/// Asks `spoold` for its status over IPC; returns `None` when not running.
+#[tauri::command(async)]
+fn daemon_status() -> Option<DaemonInfo> {
+    query_daemon()
+}
+
+/// Checks GitHub Releases for a newer Spool version and evaluates whether
+/// installing right now is safe (UX-12, UX-14, ADR-0011).
+#[tauri::command(async)]
+fn check_update() -> Result<UpdateCheckResult, String> {
+    let current_version = env!("CARGO_PKG_VERSION").to_owned();
+    let update = spool_update::check(&current_version).map_err(|e| e.to_string())?;
+    let install_source = InstallSource::current();
+    let daemon = query_daemon();
+    let blocker = check_install_safety(&InstallContext {
+        active_game: daemon.as_ref().and_then(|d| d.status.game.as_deref()),
+        recording: daemon.as_ref().is_some_and(|d| d.status.recording),
+        saving_clip: false,
+        uploading: false,
+        source: install_source,
+    })
+    .err();
+
+    Ok(UpdateCheckResult {
+        current_version,
+        available: update.map(|u| AvailableUpdate {
+            version: u.version.to_string(),
+            notes_url: u.notes_url,
+            pub_date: u.pub_date,
+        }),
+        install_source,
+        blocker,
+    })
+}
+
+/// Downloads, verifies the Ed25519 signature, and installs the available
+/// update through `tauri-plugin-updater` (UX-12, ADR-0011). Refuses to run
+/// while a game is active, a recording is in progress, or when Spool is
+/// managed by a package manager / portable build.
+#[tauri::command]
+async fn install_update(app: AppHandle) -> Result<(), String> {
+    let install_source = InstallSource::current();
+    let daemon = query_daemon();
+    check_install_safety(&InstallContext {
+        active_game: daemon.as_ref().and_then(|d| d.status.game.as_deref()),
+        recording: daemon.as_ref().is_some_and(|d| d.status.recording),
+        saving_clip: false,
+        uploading: false,
+        source: install_source,
+    })
+    .map_err(|e| e.to_string())?;
+
+    let updater = app.updater().map_err(|e| {
+        format!("signed updates are not configured in this build (missing updater public key): {e}")
+    })?;
+    let Some(update) = updater.check().await.map_err(|e| e.to_string())? else {
+        return Err("already up to date".into());
+    };
+
+    let mut downloaded: u64 = 0;
+    let progress_app = app.clone();
+    update
+        .download_and_install(
+            move |chunk, total| {
+                downloaded = downloaded.saturating_add(chunk as u64);
+                let _ = progress_app.emit("update-progress", UpdateProgress { downloaded, total });
+            },
+            || {},
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+
+    app.restart();
+}
+
+/// Opens a Spool GitHub release notes URL in the default browser.
+#[tauri::command]
+fn open_release_notes(url: String) -> Result<(), String> {
+    if !url.starts_with("https://github.com/Cobbrou/Spool/") {
+        return Err("only Spool GitHub URLs may be opened".into());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", &url])
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = url;
+        Err("opening links works on Windows only so far".into())
+    }
+}
+
+/// Sends a quick capture command to `spoold` over IPC.
+#[tauri::command(async)]
+fn daemon_action(action: String) -> Result<String, String> {
+    let request = match action.as_str() {
+        "save_clip" => Request::SaveClip {
+            duration_secs: None,
+        },
+        "save_screenshot" => Request::SaveScreenshot,
+        "start_recording" => Request::StartRecording,
+        "stop_recording" => Request::StopRecording,
+        other => return Err(format!("unknown action: {other}")),
+    };
+    let mut client = Client::connect().map_err(|e| e.to_string())?;
+    match client.request(&request).map_err(|e| e.to_string())? {
+        Response::ClipSaved { path, .. }
+        | Response::ScreenshotSaved { path }
+        | Response::RecordingStarted { path }
+        | Response::RecordingStopped { path, .. } => Ok(path.display().to_string()),
+        Response::Error { message } => Err(message),
+        other => Err(format!("unexpected daemon response: {other:?}")),
+    }
+}
+
 fn main() {
     let result = tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             if let Some(dir) = paths::thumbnails_dir() {
                 app.asset_protocol_scope().allow_directory(&dir, false)?;
@@ -123,7 +379,21 @@ fn main() {
             Ok(())
         })
         .manage(Readable::default())
-        .invoke_handler(tauri::generate_handler![clips, trim, copy])
+        .invoke_handler(tauri::generate_handler![
+            clips,
+            toggle_favorite,
+            set_tags,
+            trim,
+            copy,
+            open_folder,
+            get_config,
+            save_config,
+            daemon_status,
+            daemon_action,
+            check_update,
+            install_update,
+            open_release_notes
+        ])
         .run(tauri::generate_context!());
     if let Err(e) = result {
         eprintln!("spool-app failed: {e}");

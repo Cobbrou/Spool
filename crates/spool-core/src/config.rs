@@ -8,7 +8,7 @@ use std::num::NonZeroU32;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 /// The documented default configuration, written on first run.
@@ -53,7 +53,7 @@ pub enum ConfigError {
     },
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub hotkeys: Hotkeys,
@@ -70,7 +70,7 @@ pub struct Config {
     pub logs: Logs,
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Hotkeys {
     pub save_clip: String,
@@ -83,14 +83,14 @@ pub struct Hotkeys {
 }
 
 /// A hotkey that saves the last `secs` seconds of the buffer (BUF-03).
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ShortClip {
     pub keys: String,
     pub secs: u32,
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Buffer {
     pub length_secs: u32,
@@ -101,7 +101,7 @@ pub struct Buffer {
 }
 
 /// What and how to capture (CAP-01, CAP-02, CAP-03, CAP-04, CAP-08).
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Capture {
     /// Executable name of the game whose window is captured; `None`: the
@@ -117,7 +117,7 @@ pub struct Capture {
     pub backend: CaptureBackend,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CaptureBackend {
     #[default]
@@ -128,7 +128,7 @@ pub enum CaptureBackend {
 
 /// User rules for game detection, profiles and privacy (GAME-02, GAME-03,
 /// GAME-05).
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Games {
     /// Executables treated as games even when no launcher lists them (GAME-02).
@@ -142,7 +142,7 @@ pub struct Games {
 }
 
 /// A game added by hand (GAME-02).
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CustomGame {
     /// Executable file name (e.g. `MyGame.exe`) or full path.
@@ -153,7 +153,7 @@ pub struct CustomGame {
 
 /// Per-game overrides for capture, buffer, audio and storage (GAME-03).
 /// Any `None` field keeps the global value.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct GameProfile {
     pub width: Option<u32>,
@@ -172,7 +172,7 @@ pub struct GameProfile {
     pub cursor: Option<bool>,
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Video {
     pub width: u32,
@@ -190,7 +190,7 @@ pub struct Video {
 }
 
 /// Quality preset (ENC-08).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Quality {
     Low,
@@ -201,7 +201,7 @@ pub enum Quality {
 }
 
 /// Rate control mode (ENC-08).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RateControl {
     Cbr,
@@ -237,7 +237,7 @@ impl Video {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Audio {
     pub system: bool,
@@ -245,21 +245,21 @@ pub struct Audio {
     pub bitrate_kbps: u32,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Storage {
     /// `None`: [`crate::paths::default_clips_dir`].
     pub folder: Option<PathBuf>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Retention {
     pub local: LocalRetention,
 }
 
 /// Automatic deletion of local clips (LIB-07): off unless a limit is set.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LocalRetention {
     /// Deletes clips older than this.
@@ -272,7 +272,7 @@ pub struct LocalRetention {
 }
 
 /// "Clip saved" feedback (UX-03).
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Feedback {
     pub sound: bool,
@@ -280,21 +280,21 @@ pub struct Feedback {
 }
 
 /// Start with the system (UX-07).
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Startup {
     pub at_login: bool,
 }
 
 /// Update check (UX-14, ADR-0011): opt-in.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Updates {
     pub check_automatically: bool,
 }
 
 /// What spoold writes to its logs.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Logs {
     pub level: LogLevel,
@@ -302,7 +302,7 @@ pub struct Logs {
 
 /// `Debug` adds the pipeline's frame counters every 10 s: the mode to
 /// reproduce a problem in before sending the logs.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LogLevel {
     Error,
@@ -499,19 +499,28 @@ impl Config {
         Self::parse(path, &text)
     }
 
-    fn parse(path: &Path, text: &str) -> Result<Self, ConfigError> {
-        let config: Self = toml::from_str(text).map_err(|source| ConfigError::Parse {
+    /// Validates and writes `self` to `path` atomically.
+    pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
+        self.validate(path)?;
+        let text = toml::to_string_pretty(self).map_err(|e| ConfigError::Edit {
             path: path.to_owned(),
-            source: Box::new(source),
+            source: Box::new(e),
         })?;
-        let length = config.buffer.length_secs;
+        write_atomic(path, &text).map_err(|source| ConfigError::Write {
+            path: path.to_owned(),
+            source,
+        })
+    }
+
+    fn validate(&self, path: &Path) -> Result<(), ConfigError> {
+        let length = self.buffer.length_secs;
         if !BUFFER_LENGTH.contains(&length) {
             return Err(ConfigError::BufferLength {
                 path: path.to_owned(),
                 value: length,
             });
         }
-        if let Some(short) = config
+        if let Some(short) = self
             .hotkeys
             .short_clips
             .iter()
@@ -524,7 +533,7 @@ impl Config {
                 length,
             });
         }
-        if config
+        if self
             .games
             .custom
             .iter()
@@ -534,7 +543,7 @@ impl Config {
                 path: path.to_owned(),
             });
         }
-        for profile in config.games.profiles.values() {
+        for profile in self.games.profiles.values() {
             if let Some(length) = profile.buffer_length_secs
                 && !BUFFER_LENGTH.contains(&length)
             {
@@ -544,6 +553,15 @@ impl Config {
                 });
             }
         }
+        Ok(())
+    }
+
+    fn parse(path: &Path, text: &str) -> Result<Self, ConfigError> {
+        let config: Self = toml::from_str(text).map_err(|source| ConfigError::Parse {
+            path: path.to_owned(),
+            source: Box::new(source),
+        })?;
+        config.validate(path)?;
         Ok(config)
     }
 }
@@ -842,6 +860,28 @@ mod tests {
         let path = dir.join("Spool").join("config.toml");
         assert_eq!(Config::load(&path).unwrap(), Config::default());
         assert_eq!(fs::read_to_string(&path).unwrap(), TEMPLATE);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn save_round_trips_and_validates() {
+        let dir = std::env::temp_dir().join(format!("spool-save-{}", std::process::id()));
+        let path = dir.join("config.toml");
+        let mut config = Config::default();
+        config.buffer.length_secs = 90;
+        config.buffer.only_while_gaming = true;
+        config.capture.follow_game = true;
+        config.capture.cursor = true;
+        config.video.quality = Quality::Ultra;
+        config.games.exclude.push("KeePassXC.exe".into());
+        config.save(&path).unwrap();
+        assert_eq!(Config::load(&path).unwrap(), config);
+
+        config.buffer.length_secs = 5;
+        assert!(matches!(
+            config.save(&path),
+            Err(ConfigError::BufferLength { value: 5, .. })
+        ));
         fs::remove_dir_all(&dir).unwrap();
     }
 }

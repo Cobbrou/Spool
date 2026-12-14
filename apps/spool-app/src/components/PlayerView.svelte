@@ -1,0 +1,743 @@
+<script lang="ts">
+  import { convertFileSrc, invoke } from '@tauri-apps/api/core';
+  import { clock } from '../format';
+  import { currentLang, t, trackName } from '../i18n.svelte';
+  import type { Item } from '../types';
+
+  // Chromium's AudioTrackList, behind --enable-blink-features=AudioVideoTracks.
+  type Tracks = { length: number; [i: number]: { enabled: boolean } };
+
+  const SPEEDS = [0.25, 0.5, 1, 1.5, 2];
+
+  let {
+    item,
+    onBack,
+    onItemUpdated,
+    onTrimCreated,
+    onToast,
+  }: {
+    item: Item;
+    onBack: () => void;
+    onItemUpdated: (updated: Item) => void;
+    onTrimCreated: (trim: Item) => void;
+    onToast: (text: string, tone?: 'info' | 'success' | 'error') => void;
+  } = $props();
+
+  let video = $state<HTMLVideoElement>();
+  let speed = $state(1);
+  let track = $state(0);
+  let durationSec = $state(0);
+  let currentSec = $state(0);
+  let trimStart = $state(0);
+  let trimEnd = $state(0);
+  let trimming = $state(false);
+  let copied = $state(false);
+  let newTag = $state('');
+  let savingTags = $state(false);
+
+  // Reset player state when switching clips.
+  $effect(() => {
+    const secs = item.duration_ms / 1000;
+    speed = 1;
+    track = 0;
+    durationSec = secs;
+    currentSec = 0;
+    trimStart = 0;
+    trimEnd = secs;
+    copied = false;
+    newTag = '';
+  });
+
+  const maxSec = $derived(Math.max(durationSec, item.duration_ms / 1000, 0.1));
+  const startPct = $derived(Math.min(100, Math.max(0, (trimStart / maxSec) * 100)));
+  const endPct = $derived(Math.min(100, Math.max(startPct, (trimEnd / maxSec) * 100)));
+  const playheadPct = $derived(Math.min(100, Math.max(0, (currentSec / maxSec) * 100)));
+  const trimValid = $derived(trimEnd - trimStart >= 0.2);
+
+  function formatDate(at: string) {
+    return new Date(at).toLocaleString(currentLang(), { dateStyle: 'medium', timeStyle: 'short' });
+  }
+
+  function chooseTrack(i: number) {
+    track = i;
+    const tracks = (video as unknown as { audioTracks?: Tracks } | undefined)?.audioTracks;
+    for (let j = 0; tracks && j < tracks.length; j++) tracks[j].enabled = j === i;
+  }
+
+  async function handleCopy() {
+    try {
+      await invoke('copy', { path: item.path });
+      copied = true;
+      onToast(t('copy-done'), 'success');
+    } catch (e) {
+      onToast(t('copy-error', { error: String(e) }), 'error');
+    }
+  }
+
+  async function handleOpenFolder() {
+    try {
+      await invoke('open_folder', { path: item.path });
+    } catch (e) {
+      onToast(String(e), 'error');
+    }
+  }
+
+  async function handleToggleFavorite() {
+    try {
+      const updated = await invoke<Item>('toggle_favorite', { path: item.path });
+      onItemUpdated(updated);
+    } catch (e) {
+      onToast(t('favorite-error', { error: String(e) }), 'error');
+    }
+  }
+
+  async function updateTags(tags: string[]) {
+    savingTags = true;
+    try {
+      const updated = await invoke<Item>('set_tags', { path: item.path, tags });
+      onItemUpdated(updated);
+    } catch (e) {
+      onToast(t('tags-error', { error: String(e) }), 'error');
+    } finally {
+      savingTags = false;
+    }
+  }
+
+  async function handleAddTag(e: Event) {
+    e.preventDefault();
+    const cleaned = newTag.trim();
+    if (!cleaned) return;
+    newTag = '';
+    await updateTags([...(item.tags ?? []), cleaned]);
+  }
+
+  async function handleRemoveTag(tag: string) {
+    await updateTags((item.tags ?? []).filter((existing) => existing !== tag));
+  }
+
+  async function handleSaveTrim() {
+    if (!trimValid) return;
+    trimming = true;
+    try {
+      const trim = await invoke<Item>('trim', {
+        path: item.path,
+        startMs: Math.round(trimStart * 1000),
+        endMs: Math.round(trimEnd * 1000),
+      });
+      onToast(t('trim-saved'), 'success');
+      onTrimCreated(trim);
+    } catch (e) {
+      onToast(t('trim-error', { error: String(e) }), 'error');
+    } finally {
+      trimming = false;
+    }
+  }
+
+  function handleKeydown(e: KeyboardEvent) {
+    const tag = (e.target as HTMLElement | null)?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+    if (e.key === 'Escape') {
+      onBack();
+    } else if (e.key === 'f' || e.key === 'F') {
+      e.preventDefault();
+      handleToggleFavorite();
+    } else if (item.kind !== 'screenshot' && video) {
+      if (e.key === ' ') {
+        e.preventDefault();
+        if (video.paused) void video.play();
+        else video.pause();
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        video.currentTime = Math.max(0, video.currentTime - 5);
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        video.currentTime = Math.min(maxSec, video.currentTime + 5);
+      } else if (e.key === 'i' || e.key === 'I') {
+        e.preventDefault();
+        trimStart = Math.min(video.currentTime, trimEnd);
+      } else if (e.key === 'o' || e.key === 'O') {
+        e.preventDefault();
+        trimEnd = Math.max(video.currentTime, trimStart);
+      }
+    }
+  }
+</script>
+
+<svelte:window onkeydown={handleKeydown} />
+
+<section class="player-shell" aria-label={item.game.name}>
+  <header class="player-header">
+    <div class="header-left">
+      <button class="btn btn-ghost" onclick={onBack}>← {t('player-back')}</button>
+      <div class="title-block">
+        <h1 class="clip-title">{item.game.name}</h1>
+        <span class="clip-date">{formatDate(item.created_at)}</span>
+      </div>
+    </div>
+
+    <div class="header-actions">
+      <button
+        class="btn"
+        class:fav-active={item.favorite}
+        onclick={handleToggleFavorite}
+        aria-pressed={item.favorite}
+        title={item.favorite ? t('library-favorite-remove') : t('library-favorite-add')}
+      >
+        <span class="star" aria-hidden="true">{item.favorite ? '★' : '☆'}</span>
+        {t('library-favorite')}
+      </button>
+      <button class="btn" onclick={handleOpenFolder}>{t('player-open-folder')}</button>
+      <button class="btn btn-primary" onclick={handleCopy}>
+        {copied ? t('copy-done') : t('copy')}
+      </button>
+    </div>
+  </header>
+
+  <div class="player-body">
+    <div class="stage-col">
+      <div class="media-stage">
+        {#if item.kind === 'screenshot'}
+          <img src={convertFileSrc(item.path)} alt={t('library-screenshot')} />
+        {:else}
+          <!-- svelte-ignore a11y_media_has_caption: game clips have no captions -->
+          <video
+            bind:this={video}
+            bind:playbackRate={speed}
+            src={convertFileSrc(item.path)}
+            controls
+            autoplay
+            controlslist="nodownload noplaybackrate noremoteplayback"
+            disablepictureinpicture
+            onloadedmetadata={() => {
+              if (video && Number.isFinite(video.duration) && video.duration > 0) {
+                durationSec = video.duration;
+                trimEnd = video.duration;
+              }
+            }}
+            ontimeupdate={() => {
+              if (video) currentSec = video.currentTime;
+            }}
+          ></video>
+        {/if}
+      </div>
+
+      {#if item.kind !== 'screenshot'}
+        <div class="trim-panel">
+          <div class="trim-top">
+            <div class="trim-heading">
+              <strong>{t('trim-title')}</strong>
+              <span class="trim-readout">
+                {t('trim-range', {
+                  start: clock(trimStart * 1000),
+                  end: clock(trimEnd * 1000),
+                  length: clock(Math.max(0, trimEnd - trimStart) * 1000),
+                })}
+              </span>
+            </div>
+
+            <div class="playback-controls">
+              <label class="inline-control">
+                <span>{t('player-speed')}</span>
+                <select class="select" bind:value={speed}>
+                  {#each SPEEDS as s (s)}
+                    <option value={s}>{s}×</option>
+                  {/each}
+                </select>
+              </label>
+
+              {#if item.audio_tracks.length > 1}
+                <label class="inline-control">
+                  <span>{t('player-audio')}</span>
+                  <select
+                    class="select"
+                    value={track}
+                    onchange={(e) => chooseTrack(Number(e.currentTarget.value))}
+                  >
+                    {#each item.audio_tracks as audio, i (i)}
+                      <option value={i}>{trackName(audio.label)}</option>
+                    {/each}
+                  </select>
+                </label>
+              {/if}
+            </div>
+          </div>
+
+          <!-- Visual timeline bar showing the selected trim range + playhead -->
+          <div class="timeline-track" aria-hidden="true">
+            <div class="timeline-selection" style={`left:${startPct}%;width:${Math.max(0, endPct - startPct)}%`}></div>
+            <div class="timeline-playhead" style={`left:${playheadPct}%`}></div>
+          </div>
+
+          <div class="range-inputs">
+            <label class="range-label">
+              <span>{t('trim-start')} ({clock(trimStart * 1000)})</span>
+              <input
+                type="range"
+                min="0"
+                max={maxSec}
+                step="0.1"
+                value={trimStart}
+                oninput={(e) => {
+                  const v = Number(e.currentTarget.value);
+                  trimStart = Math.min(v, trimEnd);
+                  if (video) video.currentTime = trimStart;
+                }}
+              />
+            </label>
+            <label class="range-label">
+              <span>{t('trim-end')} ({clock(trimEnd * 1000)})</span>
+              <input
+                type="range"
+                min="0"
+                max={maxSec}
+                step="0.1"
+                value={trimEnd}
+                oninput={(e) => {
+                  const v = Number(e.currentTarget.value);
+                  trimEnd = Math.max(v, trimStart);
+                  if (video) video.currentTime = trimEnd;
+                }}
+              />
+            </label>
+          </div>
+
+          <div class="trim-actions">
+            <div class="trim-btns">
+              <button
+                class="btn btn-sm"
+                onclick={() => {
+                  trimStart = Math.min(video?.currentTime ?? 0, trimEnd);
+                }}
+              >
+                [I] {t('trim-start')}
+              </button>
+              <button
+                class="btn btn-sm"
+                onclick={() => {
+                  trimEnd = Math.max(video?.currentTime ?? maxSec, trimStart);
+                }}
+              >
+                [O] {t('trim-end')}
+              </button>
+              <button
+                class="btn btn-sm btn-ghost"
+                onclick={() => {
+                  trimStart = 0;
+                  trimEnd = maxSec;
+                }}
+              >
+                {t('trim-reset')}
+              </button>
+            </div>
+
+            <button
+              class="btn btn-primary"
+              disabled={trimming || !trimValid}
+              title={t('trim-hint')}
+              onclick={handleSaveTrim}
+            >
+              {trimming ? t('trim-saving') : t('trim-save')}
+            </button>
+          </div>
+          <p class="trim-hint">{t('trim-hint')}</p>
+        </div>
+      {/if}
+
+      <p class="shortcuts-bar">{t('player-shortcuts')}</p>
+    </div>
+
+    <aside class="inspector" aria-label={t('player-details')}>
+      <div class="inspector-section">
+        <h2>{t('tags-title')}</h2>
+        <form class="tag-form" onsubmit={handleAddTag}>
+          <input
+            class="input tag-input"
+            type="text"
+            bind:value={newTag}
+            placeholder={t('tags-placeholder')}
+            disabled={savingTags}
+          />
+          <button class="btn btn-sm btn-primary" type="submit" disabled={savingTags || !newTag.trim()}>
+            {t('tags-add')}
+          </button>
+        </form>
+
+        {#if item.tags && item.tags.length > 0}
+          <div class="tag-list">
+            {#each item.tags as tag (tag)}
+              <span class="tag-chip">
+                #{tag}
+                <button
+                  class="tag-remove"
+                  disabled={savingTags}
+                  onclick={() => handleRemoveTag(tag)}
+                  aria-label={t('tags-remove', { tag })}
+                >
+                  ×
+                </button>
+              </span>
+            {/each}
+          </div>
+        {:else}
+          <p class="muted">{t('tags-empty')}</p>
+        {/if}
+      </div>
+
+      <div class="inspector-section">
+        <h2>{t('player-details')}</h2>
+        <dl class="details-list">
+          {#if item.video?.width && item.video?.height}
+            <div>
+              <dt>{t('player-resolution')}</dt>
+              <dd>{item.video.width} × {item.video.height}</dd>
+            </div>
+          {/if}
+          {#if item.video?.fps && item.kind !== 'screenshot'}
+            <div>
+              <dt>{t('player-fps')}</dt>
+              <dd>{item.video.fps} fps</dd>
+            </div>
+          {/if}
+          {#if item.video?.codec}
+            <div>
+              <dt>{t('player-codec')}</dt>
+              <dd>{item.video.codec.toUpperCase()}</dd>
+            </div>
+          {/if}
+          {#if item.kind !== 'screenshot'}
+            <div>
+              <dt>{t('player-duration')}</dt>
+              <dd>{clock(item.duration_ms)}</dd>
+            </div>
+          {/if}
+          <div>
+            <dt>{t('player-date')}</dt>
+            <dd>{formatDate(item.created_at)}</dd>
+          </div>
+          <div>
+            <dt>{t('player-path')}</dt>
+            <dd class="path-value" title={item.path}>{item.path}</dd>
+          </div>
+        </dl>
+      </div>
+    </aside>
+  </div>
+</section>
+
+<style>
+  .player-shell {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    background: var(--bg-app);
+  }
+
+  .player-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 12px 18px;
+    border-bottom: 1px solid var(--border-subtle);
+    background: var(--bg-sidebar);
+  }
+
+  .header-left {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    min-width: 0;
+  }
+
+  .title-block {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .clip-title {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 700;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .clip-date {
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+
+  .header-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .fav-active {
+    background: var(--gold-soft);
+    border-color: transparent;
+    color: var(--gold);
+  }
+
+  .star {
+    color: var(--gold);
+  }
+
+  .player-body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+  }
+
+  .stage-col {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 14px 18px 10px;
+    gap: 12px;
+  }
+
+  .media-stage {
+    flex: 1;
+    min-height: 0;
+    border-radius: var(--radius-md);
+    overflow: hidden;
+    background: var(--bg-media);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid var(--border-subtle);
+  }
+
+  .media-stage video,
+  .media-stage img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+  }
+
+  .trim-panel {
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .trim-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .trim-heading {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+  }
+
+  .trim-readout {
+    font-size: 12.5px;
+    color: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .playback-controls {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .inline-control {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12.5px;
+    color: var(--text-secondary);
+  }
+
+  .inline-control .select {
+    padding: 4px 8px;
+    font-size: 12.5px;
+  }
+
+  .timeline-track {
+    position: relative;
+    height: 10px;
+    border-radius: var(--radius-pill);
+    background: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+    overflow: hidden;
+  }
+
+  .timeline-selection {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    background: var(--accent);
+    opacity: 0.72;
+  }
+
+  .timeline-playhead {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 2px;
+    background: var(--gold);
+    transform: translateX(-1px);
+  }
+
+  .range-inputs {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+  }
+
+  .range-label {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 12px;
+    color: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .range-label input[type='range'] {
+    width: 100%;
+    accent-color: var(--accent);
+  }
+
+  .trim-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .trim-btns {
+    display: flex;
+    gap: 6px;
+  }
+
+  .trim-hint {
+    margin: 0;
+    font-size: 11.5px;
+    color: var(--text-muted);
+  }
+
+  .shortcuts-bar {
+    margin: 0;
+    font-size: 11.5px;
+    color: var(--text-muted);
+    text-align: center;
+  }
+
+  .inspector {
+    width: 280px;
+    flex-shrink: 0;
+    border-left: 1px solid var(--border-subtle);
+    background: var(--bg-sidebar);
+    padding: 16px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+  }
+
+  .inspector-section h2 {
+    margin: 0 0 10px;
+    font-size: 12px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--text-muted);
+  }
+
+  .tag-form {
+    display: flex;
+    gap: 6px;
+    margin-bottom: 10px;
+  }
+
+  .tag-input {
+    flex: 1;
+    min-width: 0;
+    padding: 5px 9px;
+    font-size: 13px;
+  }
+
+  .tag-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .tag-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 8px;
+    border-radius: var(--radius-pill);
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-size: 12px;
+    font-weight: 500;
+  }
+
+  .tag-remove {
+    border: 0;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+    padding: 0 2px;
+    font-size: 14px;
+    line-height: 1;
+    opacity: 0.75;
+  }
+
+  .tag-remove:hover {
+    opacity: 1;
+  }
+
+  .muted {
+    margin: 0;
+    font-size: 12.5px;
+    color: var(--text-muted);
+  }
+
+  .details-list {
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .details-list dt {
+    font-size: 11.5px;
+    color: var(--text-muted);
+  }
+
+  .details-list dd {
+    margin: 2px 0 0;
+    font-size: 13px;
+    color: var(--text-primary);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .path-value {
+    word-break: break-all;
+    font-size: 11.5px !important;
+    color: var(--text-secondary) !important;
+  }
+</style>
