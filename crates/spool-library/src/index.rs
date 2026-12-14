@@ -217,6 +217,33 @@ impl Library {
         Ok(deleted > 0)
     }
 
+    /// Removes rows whose media file no longer exists on disk (e.g. deleted
+    /// outside Spool in Windows Explorer), along with their orphaned sidecars
+    /// and thumbnails. Returns how many stale entries were pruned.
+    pub fn prune_missing(&self, thumbnails: Option<&Path>) -> Result<usize, LibraryError> {
+        let mut stmt = self.db.prepare("SELECT id, path FROM clips")?;
+        let missing: Vec<(String, PathBuf)> = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    PathBuf::from(row.get::<_, String>(1)?),
+                ))
+            })?
+            .filter_map(Result::ok)
+            .filter(|(_, path)| !path.exists())
+            .collect();
+        drop(stmt);
+
+        for (id, path) in &missing {
+            let _ = fs::remove_file(sidecar_path(path));
+            if let Some(dir) = thumbnails {
+                let _ = fs::remove_file(crate::thumbnail_path(dir, id));
+            }
+            self.db.execute("DELETE FROM clips WHERE id = ?1", [id])?;
+        }
+        Ok(missing.len())
+    }
+
     /// Indexes the clip at `clip`, or updates it (same ID or same path).
     pub fn add(&self, clip: &Path, sidecar: &Sidecar) -> Result<(), LibraryError> {
         insert(&self.db, clip, sidecar)
@@ -625,6 +652,42 @@ mod tests {
         assert!(!clip.exists());
         assert!(!sidecar_file.exists());
         assert!(!thumb.exists());
+
+        drop(library);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn prunes_clips_deleted_externally() {
+        let dir = std::env::temp_dir().join(format!("spool-prune-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let thumbs = dir.join("thumbs");
+        fs::create_dir_all(&thumbs).unwrap();
+        let library = Library::open(&dir.join("library.db")).unwrap();
+
+        let kept = dir.join("kept.mp4");
+        let gone = dir.join("gone.mp4");
+        fs::write(&kept, b"video").unwrap();
+        fs::write(&gone, b"video").unwrap();
+        let s_kept = sample("KEEP1");
+        let s_gone = sample("GONE1");
+        s_kept.write(&kept).unwrap();
+        let gone_sidecar = s_gone.write(&gone).unwrap();
+        let kept_thumb = crate::thumbnail_path(&thumbs, &s_kept.id);
+        let gone_thumb = crate::thumbnail_path(&thumbs, &s_gone.id);
+        fs::write(&kept_thumb, b"jpg").unwrap();
+        fs::write(&gone_thumb, b"jpg").unwrap();
+        library.add(&kept, &s_kept).unwrap();
+        library.add(&gone, &s_gone).unwrap();
+
+        // User deletes `gone.mp4` in Explorer outside Spool.
+        fs::remove_file(&gone).unwrap();
+
+        assert_eq!(library.prune_missing(Some(&thumbs)).unwrap(), 1);
+        assert_eq!(library.count().unwrap(), 1);
+        assert!(!gone_sidecar.exists());
+        assert!(!gone_thumb.exists());
+        assert!(kept_thumb.exists());
 
         drop(library);
         fs::remove_dir_all(&dir).unwrap();

@@ -92,8 +92,12 @@ fn clips(app: AppHandle, readable: State<'_, Readable>) -> Result<Vec<Item>, Str
     if !db.exists() {
         return Ok(Vec::new());
     }
+    let thumbnails = paths::thumbnails_dir();
     let clips = Library::open(&db)
-        .and_then(|library| library.list(&Query::default()))
+        .and_then(|library| {
+            let _ = library.prune_missing(thumbnails.as_deref());
+            library.list(&Query::default())
+        })
         .map_err(|e| e.to_string())?;
     let mut readable = readable.0.lock().unwrap_or_else(PoisonError::into_inner);
     for clip in &clips {
@@ -105,7 +109,6 @@ fn clips(app: AppHandle, readable: State<'_, Readable>) -> Result<Vec<Item>, Str
                 .map_err(|e| e.to_string())?;
         }
     }
-    let thumbnails = paths::thumbnails_dir();
     let existing_thumbs: HashSet<OsString> = thumbnails
         .as_deref()
         .and_then(|dir| std::fs::read_dir(dir).ok())
