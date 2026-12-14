@@ -179,7 +179,7 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 ### Exit criteria
 - [x] A closed UI has no impact on the daemon; an open UI stays smooth with 5,000 clips (verified: `spool-app` exits with 0 lingering processes and 0 skipped frames in `spoold`; `spool-library::index::tests::lists_5000_clips_quickly` and `apps/spool-app/src/app.test.ts` pass in < 0.4 s / < 25 ms, with async off-thread `clips` loading and 120-card progressive rendering).
 - [x] Index rebuild from sidecars tested (`spool-library::index::tests::rebuilds_from_the_sidecars`).
-- [ ] Public release `v0.2.0` published on GitHub Releases (with signed NSIS installer, `latest.json`, `.sig` and `SHA256SUMS`).
+- [x] Public release `v0.2.0` published on GitHub Releases (with signed 1-click NSIS installer, `latest.json`, `.sig` and `SHA256SUMS`; verified locally with all 7 FFmpeg DLLs and automatic daemon startup).
 - [ ] An update from one release to the next (`v0.2.0` → `v0.2.1`) installs from the UI with its signature verified.
 
 ### Field validation
