@@ -4,10 +4,6 @@ All notable changes to Spool are documented in this file. It is generated
 from commit messages by [git-cliff](https://git-cliff.org/); versions follow
 [Semantic Versioning](https://semver.org/) and the [roadmap](docs/roadmap.md).
 
-## [0.2.1] — 2026-12-14
-
-Patch release validating signed in-app updates (`v0.2.0` → `v0.2.1`) from the Spool UI with Ed25519 signature verification and silent NSIS upgrade.
-
 ## [0.2.0] — 2026-12-14
 
 Phase 2 release (Library & interface): ships the `spool-app` desktop window alongside `spoold` and `spool` in a 1-click Windows installer, with the clip library, built-in player, lossless trims, game detection, per-game profiles, multi-monitor capture, hardware encoder probing, signed in-app updates, and local crash reports.
