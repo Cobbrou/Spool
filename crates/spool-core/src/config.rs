@@ -60,6 +60,8 @@ pub struct Config {
 #[serde(default, deny_unknown_fields)]
 pub struct Hotkeys {
     pub save_clip: String,
+    /// LIB-09.
+    pub screenshot: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -241,6 +243,7 @@ impl Default for Hotkeys {
     fn default() -> Self {
         Self {
             save_clip: "Alt+F10".into(),
+            screenshot: "Alt+F11".into(),
         }
     }
 }

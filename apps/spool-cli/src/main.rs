@@ -10,17 +10,20 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use spool_ipc::{Client, Request, Response};
-use spool_library::{Library, Query, Sidecar, Sort, edit_sidecar};
+use spool_library::{Kind, Library, Query, Sidecar, Sort, edit_sidecar};
 
 const USAGE: &str = "\
 Usage: spool <command>
 
 Commands:
   clip      Save the replay buffer as a clip
+  screenshot
+            Save what the capture shows as a PNG
   status    Show what spoold is doing
   logs      Open the folder of spoold's logs, to attach to a bug report
   list [<option>...]
-            List the clips of the library, newest first:
+            List the clips and screenshots of the library, newest first:
+              --kind <kind>      clip or screenshot only
               --game <name>      of this game
               --tag <tag>        with this tag (repeat for several)
               --favorites        favorites only
@@ -79,6 +82,7 @@ fn run(args: &[&str]) -> anyhow::Result<()> {
             return edit(clip, |s| s.remove_tags(tags.iter().copied()));
         }
         ["clip"] => Request::SaveClip,
+        ["screenshot"] => Request::SaveScreenshot,
         ["status"] => Request::GetStatus,
         ["update", "check"] => Request::CheckUpdate,
         _ => bail!("unknown command `{}`\n\n{USAGE}", args.join(" ")),
@@ -91,6 +95,7 @@ fn run(args: &[&str]) -> anyhow::Result<()> {
                 duration_ms as f64 / 1000.0
             );
         }
+        Response::ScreenshotSaved { path } => println!("Screenshot saved: {}", path.display()),
         Response::Status(status) => {
             let up = status.uptime_secs;
             println!(
@@ -129,6 +134,13 @@ fn list(options: &[&str]) -> anyhow::Result<()> {
             "--game" => query.game = Some(value()?.to_owned()),
             "--tag" => query.tags.push(value()?.to_owned()),
             "--search" => query.search = Some(value()?.to_owned()),
+            "--kind" => {
+                query.kind = Some(match value()? {
+                    "clip" => Kind::Clip,
+                    "screenshot" => Kind::Screenshot,
+                    other => bail!("unknown kind `{other}`: use clip or screenshot"),
+                })
+            }
             "--since" => query.since = Some(day_start(value()?, false)?),
             "--until" => query.until = Some(day_start(value()?, true)?),
             "--min" => query.min_duration_ms = Some(millis(value()?)?),
@@ -158,11 +170,14 @@ fn list(options: &[&str]) -> anyhow::Result<()> {
     for clip in &clips {
         let s = &clip.sidecar;
         println!(
-            "{}  {:>6.1} s  {} {}{}  {}",
+            "{}  {:>8}  {} {}{}  {}",
             s.created_at
                 .to_zoned_datetime(tz.clone())
                 .strftime("%Y-%m-%d %H:%M"),
-            s.duration_ms as f64 / 1000.0,
+            match s.kind {
+                Kind::Clip => format!("{:.1} s", s.duration_ms as f64 / 1000.0),
+                Kind::Screenshot => "image".into(),
+            },
             if s.favorite { '★' } else { ' ' },
             s.game.name,
             match s.tags.as_slice() {
@@ -172,11 +187,7 @@ fn list(options: &[&str]) -> anyhow::Result<()> {
             clip.path.display(),
         );
     }
-    println!(
-        "{} clip{}",
-        clips.len(),
-        if clips.len() == 1 { "" } else { "s" }
-    );
+    println!("{} found", clips.len());
     Ok(())
 }
 

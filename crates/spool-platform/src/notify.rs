@@ -1,6 +1,7 @@
-//! "Clip saved" feedback (UX-03): a sound and a toast notification; and the
-//! toasts of the update check (UX-14), silent, shown whatever the feedback
-//! settings: the user asked for the check, or turned it on.
+//! "Clip saved" and "screenshot saved" feedback (UX-03, LIB-09): a sound and
+//! a toast notification; and the toasts of the update check (UX-14), silent,
+//! shown whatever the feedback settings: the user asked for the check, or
+//! turned it on.
 //!
 //! The toast is silent: Spool plays its own sound, because Windows hides
 //! toasts during a full-screen game (do not disturb) but not sounds.
@@ -49,6 +50,17 @@ impl Notifier {
 
     pub fn clip_failed(&self, error: &str) {
         let title = self.strings.get("clip-failed", None);
+        self.notify(w!("SystemHand"), &title, error);
+    }
+
+    pub fn screenshot_saved(&self, path: &Path) {
+        let title = self.strings.get("screenshot-saved", None);
+        let file = path.file_name().unwrap_or(path.as_os_str());
+        self.notify(w!("Notification.Default"), &title, &file.to_string_lossy());
+    }
+
+    pub fn screenshot_failed(&self, error: &str) {
+        let title = self.strings.get("screenshot-failed", None);
         self.notify(w!("SystemHand"), &title, error);
     }
 

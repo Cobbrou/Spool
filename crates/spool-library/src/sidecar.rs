@@ -21,6 +21,10 @@ pub struct Sidecar {
     pub schema: u32,
     /// A ULID ([`new_id`]): the clip's identity on every PC and backend.
     pub id: String,
+    /// A clip, or a screenshot (LIB-09): `duration_ms` 0, `video.codec`
+    /// `png`, no audio track. Absent from sidecars older than screenshots.
+    #[serde(default)]
+    pub kind: Kind,
     pub created_at: Timestamp,
     pub game: Game,
     pub duration_ms: u64,
@@ -31,6 +35,24 @@ pub struct Sidecar {
     pub tags: Vec<String>,
     #[serde(default)]
     pub favorite: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    #[default]
+    Clip,
+    Screenshot,
+}
+
+impl Kind {
+    /// The extension of its file.
+    pub fn extension(self) -> &'static str {
+        match self {
+            Kind::Clip => "mp4",
+            Kind::Screenshot => "png",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -61,13 +83,14 @@ pub fn sidecar_path(clip: &Path) -> PathBuf {
     clip.with_extension(EXTENSION)
 }
 
-/// The clip a sidecar describes: `<name>.spool.json` → `<name>.mp4`.
+/// The file a sidecar of this kind describes: `<name>.spool.json` →
+/// `<name>.mp4` or `<name>.png`; `None` if `sidecar` is not one.
 // ponytail: every clip is an MP4; store the file name in the sidecar when
 // manual recordings (BUF-05) write another container.
-pub(crate) fn clip_path(sidecar: &Path) -> Option<PathBuf> {
+pub(crate) fn media_path(sidecar: &Path, kind: Kind) -> Option<PathBuf> {
     let name = sidecar.file_name()?.to_str()?;
     let stem = name.strip_suffix(&format!(".{EXTENSION}"))?;
-    Some(sidecar.with_file_name(format!("{stem}.mp4")))
+    Some(sidecar.with_file_name(format!("{stem}.{}", kind.extension())))
 }
 
 impl Sidecar {
@@ -172,6 +195,7 @@ pub(crate) mod tests {
         Sidecar {
             schema: SCHEMA,
             id: id.into(),
+            kind: Kind::Clip,
             created_at: "2026-12-12T20:04:33Z".parse().unwrap(),
             game: Game {
                 name: "Desktop".into(),
@@ -205,7 +229,11 @@ pub(crate) mod tests {
         let clip = dir.join("2026-12-12_21-04-33.mp4");
         let path = sample("A").write(&clip).unwrap();
         assert_eq!(path, dir.join("2026-12-12_21-04-33.spool.json"));
-        assert_eq!(clip_path(&path), Some(clip));
+        assert_eq!(media_path(&path, Kind::Clip), Some(clip));
+        assert_eq!(
+            media_path(&path, Kind::Screenshot),
+            Some(dir.join("2026-12-12_21-04-33.png"))
+        );
         assert_eq!(Sidecar::read(&path).unwrap(), sample("A"));
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -219,6 +247,7 @@ pub(crate) mod tests {
         let mut json = serde_json::to_value(sample("A")).unwrap();
         json["markers"] = serde_json::json!([]);
         json.as_object_mut().unwrap().remove("tags");
+        json.as_object_mut().unwrap().remove("kind");
         fs::write(&path, json.to_string()).unwrap();
         assert_eq!(Sidecar::read(&path).unwrap(), sample("A"));
 

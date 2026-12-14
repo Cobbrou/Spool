@@ -32,6 +32,11 @@ pub enum GpuError {
     NoAdapter(u32),
     #[error("GPU operation failed: {0} (updating the graphics driver may help)")]
     Windows(#[from] windows::core::Error),
+    #[error("cannot write {path}: {source}")]
+    Write {
+        path: std::path::PathBuf,
+        source: std::io::Error,
+    },
 }
 
 /// A D3D11 device on the adapter at `adapter` (DXGI enumeration order), with

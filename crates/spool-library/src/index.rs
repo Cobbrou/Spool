@@ -14,7 +14,7 @@ use rusqlite_migration::{M, Migrations};
 use tracing::warn;
 
 use crate::LibraryError;
-use crate::sidecar::{Sidecar, clip_path, edit_sidecar, fold, sidecar_path};
+use crate::sidecar::{Kind, Sidecar, edit_sidecar, fold, media_path, sidecar_path};
 
 /// Append only: an applied migration never changes.
 const MIGRATIONS: &[&str] = &["CREATE TABLE clips (
@@ -49,6 +49,8 @@ pub struct Query {
     pub max_duration_ms: Option<u64>,
     /// Text found in the game's name or in a tag, case ignored.
     pub search: Option<String>,
+    /// Clips or screenshots only (LIB-09).
+    pub kind: Option<Kind>,
     pub sort: Sort,
     pub limit: Option<usize>,
 }
@@ -136,6 +138,7 @@ impl Library {
                 AND (?8 IS NULL OR instr(fold(game), fold(?8)) OR EXISTS (
                     SELECT 1 FROM json_each(sidecar, '$.tags') AS tag
                     WHERE instr(fold(tag.value), fold(?8))))
+                AND (?10 IS NULL OR coalesce(json_extract(sidecar, '$.kind'), 'clip') = ?10)
              ORDER BY {order} LIMIT ?9"
         );
         let ms = |d: Option<u64>| d.map(|d| i64::try_from(d).unwrap_or(i64::MAX));
@@ -154,6 +157,10 @@ impl Library {
                 query
                     .limit
                     .map_or(-1, |n| i64::try_from(n).unwrap_or(i64::MAX)),
+                query.kind.map(|kind| match kind {
+                    Kind::Clip => "clip",
+                    Kind::Screenshot => "screenshot",
+                }),
             ],
             |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
         )?;
@@ -214,16 +221,17 @@ impl Library {
         db.execute("DELETE FROM clips", [])?;
         let mut count = 0;
         for path in sidecars {
-            // The sidecar of a clip deleted by hand describes nothing.
-            let Some(clip) = clip_path(&path).filter(|clip| clip.exists()) else {
-                continue;
-            };
-            match Sidecar::read(&path) {
-                Ok(sidecar) => {
-                    insert(&db, &clip, &sidecar)?;
-                    count += 1;
+            let sidecar = match Sidecar::read(&path) {
+                Ok(sidecar) => sidecar,
+                Err(e) => {
+                    warn!("{e}: not in the library");
+                    continue;
                 }
-                Err(e) => warn!("{e}: not in the library"),
+            };
+            // The sidecar of a clip deleted by hand describes nothing.
+            if let Some(clip) = media_path(&path, sidecar.kind).filter(|clip| clip.exists()) {
+                insert(&db, &clip, &sidecar)?;
+                count += 1;
             }
         }
         db.commit()?;
@@ -255,7 +263,7 @@ fn find_sidecars(dir: &Path, found: &mut Vec<PathBuf>) -> io::Result<()> {
         let path = entry.path();
         if entry.file_type()?.is_dir() {
             find_sidecars(&path, found)?;
-        } else if clip_path(&path).is_some() {
+        } else if media_path(&path, Kind::Clip).is_some() {
             found.push(path);
         }
     }
@@ -284,17 +292,23 @@ mod tests {
         }
         fs::write(&a, b"").unwrap();
         fs::write(&b, b"").unwrap();
+        // A screenshot (LIB-09): its sidecar leads to a PNG.
+        let mut shot = sample("D");
+        shot.kind = Kind::Screenshot;
+        let png = clips.join("Desktop/2026-12/d.png");
+        shot.write(&png).unwrap();
+        fs::write(&png, b"").unwrap();
         library.add(&a, &sample("A")).unwrap();
         library.add(&a, &sample("A")).unwrap();
         assert_eq!(library.count().unwrap(), 1);
 
-        assert_eq!(library.rebuild(&clips).unwrap(), 2);
-        assert_eq!(library.count().unwrap(), 2);
+        assert_eq!(library.rebuild(&clips).unwrap(), 3);
+        assert_eq!(library.count().unwrap(), 3);
 
         // Reopened, migrations already applied: the rows are still there.
         drop(library);
         let library = Library::open(&dir.join("library.db")).unwrap();
-        assert_eq!(library.count().unwrap(), 2);
+        assert_eq!(library.count().unwrap(), 3);
         drop(library);
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -356,6 +370,9 @@ mod tests {
             sidecar.duration_ms = secs * 1000;
             sidecar.add_tags(tags.iter().copied());
             sidecar.favorite = favorite;
+            if id == "C" {
+                sidecar.kind = Kind::Screenshot;
+            }
             library
                 .add(&dir.join(format!("{id}.mp4")), &sidecar)
                 .unwrap();
@@ -454,6 +471,12 @@ mod tests {
         assert_eq!(ids(search("été")), "C");
         assert_eq!(ids(search("lutc")), "B");
         assert_eq!(ids(search("nothing")), "");
+        let kind = |kind| Query {
+            kind: Some(kind),
+            ..Query::default()
+        };
+        assert_eq!(ids(kind(Kind::Screenshot)), "C");
+        assert_eq!(ids(kind(Kind::Clip)), "BA");
         assert_eq!(
             ids(Query {
                 limit: Some(2),

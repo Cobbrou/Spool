@@ -6,7 +6,7 @@
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -19,6 +19,7 @@ use spool_capture::{CaptureError, Target, find_window, open, wgc};
 use spool_encode::aac::AacEncoder;
 use spool_encode::ffmpeg::{EncodeError, EncodedPacket, H264Encoder};
 use spool_gpu::d3d11::{GpuError, create_device};
+use spool_gpu::screenshot::{Snapshot, snapshot};
 use spool_mux::mp4::{self, MuxError};
 use thiserror::Error;
 use tracing::{info, warn};
@@ -50,6 +51,8 @@ pub enum PipelineError {
     Mux(#[from] MuxError),
     #[error("nothing to save yet: the replay buffer is still empty")]
     Empty,
+    #[error("nothing to capture yet: the game is not running, or the capture has just started")]
+    NothingCaptured,
     #[error("cannot start the {name} thread: {source}")]
     Spawn {
         name: String,
@@ -110,13 +113,19 @@ pub struct Pipeline {
     video: Option<Track>,
     audio: Vec<Track>,
     threads: Vec<(String, JoinHandle<Result<(), PipelineError>>)>,
+    /// Screenshot requests to the `encode-video` thread (LIB-09).
+    shots: Sender<ShotReply>,
 }
+
+/// Where the `encode-video` thread answers a screenshot request.
+type ShotReply = SyncSender<Result<Snapshot, PipelineError>>;
 
 impl Pipeline {
     /// Starts every thread and returns once all encoders are open, or with
     /// the first error (the threads already started are stopped).
     pub fn start(config: &Config) -> Result<Self, PipelineError> {
         let origin = qpc_100ns();
+        let (shots, shot_requests) = mpsc::channel();
         let mut pipeline = Self {
             stop: Arc::new(AtomicBool::new(false)),
             skipped: Arc::new(AtomicU64::new(0)),
@@ -125,6 +134,7 @@ impl Pipeline {
             video: None,
             audio: Vec::new(),
             threads: Vec::new(),
+            shots,
         };
 
         let ticks = rescale(millis(config.buffer), (1, 1000), (1, fps(&config.video)));
@@ -140,7 +150,17 @@ impl Pipeline {
                 duplicated: Arc::clone(&pipeline.duplicated),
                 encoded: Arc::clone(&pipeline.encoded),
             };
-            move |ready| run_video(&config, origin, &buffer, &stop, &counters, ready)
+            move |ready| {
+                run_video(
+                    &config,
+                    origin,
+                    &buffer,
+                    &stop,
+                    &counters,
+                    &shot_requests,
+                    ready,
+                )
+            }
         })?;
         pipeline.video = Some(Track {
             parameters: opened.parameters,
@@ -208,6 +228,18 @@ impl Pipeline {
         mp4::write(path, &tracks)?;
         let length = rescale(span.end - span.start, vtb, HNS);
         Ok(Duration::from_nanos(length.max(0) as u64 * 100))
+    }
+
+    /// Saves the frame being encoded to the PNG at `path` (LIB-09), at the
+    /// size it was captured, and returns that size. The `encode-video` thread
+    /// only queues a GPU copy; reading it and the PNG run on the calling thread.
+    pub fn screenshot(&self, path: &Path) -> Result<(u32, u32), PipelineError> {
+        let stopped = || PipelineError::Thread("encode-video".into());
+        let (reply, answer) = mpsc::sync_channel(1);
+        self.shots.send(reply).map_err(|_| stopped())?;
+        let image = answer.recv().map_err(|_| stopped())??.read()?;
+        image.save_png(path)?;
+        Ok((image.width, image.height))
     }
 
     /// Video frames dropped because the encode thread fell behind.
@@ -307,6 +339,7 @@ fn run_video(
     buffer: &Mutex<ReplayBuffer>,
     stop: &AtomicBool,
     counters: &Counters,
+    shots: &Receiver<ShotReply>,
     ready: &Sender<Opened>,
 ) -> Result<(), PipelineError> {
     let device = create_device(config.adapter)?;
@@ -401,6 +434,14 @@ fn run_video(
             }
             Some(Err(e)) => return Err(e.into()),
             Some(Ok(None)) | None => {}
+        }
+        // LIB-09: no allocation nor wait while nobody asks.
+        if let Ok(reply) = shots.try_recv() {
+            let shot = match &texture {
+                Some(texture) => snapshot(&device, texture).map_err(PipelineError::from),
+                None => Err(PipelineError::NothingCaptured),
+            };
+            let _ = reply.send(shot);
         }
         // Nothing captured yet: WGC sends the first frame right after start.
         if let Some(texture) = &texture {
@@ -564,6 +605,10 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("clip.mp4");
         let length = pipeline.save(&path, Duration::from_secs(2)).unwrap();
+        // LIB-09, at the captured size.
+        let (width, height) = pipeline.screenshot(&dir.join("shot.png")).unwrap();
+        assert!(width > 0 && height > 0);
+        assert!(std::fs::metadata(dir.join("shot.png")).unwrap().len() > 0);
         let (buffered, bytes) = pipeline.video_buffer();
         assert!(
             bytes > 0 && buffered >= Duration::from_secs(2),

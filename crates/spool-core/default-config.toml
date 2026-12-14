@@ -5,6 +5,9 @@
 # Saves the replay buffer as a clip. Modifiers: Ctrl, Alt, Shift, Super; then
 # one key: A-Z, 0-9, F1-F24, Space, Home, PageUp… (e.g. "Ctrl+Shift+S").
 save_clip = "Alt+F10"
+# Saves what the capture shows as a PNG next to the clips, at the size it is
+# captured.
+screenshot = "Alt+F11"
 
 [buffer]
 # Seconds kept in memory, and saved by save_clip: 15 to 600.

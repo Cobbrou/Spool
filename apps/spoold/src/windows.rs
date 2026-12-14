@@ -15,7 +15,7 @@ use spool_core::config::{self, Config, LocalRetention};
 use spool_core::paths;
 use spool_gpu::adapters::adapters;
 use spool_ipc::{Request, Response, Server, Status};
-use spool_library::{AudioTrack, Game, Library, SCHEMA, Sidecar, Video, new_id};
+use spool_library::{AudioTrack, Game, Kind, Library, SCHEMA, Sidecar, Video, new_id};
 use spool_pipeline::{
     AudioSource, CaptureBackend, Pipeline, PipelineError, RateControl, VideoSettings,
 };
@@ -109,10 +109,14 @@ pub fn run(config: Config, path: PathBuf) -> anyhow::Result<()> {
     let tray = commands.clone();
     let result = spool_platform::run(
         &config.hotkeys.save_clip,
+        &config.hotkeys.screenshot,
         auto,
         move |action| match action {
             Action::SaveClip => {
                 let _ = tray.send(Command::Request(Request::SaveClip, None));
+            }
+            Action::Screenshot => {
+                let _ = tray.send(Command::Request(Request::SaveScreenshot, None));
             }
             Action::CheckUpdate => {
                 let _ = updates.send(UpdateCommand::Check(None));
@@ -260,7 +264,9 @@ fn control(
                             path.display(),
                             length.as_secs_f64()
                         );
-                        record(library.as_ref(), config, &path, at, length);
+                        record(library.as_ref(), &path, at, |id| {
+                            clip_sidecar(id, config, at, length)
+                        });
                         notifier.clip_saved(&path, length);
                         retain(library.as_ref(), retention);
                         Response::ClipSaved {
@@ -276,6 +282,28 @@ fn control(
                     }
                 }
             }
+            Request::SaveScreenshot => match screenshot(&pipeline, folder) {
+                Ok((path, at, size)) => {
+                    info!(
+                        "screenshot saved: {} ({}x{})",
+                        path.display(),
+                        size.0,
+                        size.1
+                    );
+                    record(library.as_ref(), &path, at, |id| {
+                        screenshot_sidecar(id, config, at, size)
+                    });
+                    notifier.screenshot_saved(&path);
+                    retain(library.as_ref(), retention);
+                    Response::ScreenshotSaved { path }
+                }
+                Err(e) => {
+                    let message = format!("cannot take the screenshot: {e}");
+                    error!("{message}");
+                    notifier.screenshot_failed(&e.to_string());
+                    Response::Error { message }
+                }
+            },
             Request::GetStatus => Response::Status(Status {
                 uptime_secs: since.elapsed().as_secs(),
                 buffer_secs,
@@ -330,12 +358,29 @@ fn save(
     length: Duration,
 ) -> anyhow::Result<(PathBuf, Timestamp, Duration)> {
     let now = ZonedDateTime::now();
-    let path = paths::clip_path(folder, GAME, &now);
+    let path = new_file(folder, &now, "mp4")?;
+    let length = pipeline.save(&path, length)?;
+    Ok((path, now.timestamp(), length))
+}
+
+/// Saves what the capture shows as a PNG (LIB-09); returns its size.
+fn screenshot(
+    pipeline: &Pipeline,
+    folder: &Path,
+) -> anyhow::Result<(PathBuf, Timestamp, (u32, u32))> {
+    let now = ZonedDateTime::now();
+    let path = new_file(folder, &now, "png")?;
+    let size = pipeline.screenshot(&path)?;
+    Ok((path, now.timestamp(), size))
+}
+
+/// A free path for a new clip or screenshot, its folder created.
+fn new_file(folder: &Path, at: &ZonedDateTime, extension: &str) -> anyhow::Result<PathBuf> {
+    let path = paths::clip_path(folder, GAME, at, extension);
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|e| anyhow!("cannot create {}: {e}", dir.display()))?;
     }
-    let length = pipeline.save(&path, length)?;
-    Ok((path, now.timestamp(), length))
+    Ok(path)
 }
 
 /// The clip index (LIB-01), rebuilt from the sidecars when empty: new, or
@@ -370,47 +415,86 @@ fn retain(library: Option<&Library>, rules: &LocalRetention) {
     }
 }
 
-/// Writes the sidecar of a saved clip (LIB-02) and indexes it. The clip is
-/// already safe: a failure here is logged, not reported as a failed save.
+/// Writes the sidecar of a saved clip or screenshot (LIB-02), made by
+/// `sidecar` from a new ID, and indexes it. The file is already safe: a
+/// failure here is logged, not reported as a failed save.
 fn record(
     library: Option<&Library>,
-    config: &spool_pipeline::Config,
-    clip: &Path,
+    file: &Path,
     at: Timestamp,
-    length: Duration,
+    sidecar: impl FnOnce(String) -> Sidecar,
 ) {
     let result = new_id(at).and_then(|id| {
-        let sidecar = Sidecar {
-            schema: SCHEMA,
-            id,
-            created_at: at,
-            game: Game {
-                name: GAME.into(),
-                exe: config.window.clone(),
-            },
-            duration_ms: u64::try_from(length.as_millis()).unwrap_or(u64::MAX),
-            video: Video {
-                codec: "h264".into(),
-                width: config.video.width,
-                height: config.video.height,
-                fps: config.video.fps,
-            },
-            audio_tracks: config
-                .audio
-                .iter()
-                .map(|source| AudioTrack {
-                    label: source.name().into(),
-                    codec: "aac".into(),
-                })
-                .collect(),
-            tags: Vec::new(),
-            favorite: false,
-        };
-        sidecar.write(clip)?;
-        library.map_or(Ok(()), |library| library.add(clip, &sidecar))
+        let sidecar = sidecar(id);
+        sidecar.write(file)?;
+        library.map_or(Ok(()), |library| library.add(file, &sidecar))
     });
     if let Err(e) = result {
-        warn!("clip {}: {e}", clip.display());
+        warn!("{}: {e}", file.display());
+    }
+}
+
+fn clip_sidecar(
+    id: String,
+    config: &spool_pipeline::Config,
+    at: Timestamp,
+    length: Duration,
+) -> Sidecar {
+    Sidecar {
+        schema: SCHEMA,
+        id,
+        kind: Kind::Clip,
+        created_at: at,
+        game: Game {
+            name: GAME.into(),
+            exe: config.window.clone(),
+        },
+        duration_ms: u64::try_from(length.as_millis()).unwrap_or(u64::MAX),
+        video: Video {
+            codec: "h264".into(),
+            width: config.video.width,
+            height: config.video.height,
+            fps: config.video.fps,
+        },
+        audio_tracks: config
+            .audio
+            .iter()
+            .map(|source| AudioTrack {
+                label: source.name().into(),
+                codec: "aac".into(),
+            })
+            .collect(),
+        tags: Vec::new(),
+        favorite: false,
+    }
+}
+
+/// A screenshot is one frame: no duration, no audio.
+fn screenshot_sidecar(
+    id: String,
+    config: &spool_pipeline::Config,
+    at: Timestamp,
+    (width, height): (u32, u32),
+) -> Sidecar {
+    Sidecar {
+        schema: SCHEMA,
+        id,
+        kind: Kind::Screenshot,
+        created_at: at,
+        game: Game {
+            name: GAME.into(),
+            exe: config.window.clone(),
+        },
+        duration_ms: 0,
+        video: Video {
+            codec: "png".into(),
+            width,
+            height,
+            fps: 0,
+        },
+        audio_tracks: Vec::new(),
+        tags: Vec::new(),
+        favorite: false,
     }
 }
 

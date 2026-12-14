@@ -51,7 +51,7 @@ flowchart LR
 ```
 
 Rules:
-- **Zero-copy**: the captured texture never leaves GPU memory. Conversion is done by `ID3D11VideoProcessor` (SDR) or a compute shader (HDR, tone-mapping), and the encoder reads the surface directly.
+- **Zero-copy**: the captured texture never leaves GPU memory. The one exception is a screenshot (LIB-09): one frame copied to a staging texture on request, read and written as a PNG off the `encode-video` thread ([ADR-0017](./adr/0017-screenshots.md)). Conversion is done by `ID3D11VideoProcessor` (SDR) or a compute shader (HDR, tone-mapping), and the encoder reads the surface directly.
 - **A single encoding session** for the buffer; manual recording and the buffer share the same encoded stream when settings match.
 - **Constant frame rate**: we encode at a fixed FPS (duplicating the last frame if the game presents no new one), which simplifies muxing and A/V sync. VFR option to be studied.
 - **Timestamps**: every source (video, audio) is stamped on the same monotonic clock (QPC on Windows).
@@ -204,7 +204,7 @@ These signatures are indicative; they are settled in phase 1, when the spikes' c
 - **Protocol**: versioned JSON messages (readable, debuggable), each prefixed with its length (`u32` little-endian, 1 MiB at most); schema shared in `spool-ipc`. Request/response plus an event stream (clip saved, upload progress, game detected…).
 - **Versioning**: every connection starts with `Hello { protocol }`; the daemon answers with its protocol and version, or an error, and each side refuses a protocol it does not speak.
 
-Implemented: `SaveClip`, `GetStatus`, `CheckUpdate` (`spool clip`, `spool status`, `spool update check`). Planned: `SaveClip { duration }`, `StartRecording`, `StopRecording`, `ReloadConfig`, `AddMarker`, `SubscribeEvents`.
+Implemented: `SaveClip`, `SaveScreenshot`, `GetStatus`, `CheckUpdate` (`spool clip`, `spool screenshot`, `spool status`, `spool update check`). Planned: `SaveClip { duration }`, `StartRecording`, `StopRecording`, `ReloadConfig`, `AddMarker`, `SubscribeEvents`.
 
 ## 7. Data and files
 
@@ -250,9 +250,9 @@ Spool/
 }
 ```
 
-`id` is a ULID, `created_at` is UTC, and `audio_tracks` follows the clip's track order. Fields arrive with their feature, without a new schema: `sha256` with phase 3 sync, `markers` with game events, `hdr` with HDR capture, `steam_app_id` with game detection.
+`id` is a ULID, `created_at` is UTC, and `audio_tracks` follows the clip's track order. `kind` is `clip` (the default, absent from older sidecars) or `screenshot` (LIB-09). Fields arrive with their feature, without a new schema: `sha256` with phase 3 sync, `markers` with game events, `hdr` with HDR capture, `steam_app_id` with game detection.
 
-The SQLite database (`library.db`) is a **cache/index**: one row per clip, plus the whole sidecar. The daemon rebuilds it from the sidecars whenever it is empty (LIB-01); rebuilding from remote storage is LIB-08. Tags and favorites (LIB-06) change the sidecar first, then the index: `spool tag`, `untag`, `favorite` and `unfavorite` do it without the daemon, and only touch an index the daemon has created. Several processes write the index, each waiting up to 5 s for another's write. `Library::list` sorts and filters it (LIB-05) with SQL, comparing game names and tags case-insensitively through a `fold()` function registered on each connection; `spool list` prints the result. Retention (LIB-07) deletes clips through the index: the clip, its sidecar, then its row.
+The SQLite database (`library.db`) is a **cache/index**: one row per clip, plus the whole sidecar. The daemon rebuilds it from the sidecars whenever it is empty (LIB-01); rebuilding from remote storage is LIB-08. Tags and favorites (LIB-06) change the sidecar first, then the index: `spool tag`, `untag`, `favorite` and `unfavorite` do it without the daemon, and only touch an index the daemon has created. Several processes write the index, each waiting up to 5 s for another's write. `Library::list` sorts and filters it (LIB-05) with SQL, comparing game names and tags case-insensitively through a `fold()` function registered on each connection; `spool list` prints the result. Screenshots (LIB-09) are PNG files with the same sidecar, `"kind": "screenshot"` ([ADR-0017](./adr/0017-screenshots.md)). Retention (LIB-07) deletes clips through the index: the clip, its sidecar, then its row.
 
 ### 7.4 Configuration
 

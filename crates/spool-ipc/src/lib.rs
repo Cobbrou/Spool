@@ -20,7 +20,7 @@ use thiserror::Error;
 use tracing::warn;
 
 /// Bumped on any change an older peer cannot read.
-pub const PROTOCOL: u32 = 2;
+pub const PROTOCOL: u32 = 3;
 
 /// The largest message either side accepts.
 const MAX_MESSAGE: usize = 1 << 20;
@@ -33,6 +33,8 @@ pub enum Request {
     },
     /// Saves the replay buffer as a clip (BUF-02).
     SaveClip,
+    /// Saves what the capture shows as a PNG (LIB-09).
+    SaveScreenshot,
     GetStatus,
     /// Checks GitHub for a newer Spool now (UX-14).
     CheckUpdate,
@@ -48,6 +50,9 @@ pub enum Response {
     ClipSaved {
         path: PathBuf,
         duration_ms: u64,
+    },
+    ScreenshotSaved {
+        path: PathBuf,
     },
     Status(Status),
     UpdateAvailable {

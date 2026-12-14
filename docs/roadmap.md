@@ -140,7 +140,7 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 
 ## Phase 2 — Library & interface (`v0.2`)
 
-**Status**: 🚧 started while phase 1 awaits its measurements: the clip index, sidecars, tags, favorites, sorting, filtering and retention have landed (`spool-library`, [ADR-0016](./adr/0016-clip-sidecars-and-index.md)).
+**Status**: 🚧 started while phase 1 awaits its measurements: the clip index, sidecars, tags, favorites, sorting, filtering, retention and screenshots have landed (`spool-library`, [ADR-0016](./adr/0016-clip-sidecars-and-index.md)).
 
 **Goal**: a real application people want to open.
 
@@ -151,7 +151,8 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 - [x] LIB-05 — Sort, filter and search the index by game, date, duration, tags and favorites, with `spool list` until the UI exists; filtering by location waits for phase 3 storage
 - [x] LIB-06 — Tags and favorites, in the sidecar and the index, set with `spool tag`, `untag`, `favorite` and `unfavorite` until the UI exists
 - [x] LIB-07 — Automatic retention, `[retention.local]` in `config.toml`: clips older than N days, then the oldest over a disk quota, favorites kept; off by default, and deleting clips that exist only on this PC needs `only_if_synced = false` until phase 3 storage
-- [ ] Library: LIB-03, LIB-04, LIB-09
+- [x] LIB-09 — Screenshots: PNG at the captured size on `hotkeys.screenshot` (Alt+F11), the tray menu or `spool screenshot`, in the library with a sidecar of kind `screenshot` ([ADR-0017](./adr/0017-screenshots.md))
+- [ ] Library: LIB-03, LIB-04
 - [ ] Games: GAME-01 → GAME-05, CAP-04, CAP-09, ENC-09
 - [ ] Buffer: BUF-03, BUF-05 (manual recording), BUF-08
 - [ ] Editing: EDT-01 (lossless trim)

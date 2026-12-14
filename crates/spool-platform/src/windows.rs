@@ -43,17 +43,22 @@ pub enum PlatformError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     SaveClip,
+    /// LIB-09.
+    Screenshot,
     CheckUpdate,
     /// The new state of "Check for updates automatically".
     CheckAutomatically(bool),
 }
 
-/// Shows the tray icon and registers `hotkey`, then runs the message loop on
-/// the calling thread until the user picks "Quit". `on_action` runs on this
-/// thread for each press of `hotkey` and each menu pick: it must return
-/// quickly. `check_automatically` is the initial state of its menu item.
+/// Shows the tray icon and registers `hotkey` (save a clip) and `screenshot`,
+/// then runs the message loop on the calling thread until the user picks
+/// "Quit". `on_action` runs on this thread for each hotkey press and each
+/// menu pick: it must return quickly. `check_automatically` is the initial
+/// state of its menu item. A screenshot hotkey that cannot be registered is
+/// logged: the menu still takes screenshots.
 pub fn run(
     hotkey: &str,
+    screenshot: &str,
     check_automatically: bool,
     mut on_action: impl FnMut(Action),
 ) -> Result<(), PlatformError> {
@@ -68,11 +73,30 @@ pub fn run(
             hotkey: hotkey.to_owned(),
             source,
         })?;
+    // LIB-09: not worth failing over, unlike the clip hotkey.
+    let shot = HotKey::from_str(screenshot)
+        .map_err(|source| PlatformError::Hotkey {
+            hotkey: screenshot.to_owned(),
+            source,
+        })
+        .and_then(|key| {
+            manager
+                .register(key)
+                .map(|()| key)
+                .map_err(|source| PlatformError::Register {
+                    hotkey: screenshot.to_owned(),
+                    source,
+                })
+        })
+        .inspect_err(|e| tracing::warn!("{e}"))
+        .ok();
 
     let strings = Strings::system();
     let mut args = FluentArgs::new();
     args.set("hotkey", hotkey);
     let save = MenuItem::new(strings.get("tray-save-clip", Some(&args)), true, None);
+    args.set("hotkey", screenshot);
+    let take = MenuItem::new(strings.get("tray-screenshot", Some(&args)), true, None);
     let check = MenuItem::new(strings.get("tray-check-update", None), true, None);
     let auto = CheckMenuItem::new(
         strings.get("tray-check-automatically", None),
@@ -83,6 +107,7 @@ pub fn run(
     let quit = MenuItem::new(strings.get("tray-quit", None), true, None);
     let menu = Menu::with_items(&[
         &save,
+        &take,
         &PredefinedMenuItem::separator(),
         &check,
         &auto,
@@ -94,7 +119,7 @@ pub fn run(
         .with_tooltip(strings.get("tray-tooltip", None))
         .with_icon(icon()?)
         .build()?;
-    tracing::info!("ready: {hotkey} saves a clip");
+    tracing::info!("ready: {hotkey} saves a clip, {screenshot} takes a screenshot");
 
     // The hotkey and the menu send their events to channels while a message
     // is dispatched; they are read after each one. Their event handlers are
@@ -110,11 +135,17 @@ pub fn run(
         for event in GlobalHotKeyEvent::receiver().try_iter() {
             if event.id == parsed.id() && event.state == HotKeyState::Pressed {
                 on_action(Action::SaveClip);
+            } else if shot.is_some_and(|shot| event.id == shot.id())
+                && event.state == HotKeyState::Pressed
+            {
+                on_action(Action::Screenshot);
             }
         }
         for event in MenuEvent::receiver().try_iter() {
             if event.id == *save.id() {
                 on_action(Action::SaveClip);
+            } else if event.id == *take.id() {
+                on_action(Action::Screenshot);
             } else if event.id == *check.id() {
                 on_action(Action::CheckUpdate);
             } else if event.id == *auto.id() {
