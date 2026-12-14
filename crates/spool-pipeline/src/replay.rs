@@ -36,6 +36,8 @@ const AUDIO_WAIT: Duration = Duration::from_millis(20);
 const AUDIO_RETRY: Duration = Duration::from_secs(1);
 /// How often to look for the game window while it is not captured.
 const WINDOW_SEARCH: Duration = Duration::from_secs(1);
+/// How often to re-check `pause` while capture is paused for an excluded app.
+const PAUSE_POLL: Duration = Duration::from_millis(50);
 
 #[derive(Debug, Error)]
 pub enum PipelineError {
@@ -83,6 +85,9 @@ pub struct Config {
     pub buffer: Duration,
     /// Memory cap of the video buffer: it wins over `buffer`.
     pub max_buffer_bytes: usize,
+    /// When `true` on monitor capture, neither capture nor encode frames
+    /// (GAME-05: excluded application in the foreground).
+    pub pause: Option<Arc<AtomicBool>>,
 }
 
 /// One track: its encoder's stream parameters and its replay buffer.
@@ -391,7 +396,26 @@ fn run_video(
     let mut searched: Option<Instant> = None;
     // A window that could not be captured: not tried again.
     let mut refused = None;
+    let mut paused = false;
     while !stop.load(Ordering::Relaxed) {
+        if config.window.is_none()
+            && config
+                .pause
+                .as_ref()
+                .is_some_and(|flag| flag.load(Ordering::Relaxed))
+        {
+            paused = true;
+            texture = None;
+            if let Ok(reply) = shots.try_recv() {
+                let _ = reply.send(Err(PipelineError::NothingCaptured));
+            }
+            thread::sleep(PAUSE_POLL);
+            continue;
+        }
+        if paused {
+            paused = false;
+            pts = rescale(elapsed(), HNS, tb) + 1;
+        }
         let wait = rescale(pts, tb, HNS) - elapsed();
         if wait > 0 {
             thread::sleep(Duration::from_nanos(wait as u64 * 100));
@@ -597,6 +621,7 @@ mod tests {
             audio_bitrate: 160_000,
             buffer: Duration::from_secs(10),
             max_buffer_bytes: 64 << 20,
+            pause: None,
         };
         let pipeline = Pipeline::start(&config).unwrap();
         thread::sleep(Duration::from_secs(3));

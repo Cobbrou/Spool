@@ -43,6 +43,8 @@ pub enum ConfigError {
         secs: u32,
         length: u32,
     },
+    #[error("{path}: games.custom entries need a non-empty `exe` and `name`")]
+    CustomGame { path: PathBuf },
     #[error("cannot change {path}: {source}")]
     Edit {
         path: PathBuf,
@@ -56,6 +58,7 @@ pub struct Config {
     pub hotkeys: Hotkeys,
     pub buffer: Buffer,
     pub capture: Capture,
+    pub games: Games,
     pub video: Video,
     pub audio: Audio,
     pub storage: Storage,
@@ -108,6 +111,27 @@ pub enum CaptureBackend {
     Auto,
     Wgc,
     Dxgi,
+}
+
+/// User rules for game detection and privacy (GAME-02, GAME-05).
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Games {
+    /// Executables treated as games even when no launcher lists them (GAME-02).
+    pub custom: Vec<CustomGame>,
+    /// Executables never detected as games and never captured while in the
+    /// foreground (GAME-05).
+    pub exclude: Vec<String>,
+}
+
+/// A game added by hand (GAME-02).
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CustomGame {
+    /// Executable file name (e.g. `MyGame.exe`) or full path.
+    pub exe: String,
+    /// Display name used for the clip folder and library.
+    pub name: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -389,6 +413,16 @@ impl Config {
                 length,
             });
         }
+        if config
+            .games
+            .custom
+            .iter()
+            .any(|game| game.exe.trim().is_empty() || game.name.trim().is_empty())
+        {
+            return Err(ConfigError::CustomGame {
+                path: path.to_owned(),
+            });
+        }
         Ok(config)
     }
 }
@@ -489,6 +523,32 @@ mod tests {
                 Err(ConfigError::ShortClip { length: 30, .. })
             ));
         }
+    }
+
+    #[test]
+    fn custom_games_and_exclusions() {
+        let config = parse(
+            "[games]\n\
+             custom = [{ exe = \"MyGame.exe\", name = \"My Game\" }]\n\
+             exclude = [\"blender.exe\", \"keepassxc.exe\"]",
+        )
+        .unwrap();
+        assert_eq!(
+            config.games.custom,
+            [CustomGame {
+                exe: "MyGame.exe".into(),
+                name: "My Game".into(),
+            }]
+        );
+        assert_eq!(config.games.exclude, ["blender.exe", "keepassxc.exe"]);
+        assert!(matches!(
+            parse("[games]\ncustom = [{ exe = \"\", name = \"My Game\" }]"),
+            Err(ConfigError::CustomGame { .. })
+        ));
+        assert!(matches!(
+            parse("[games]\ncustom = [{ exe = \"MyGame.exe\", name = \"  \" }]"),
+            Err(ConfigError::CustomGame { .. })
+        ));
     }
 
     #[test]

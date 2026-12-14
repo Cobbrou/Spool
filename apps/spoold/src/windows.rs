@@ -15,7 +15,7 @@ use anyhow::{Context, anyhow};
 use jiff::{Timestamp, ZonedDateTime};
 use spool_core::config::{self, Config, LocalRetention};
 use spool_core::paths;
-use spool_games::Detector;
+use spool_games::{Detector, Rules};
 use spool_gpu::adapters::adapters;
 use spool_gpu::thumbnail::Thumbnailer;
 use spool_ipc::{Request, Response, Server, Status};
@@ -69,6 +69,7 @@ pub fn run(config: Config, path: PathBuf) -> anyhow::Result<()> {
     let server = Server::bind()?;
     autostart(config.startup.at_login);
     let pipeline = pipeline_config(&config);
+    let rules = game_rules(&config);
     let buffer_secs = config.buffer.length_secs;
     let feedback = config.feedback.clone();
     let retention = config.retention.local.clone();
@@ -80,7 +81,8 @@ pub fn run(config: Config, path: PathBuf) -> anyhow::Result<()> {
         .spawn(move || {
             let notifier = Notifier::new(feedback.sound, feedback.notification);
             control(
-                &pipeline,
+                pipeline,
+                rules,
                 &folder,
                 buffer_secs,
                 &retention,
@@ -222,13 +224,28 @@ fn pipeline_config(config: &Config) -> spool_pipeline::Config {
         audio_bitrate: i64::from(audio.bitrate_kbps) * 1000,
         buffer: Duration::from_secs(config.buffer.length_secs.into()),
         max_buffer_bytes: (config.buffer.max_memory_mb as usize).saturating_mul(1 << 20),
+        pause: None,
+    }
+}
+
+fn game_rules(config: &Config) -> Rules {
+    Rules {
+        custom: config
+            .games
+            .custom
+            .iter()
+            .map(|game| (game.exe.clone(), game.name.clone()))
+            .collect(),
+        exclude: config.games.exclude.clone(),
     }
 }
 
 /// The `controller` thread: starts the pipeline, reports how it went, then
 /// runs the requests one at a time until [`Command::Quit`].
+#[allow(clippy::too_many_arguments)]
 fn control(
-    config: &spool_pipeline::Config,
+    mut config: spool_pipeline::Config,
+    rules: Rules,
     folder: &Path,
     buffer_secs: u32,
     retention: &LocalRetention,
@@ -236,6 +253,11 @@ fn control(
     inbox: &Receiver<Command>,
     started: &SyncSender<Result<(), PipelineError>>,
 ) {
+    let games = Detector::start(rules)
+        .inspect_err(|e| warn!("no game detection: {e}"))
+        .ok();
+    config.pause = games.as_ref().map(Detector::excluded);
+    let config = &config;
     let pipeline = match Pipeline::start(config) {
         Ok(pipeline) => pipeline,
         Err(e) => {
@@ -248,9 +270,6 @@ fn control(
     info!("replay buffer on: {buffer_secs} s");
     let library = open_library(folder);
     retain(library.as_ref(), retention);
-    let games = Detector::start()
-        .inspect_err(|e| warn!("no game detection: {e}"))
-        .ok();
     // Rings the `thumbnails` thread; it stops once this is dropped.
     let (thumbnails, wake) = mpsc::sync_channel(1);
     let adapter = config.adapter;

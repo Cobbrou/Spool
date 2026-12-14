@@ -32,6 +32,17 @@ max_memory_mb = 512
 # only, with `adapter` set to the GPU it is plugged into).
 backend = "auto"
 
+[games]
+# Executables to treat as games (Task Manager, Details tab), for games Spool
+# does not find in Steam, Epic, GOG or Battle.net: an executable name (or
+# full path) and the game's name in the library, e.g.:
+# custom = [{ exe = "MyGame.exe", name = "My Game" }]
+custom = []
+# Executables never treated as games (e.g. a non-game app installed by Steam)
+# and never captured while in the foreground (e.g. a password manager):
+# exclude = ["blender.exe", "keepassxc.exe"]
+exclude = []
+
 [video]
 # Size of the clips: the screen is scaled to it.
 width = 1920

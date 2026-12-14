@@ -31,6 +31,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         audio_bitrate: 160_000,
         buffer: Duration::from_secs(30),
         max_buffer_bytes: 512 << 20,
+        pause: None,
     };
     let mut seconds = 30.0;
     let mut settle = 0.0;

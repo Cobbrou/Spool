@@ -4,6 +4,7 @@
 use std::cell::RefCell;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -25,7 +26,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, Owned, PWSTR};
 
-use crate::{Catalog, Game, Installed, epic_games, steam_games};
+use crate::{Catalog, Game, Installed, Rules, epic_games, steam_games};
 
 /// A process that is not a known game reads the libraries again, at most
 /// this often: a game installed while Spool runs is found when it starts.
@@ -84,6 +85,8 @@ fn installed(name: String, dir: String) -> Installed {
 /// foreground, while its process runs. Alt-Tab to a chat keeps it.
 pub struct Detector {
     playing: Arc<Mutex<Option<Playing>>>,
+    /// True while an excluded application (GAME-05) is in the foreground.
+    excluded: Arc<AtomicBool>,
 }
 
 struct Playing {
@@ -94,13 +97,14 @@ struct Playing {
 impl Detector {
     /// Starts the `games` thread, which reads the installed games then
     /// follows the foreground window until the process ends.
-    pub fn start() -> io::Result<Self> {
+    pub fn start(rules: Rules) -> io::Result<Self> {
         let playing = Arc::default();
-        let shared = Arc::clone(&playing);
+        let excluded = Arc::new(AtomicBool::new(false));
+        let (shared_playing, shared_excluded) = (Arc::clone(&playing), Arc::clone(&excluded));
         thread::Builder::new()
             .name("games".into())
-            .spawn(move || watch(shared))?;
-        Ok(Self { playing })
+            .spawn(move || watch(rules, shared_playing, shared_excluded))?;
+        Ok(Self { playing, excluded })
     }
 
     /// The game being played, if any.
@@ -108,6 +112,17 @@ impl Detector {
         let mut playing = lock(&self.playing);
         end_if_closed(&mut playing);
         playing.as_ref().map(|playing| playing.game.clone())
+    }
+
+    /// Shared flag set to `true` while an excluded application is in the
+    /// foreground (GAME-05): cheap to poll from the capture loop.
+    pub fn excluded(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.excluded)
+    }
+
+    /// Whether an excluded application is currently in the foreground.
+    pub fn is_excluded_foreground(&self) -> bool {
+        self.excluded.load(Ordering::Relaxed)
     }
 }
 
@@ -123,21 +138,23 @@ fn end_if_closed(playing: &mut Option<Playing>) {
 
 /// What the foreground hook needs, owned by the `games` thread.
 struct Watch {
+    rules: Rules,
     catalog: Catalog,
     scanned: Instant,
     playing: Arc<Mutex<Option<Playing>>>,
+    excluded: Arc<AtomicBool>,
 }
 
 impl Watch {
     fn scan(&mut self) {
-        self.catalog = scan();
+        self.catalog = scan(&self.rules);
         self.scanned = Instant::now();
     }
 }
 
-fn scan() -> Catalog {
+fn scan(rules: &Rules) -> Catalog {
     let since = Instant::now();
-    let catalog = Catalog::new(installed_games());
+    let catalog = Catalog::with_rules(installed_games(), rules);
     debug!(
         "{} installed games found in {} ms",
         catalog.len(),
@@ -152,13 +169,20 @@ thread_local! {
 }
 
 /// The `games` thread.
-fn watch(playing: Arc<Mutex<Option<Playing>>>) {
-    let catalog = scan();
-    info!("game detection on: {} installed games", catalog.len());
+fn watch(rules: Rules, playing: Arc<Mutex<Option<Playing>>>, excluded: Arc<AtomicBool>) {
+    let catalog = scan(&rules);
+    info!(
+        "game detection on: {} installed games, {} custom, {} excluded",
+        catalog.len(),
+        rules.custom.len(),
+        rules.exclude.len()
+    );
     WATCH.set(Some(Watch {
+        rules,
         catalog,
         scanned: Instant::now(),
         playing,
+        excluded,
     }));
     // A game already in front when Spool starts.
     // SAFETY: no precondition.
@@ -203,12 +227,8 @@ unsafe extern "system" fn foreground(
 /// `window` took the foreground: is it a game's? Never panics: it runs
 /// under an `extern "system"` function.
 fn on_foreground(window: HWND) {
-    let Some(process) = Process::of(window) else {
-        return;
-    };
-    let Some(path) = process.path() else {
-        return;
-    };
+    let process = Process::of(window);
+    let path = process.as_ref().and_then(Process::path);
     WATCH.with(|watch| {
         let Ok(mut watch) = watch.try_borrow_mut() else {
             return;
@@ -216,6 +236,27 @@ fn on_foreground(window: HWND) {
         let Some(watch) = watch.as_mut() else {
             return;
         };
+        let (Some(process), Some(path)) = (process, path) else {
+            if watch.excluded.swap(false, Ordering::Relaxed) {
+                info!("excluded application left the foreground, resuming capture");
+            }
+            return;
+        };
+        let excluded = watch.catalog.is_excluded(&path);
+        let was_excluded = watch.excluded.swap(excluded, Ordering::Relaxed);
+        if excluded {
+            if !was_excluded {
+                info!(
+                    "excluded application in the foreground, pausing capture: {}",
+                    path.display()
+                );
+            }
+            end_if_closed(&mut lock(&watch.playing));
+            return;
+        }
+        if was_excluded {
+            info!("excluded application left the foreground, resuming capture");
+        }
         let mut game = watch.catalog.find(&path);
         if game.is_none() && watch.scanned.elapsed() >= RESCAN_AFTER {
             watch.scan();
