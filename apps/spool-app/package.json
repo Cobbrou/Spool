@@ -1,6 +1,6 @@
 {
   "name": "spool-app",
-  "description": "The Spool window: the clip library and its player.",
+  "description": "The Spool window: the clip library, its player and trims.",
   "private": true,
   "license": "GPL-3.0-or-later",
   "type": "module",

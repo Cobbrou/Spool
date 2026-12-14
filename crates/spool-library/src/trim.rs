@@ -1,0 +1,127 @@
+//! Trims (EDT-01): a new clip next to the one it is cut from, with a
+//! sidecar of its own, made from that clip's
+//! ([ADR-0020](../../docs/adr/0020-lossless-trim.md)).
+
+use std::fmt::Display;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use jiff::Timestamp;
+
+use crate::LibraryError;
+use crate::index::{Clip, Library};
+use crate::sidecar::{Kind, Sidecar, new_id, sidecar_path};
+
+/// Makes a trim of `clip`: `cut(trim)` writes the part kept to the free
+/// path `trim`, `<name>_trim.mp4` next to it, and returns its length. The
+/// trim gets the clip's sidecar (game, tags, favorite) with its own ID, date
+/// and length, then enters the index if there is one. `clip` is kept.
+pub fn trim_clip<E: Display>(
+    library: Option<&Library>,
+    clip: &Path,
+    cut: impl FnOnce(&Path) -> Result<Duration, E>,
+) -> Result<Clip, LibraryError> {
+    // The index holds absolute paths, as spoold writes them.
+    let clip = std::path::absolute(clip).map_err(|source| LibraryError::Read {
+        path: clip.to_owned(),
+        source,
+    })?;
+    let sidecar = sidecar_path(&clip);
+    if !sidecar.exists() {
+        return Err(LibraryError::NoSidecar { clip });
+    }
+    let mut sidecar = Sidecar::read(&sidecar)?;
+    let failed = |message: String| LibraryError::Trim {
+        clip: clip.clone(),
+        message,
+    };
+    if sidecar.kind != Kind::Clip {
+        return Err(failed("a screenshot has nothing to trim".into()));
+    }
+    let path = free_path(&clip);
+    let length = cut(&path).map_err(|e| failed(e.to_string()))?;
+    let now = Timestamp::now();
+    sidecar.id = new_id(now)?;
+    sidecar.created_at = now;
+    sidecar.duration_ms = u64::try_from(length.as_millis()).unwrap_or(u64::MAX);
+    let recorded = sidecar
+        .write(&path)
+        .and_then(|_| library.map_or(Ok(()), |library| library.add(&path, &sidecar)));
+    if let Err(e) = recorded {
+        // A trim without its sidecar would be outside the library: the clip
+        // it comes from is still there to cut again.
+        let _ = fs::remove_file(sidecar_path(&path));
+        let _ = fs::remove_file(&path);
+        return Err(e);
+    }
+    Ok(Clip { path, sidecar })
+}
+
+/// `<name>_trim.mp4` next to `clip`, or `_trim_2`, `_trim_3`… if taken by a
+/// file or a sidecar.
+fn free_path(clip: &Path) -> PathBuf {
+    let stem = clip.file_stem().unwrap_or_default().to_string_lossy();
+    let mut path = clip.with_file_name(format!("{stem}_trim.mp4"));
+    let mut n = 1;
+    while path.exists() || sidecar_path(&path).exists() {
+        n += 1;
+        path = clip.with_file_name(format!("{stem}_trim_{n}.mp4"));
+    }
+    path
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Query;
+    use crate::sidecar::tests::sample;
+
+    #[test]
+    fn records_a_trim_beside_its_clip() {
+        let dir = std::env::temp_dir().join(format!("spool-trim-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let clip = dir.join("a.mp4");
+        fs::write(&clip, b"clip").unwrap();
+        let mut original = sample("A");
+        original.tags = vec!["ace".into()];
+        original.favorite = true;
+        original.write(&clip).unwrap();
+        let library = Library::open(&dir.join("library.db")).unwrap();
+
+        let cut = |path: &Path| fs::write(path, b"trim").map(|()| Duration::from_millis(1500));
+        let first = trim_clip(Some(&library), &clip, cut).unwrap();
+        assert_eq!(first.path, dir.join("a_trim.mp4"));
+        assert_ne!(first.sidecar.id, "A");
+        assert_eq!(first.sidecar.duration_ms, 1500);
+        assert_eq!(
+            (first.sidecar.tags.as_slice(), first.sidecar.favorite),
+            (&["ace".to_owned()][..], true)
+        );
+        assert_eq!(
+            Sidecar::read(&sidecar_path(&first.path)).unwrap(),
+            first.sidecar
+        );
+        assert_eq!(library.list(&Query::default()).unwrap(), [first]);
+
+        let second = trim_clip(None, &clip, cut).unwrap();
+        assert_eq!(second.path, dir.join("a_trim_2.mp4"));
+
+        // A failed cut leaves no sidecar; a screenshot is refused.
+        let error = trim_clip(None, &clip, |_| Err("no frame")).unwrap_err();
+        assert!(error.to_string().contains("no frame"), "{error}");
+        assert!(!dir.join("a_trim_3.spool.json").exists());
+        let mut shot = sample("B");
+        shot.kind = Kind::Screenshot;
+        shot.write(&dir.join("b.png")).unwrap();
+        assert!(trim_clip(None, &dir.join("b.png"), cut).is_err());
+        assert!(matches!(
+            trim_clip(None, &dir.join("missing.mp4"), cut),
+            Err(LibraryError::NoSidecar { .. })
+        ));
+
+        drop(library);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}

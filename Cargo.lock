@@ -2158,6 +2158,7 @@ dependencies = [
  "spool-core",
  "spool-ipc",
  "spool-library",
+ "spool-mux",
  "spool-platform",
 ]
 

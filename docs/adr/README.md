@@ -29,6 +29,7 @@ Every structural decision is recorded in a short ADR: context, decision, consequ
 | [0017](./0017-screenshots.md) | Screenshots: PNG through WIC, read back on demand, in the clip library | Accepted |
 | [0018](./0018-thumbnails.md) | Thumbnails: Media Foundation on Windows, a JPEG per clip in the local cache | Accepted |
 | [0019](./0019-player.md) | The player: the webview's `<video>`, audio tracks through Chromium's AudioVideoTracks | Accepted |
+| [0020](./0020-lossless-trim.md) | Lossless trim: a new clip cut on the keyframe before the start, written by the window | Accepted |
 
 ## Writing an ADR
 

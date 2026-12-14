@@ -140,12 +140,12 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 
 ## Phase 2 — Library & interface (`v0.2`)
 
-**Status**: 🚧 started while phase 1 awaits its measurements: the clip index, sidecars, tags, favorites, sorting, filtering, retention, screenshots and thumbnails have landed (`spool-library`, [ADR-0016](./adr/0016-clip-sidecars-and-index.md)), then the `spool-app` window with the library and its player ([ADR-0019](./adr/0019-player.md)).
+**Status**: 🚧 started while phase 1 awaits its measurements: the clip index, sidecars, tags, favorites, sorting, filtering, retention, screenshots and thumbnails have landed (`spool-library`, [ADR-0016](./adr/0016-clip-sidecars-and-index.md)), then the `spool-app` window with the library, its player ([ADR-0019](./adr/0019-player.md)) and lossless trims ([ADR-0020](./adr/0020-lossless-trim.md)).
 
 **Goal**: a real application people want to open.
 
 ### Scope
-- [ ] `spool-app` application (Tauri + Svelte): library and player done ([`apps/spool-app`](../apps/spool-app/README.md)); settings, first-run wizard and the installer to come
+- [ ] `spool-app` application (Tauri + Svelte): library, player and trims done ([`apps/spool-app`](../apps/spool-app/README.md)); settings, first-run wizard and the installer to come
 - [x] LIB-01 — SQLite clip index, rebuilt from the sidecars when empty
 - [x] LIB-02 — JSON sidecar next to each clip
 - [x] LIB-05 — Sort, filter and search the index by game, date, duration, tags and favorites, with `spool list` until the UI exists; filtering by location waits for phase 3 storage
@@ -156,7 +156,7 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 - [x] LIB-04 — Player in `spool-app`: the webview's `<video>` with its timeline, a speed menu and an audio track menu ([ADR-0019](./adr/0019-player.md)); the window lists the library with its thumbnails
 - [ ] Games: GAME-01 → GAME-05, CAP-04, CAP-09, ENC-09
 - [ ] Buffer: BUF-03, BUF-05 (manual recording), BUF-08
-- [ ] Editing: EDT-01 (lossless trim)
+- [x] EDT-01 — Lossless trim: a new clip next to the original, from the keyframe at or before the start (up to 1 s earlier), in `spool-app` (start and end marks in the player) and with `spool trim` ([ADR-0020](./adr/0020-lossless-trim.md))
 - [ ] Sharing: SHR-01 (copy to clipboard)
 - [ ] UX: UX-06, UX-08, UX-09, UX-12 (in-app updates), UX-13, UX-15 (beta channel), CAP-08, PRV-05
 

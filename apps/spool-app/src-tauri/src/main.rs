@@ -1,6 +1,7 @@
 //! spool-app: the Spool window. Lists the clips of the index that spoold
-//! keeps (LIB-01) with their thumbnails (LIB-03), and plays them in the
-//! webview (LIB-04). It reads the index and the files; it never writes them.
+//! keeps (LIB-01) with their thumbnails (LIB-03), plays them in the webview
+//! (LIB-04) and saves trims of them (EDT-01, ADR-0020). Trims are the only
+//! files it writes, with their sidecar and index row, as `spool trim` does.
 //!
 //! The webview runs with `--enable-blink-features=AudioVideoTracks`
 //! (`tauri.conf.json`): without it Chromium plays a clip's first audio
@@ -9,12 +10,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
 use serde::Serialize;
 use spool_core::paths;
-use spool_library::{Library, Query, Sidecar, thumbnail_path};
+use spool_library::{Clip, Library, Query, Sidecar, thumbnail_path, trim_clip};
 use tauri::{AppHandle, Manager, State};
 
 /// A clip or screenshot of the library, as the page shows it.
@@ -56,15 +58,46 @@ fn clips(app: AppHandle, readable: State<'_, Readable>) -> Result<Vec<Item>, Str
     let thumbnails = paths::thumbnails_dir();
     Ok(clips
         .into_iter()
-        .map(|clip| Item {
-            thumbnail: thumbnails
-                .as_deref()
-                .map(|dir| thumbnail_path(dir, &clip.sidecar.id))
-                .filter(|path| path.exists()),
-            path: clip.path,
-            sidecar: clip.sidecar,
-        })
+        .map(|clip| item(clip, thumbnails.as_deref()))
         .collect())
+}
+
+fn item(clip: Clip, thumbnails: Option<&Path>) -> Item {
+    Item {
+        thumbnail: thumbnails
+            .map(|dir| thumbnail_path(dir, &clip.sidecar.id))
+            .filter(|path| path.exists()),
+        path: clip.path,
+        sidecar: clip.sidecar,
+    }
+}
+
+/// Saves the part of `path` from `start_ms` to `end_ms` as a new clip next
+/// to it (EDT-01), and indexes it if spoold has made the index. Its
+/// thumbnail comes with spoold's next pass; its folder is already readable.
+// Off the main thread: reading the clip takes a moment.
+#[tauri::command(async)]
+fn trim(path: PathBuf, start_ms: u64, end_ms: u64) -> Result<Item, String> {
+    let (start, end) = (
+        Duration::from_millis(start_ms),
+        Duration::from_millis(end_ms),
+    );
+    if start >= end {
+        return Err("the end must come after the start".into());
+    }
+    let db = paths::library_db().ok_or("cannot find the local application data folder")?;
+    let library = if db.exists() {
+        Some(Library::open(&db).map_err(|e| e.to_string())?)
+    } else {
+        None
+    };
+    #[cfg(target_os = "windows")]
+    let cut = |to: &Path| spool_mux::mp4::trim(&path, to, start, end).map(|(from, to)| to - from);
+    #[cfg(not(target_os = "windows"))]
+    let cut = |_: &Path| Err::<Duration, _>("trimming needs FFmpeg, built for Windows only so far");
+    trim_clip(library.as_ref(), &path, cut)
+        .map(|clip| item(clip, paths::thumbnails_dir().as_deref()))
+        .map_err(|e| e.to_string())
 }
 
 fn main() {
@@ -76,7 +109,7 @@ fn main() {
             Ok(())
         })
         .manage(Readable::default())
-        .invoke_handler(tauri::generate_handler![clips])
+        .invoke_handler(tauri::generate_handler![clips, trim])
         .run(tauri::generate_context!());
     if let Err(e) = result {
         eprintln!("spool-app failed: {e}");

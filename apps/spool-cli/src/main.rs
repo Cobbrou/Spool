@@ -1,16 +1,17 @@
 //! `spool`, the command line of the daemon (UX-10): sends one request to
 //! `spoold` and prints its answer, or organizes a clip of the library
-//! itself (LIB-06).
+//! itself (LIB-06, EDT-01).
 
 use std::path::Path;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use anyhow::{Context, bail};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use spool_ipc::{Client, Request, Response};
-use spool_library::{Kind, Library, Query, Sidecar, Sort, edit_sidecar};
+use spool_library::{Kind, Library, Query, Sidecar, Sort, edit_sidecar, trim_clip};
 
 const USAGE: &str = "\
 Usage: spool <command>
@@ -42,6 +43,10 @@ Commands:
             Add tags to a clip
   untag <clip> <tag>...
             Remove tags from a clip
+  trim <clip> <start> <end>
+            Save the part of a clip between two times, in seconds (12.5),
+            as a new clip next to it, without re-encoding: it starts on
+            the keyframe at or before <start>, up to 1 s earlier
   update check
             Ask GitHub whether a newer Spool is out
   help      Show this help
@@ -81,6 +86,7 @@ fn run(args: &[&str]) -> anyhow::Result<()> {
         ["untag", clip, tags @ ..] if !tags.is_empty() => {
             return edit(clip, |s| s.remove_tags(tags.iter().copied()));
         }
+        ["trim", clip, start, end] => return trim(clip, start, end),
         ["clip"] => Request::SaveClip,
         ["screenshot"] => Request::SaveScreenshot,
         ["status"] => Request::GetStatus,
@@ -224,6 +230,40 @@ fn edit(clip: &str, change: impl FnOnce(&mut Sidecar)) -> anyhow::Result<()> {
         [] => println!("Tags: none"),
         tags => println!("Tags: {}", tags.join(", ")),
     }
+    Ok(())
+}
+
+/// Saves a trim of a clip (EDT-01) without spoold, and indexes it unless
+/// spoold has not created the index yet.
+fn trim(clip: &str, start: &str, end: &str) -> anyhow::Result<()> {
+    let seconds = |text: &str| {
+        text.parse()
+            .ok()
+            .and_then(|s| Duration::try_from_secs_f64(s).ok())
+            .with_context(|| format!("`{text}` is not a time in seconds"))
+    };
+    let (start, end) = (seconds(start)?, seconds(end)?);
+    if start >= end {
+        bail!("the end must come after the start");
+    }
+    let db = spool_core::paths::library_db().context("cannot find the user's local data folder")?;
+    let library = if db.exists() {
+        Some(Library::open(&db)?)
+    } else {
+        None
+    };
+    #[cfg(target_os = "windows")]
+    let cut = |path: &Path| {
+        spool_mux::mp4::trim(Path::new(clip), path, start, end).map(|(from, to)| to - from)
+    };
+    #[cfg(not(target_os = "windows"))]
+    let cut = |_: &Path| Err::<Duration, _>("trimming needs FFmpeg, built for Windows only so far");
+    let trimmed = trim_clip(library.as_ref(), Path::new(clip), cut)?;
+    println!(
+        "Trim saved: {} ({:.1} s)",
+        trimmed.path.display(),
+        trimmed.sidecar.duration_ms as f64 / 1000.0
+    );
     Ok(())
 }
 

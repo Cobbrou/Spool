@@ -22,3 +22,7 @@ spool-platform = { path = "../../crates/spool-platform" }
 
 [lints]
 workspace = true
+
+# FFmpeg: built for Windows only so far (see spool-mux).
+[target.'cfg(target_os = "windows")'.dependencies]
+spool-mux = { path = "../../crates/spool-mux" }

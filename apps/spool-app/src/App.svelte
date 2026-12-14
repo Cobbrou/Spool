@@ -1,6 +1,7 @@
 <script lang="ts">
-  // The library (LIB-01, LIB-03) and its player (LIB-04). The webview plays
-  // the clip itself: hardware decoding, scrubbing on its timeline.
+  // The library (LIB-01, LIB-03), its player (LIB-04) and trims (EDT-01).
+  // The webview plays the clip itself: hardware decoding, scrubbing on its
+  // timeline.
   import { convertFileSrc, invoke } from '@tauri-apps/api/core';
   import { onMount } from 'svelte';
   import { clock } from './format';
@@ -29,6 +30,11 @@
   let speed = $state(1);
   let track = $state(0);
   let hovered = $state<string | null>(null);
+  // The trim's marks, in seconds of the open clip.
+  let start = $state(0);
+  let end = $state(0);
+  let trimming = $state(false);
+  let trimError = $state<string | null>(null);
 
   async function load() {
     try {
@@ -50,6 +56,27 @@
     open = item;
     speed = 1;
     track = 0;
+    start = 0;
+    end = item.duration_ms / 1000;
+    trimError = null;
+  }
+
+  // Saves the marked part as a new clip, then plays it.
+  async function saveTrim(clip: Item) {
+    trimming = true;
+    try {
+      const trim = await invoke<Item>('trim', {
+        path: clip.path,
+        startMs: Math.round(start * 1000),
+        endMs: Math.round(end * 1000),
+      });
+      await load();
+      show(trim);
+    } catch (e) {
+      trimError = String(e);
+    } finally {
+      trimming = false;
+    }
   }
 
   // The webview plays one audio track at a time: the first, until another
@@ -69,8 +96,14 @@
   <main class="player">
     <header>
       <button onclick={() => (open = null)}>← {t('player-back')}</button>
-      <span>{open.game.name} · {date(open.created_at)}</span>
+      <span class="title">{open.game.name} · {date(open.created_at)}</span>
       {#if open.kind !== 'screenshot'}
+        {@const clip = open}
+        <button onclick={() => (start = video?.currentTime ?? 0)}>{t('trim-start')}</button>
+        <button onclick={() => (end = video?.currentTime ?? end)}>{t('trim-end')}</button>
+        <button disabled={trimming || end <= start} title={t('trim-hint')} onclick={() => saveTrim(clip)}>
+          {trimming ? t('trim-saving') : t('trim-save')} ({clock(start * 1000)} – {clock(end * 1000)})
+        </button>
         <label>
           {t('player-speed')}
           <select bind:value={speed}>
@@ -87,6 +120,7 @@
         {/if}
       {/if}
     </header>
+    {#if trimError}<p class="note" role="alert">{t('trim-error', { error: trimError })}</p>{/if}
     {#if open.kind === 'screenshot'}
       <img src={convertFileSrc(open.path)} alt={t('library-screenshot')} />
     {:else}
@@ -210,7 +244,7 @@
     gap: 16px;
     padding: 8px 12px;
   }
-  .player header span {
+  .player .title {
     flex: 1;
   }
   .player video,

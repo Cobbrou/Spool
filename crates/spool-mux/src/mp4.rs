@@ -6,13 +6,18 @@
 //! in the clip. The file is written under a temporary name, `fsync`ed, then
 //! renamed (atomic writes, CLAUDE.md), with the `moov` atom first
 //! (`+faststart`) so players can start before the end is downloaded.
+//!
+//! [`trim`] cuts a saved clip the same way (EDT-01): the packets it keeps,
+//! read back from the file, go through [`write`] unchanged.
 
 use std::ffi::CString;
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
 use rsmpeg::avcodec::{AVCodecParameters, AVPacket};
-use rsmpeg::avformat::AVFormatContextOutput;
+use rsmpeg::avformat::{AVFormatContextInput, AVFormatContextOutput};
 use rsmpeg::avutil::AVDictionary;
 use rsmpeg::error::RsmpegError;
 use rsmpeg::ffi;
@@ -34,6 +39,10 @@ pub enum MuxError {
     },
     #[error("cannot write the clip {0:?}: an encoded packet is larger than 2 GiB")]
     Oversized(PathBuf),
+    #[error("cannot read the clip {path:?}: {source}")]
+    Read { path: PathBuf, source: RsmpegError },
+    #[error("{0:?} has no video to keep: choose a start and an end inside the clip")]
+    Empty(PathBuf),
 }
 
 /// One stream of the clip.
@@ -70,6 +79,117 @@ pub fn write(path: &Path, tracks: &[Track<'_>]) -> Result<(), MuxError> {
         let _ = fs::remove_file(&part);
     }
     result
+}
+
+/// Writes the part of the clip at `clip` from `start` to `end` into a new
+/// clip at `path` (EDT-01), without re-encoding: the video starts on the
+/// keyframe at or before `start`, up to one GOP earlier (1 s with Spool's
+/// encoders), and the other tracks at the same instant. Returns the range
+/// actually kept, in the clip's time. `clip` is left as it is.
+// ponytail: the kept packets are held in memory (≈ 375 MB for 1 min at
+// 50 Mb/s); stream them to the muxer if long recordings (BUF-05) get trimmed.
+pub fn trim(
+    clip: &Path,
+    path: &Path,
+    start: Duration,
+    end: Duration,
+) -> Result<(Duration, Duration), MuxError> {
+    let read = |source| MuxError::Read {
+        path: clip.to_owned(),
+        source,
+    };
+    let name = clip
+        .to_str()
+        .and_then(|s| CString::new(s).ok())
+        .ok_or_else(|| MuxError::Path(clip.to_owned()))?;
+    let mut input = AVFormatContextInput::open(&name).map_err(read)?;
+    let streams: Vec<(AVCodecParameters, ffi::AVRational)> = input
+        .streams()
+        .iter()
+        .map(|s| (AVCodecParameters::clone(&s.codecpar()), s.time_base))
+        .collect();
+    let video = streams
+        .iter()
+        .position(|(p, _)| p.codec_type == ffi::AVMEDIA_TYPE_VIDEO)
+        .ok_or_else(|| MuxError::Empty(clip.to_owned()))?;
+    let video_tb = streams[video].1;
+    let start_ticks = ticks(start, video_tb);
+
+    // Every packet before `end`. The video restarts at each keyframe up to
+    // `start`: it holds at most one GOP before it.
+    let mut packets: Vec<Vec<Packet>> = vec![Vec::new(); streams.len()];
+    let mut origin = None;
+    while let Some(p) = input.read_packet().map_err(read)? {
+        let index = p.stream_index as usize;
+        let Some(&(_, time_base)) = streams.get(index) else {
+            continue;
+        };
+        // ponytail: presentation order is decoding order, Spool's encoders
+        // make no B-frames; cut on dependencies to trim files from elsewhere.
+        if p.pts >= ticks(end, time_base) {
+            continue;
+        }
+        let keyframe = p.flags & ffi::AV_PKT_FLAG_KEY as i32 != 0;
+        if index == video && keyframe && (origin.is_none() || p.pts <= start_ticks) {
+            packets[video].clear();
+            origin = Some(p.pts);
+        }
+        let data: Arc<[u8]> = if p.data.is_null() {
+            Arc::new([])
+        } else {
+            // SAFETY: a packet read by av_read_frame owns `size` bytes at `data`.
+            unsafe { std::slice::from_raw_parts(p.data, p.size as usize) }.into()
+        };
+        packets[index].push(Packet {
+            pts: p.pts,
+            dts: p.dts,
+            duration: p.duration,
+            keyframe,
+            data,
+        });
+    }
+    drop(input);
+    let origin = origin.ok_or_else(|| MuxError::Empty(clip.to_owned()))?;
+    // Not empty: the keyframe that set `origin` is in it.
+    let last = &packets[video][packets[video].len() - 1];
+    let kept = (at(origin, video_tb), at(last.pts + last.duration, video_tb));
+    for (index, (_, time_base)) in streams.iter().enumerate() {
+        if index != video {
+            let origin = ticks(kept.0, *time_base);
+            packets[index].retain(|p| p.pts >= origin);
+        }
+    }
+    let tracks: Vec<Track<'_>> = streams
+        .iter()
+        .zip(&packets)
+        .enumerate()
+        .map(|(index, ((parameters, time_base), packets))| Track {
+            parameters,
+            time_base: *time_base,
+            packets,
+            origin: if index == video {
+                origin
+            } else {
+                ticks(kept.0, *time_base)
+            },
+        })
+        .collect();
+    write(path, &tracks)?;
+    Ok(kept)
+}
+
+/// `at` in units of `time_base`, rounded down.
+fn ticks(at: Duration, time_base: ffi::AVRational) -> i64 {
+    let ticks = at.as_micros() as i128 * i128::from(time_base.den)
+        / (1_000_000 * i128::from(time_base.num));
+    i64::try_from(ticks).unwrap_or(i64::MAX)
+}
+
+/// `ticks` units of `time_base` as a duration; 0 before the start.
+fn at(ticks: i64, time_base: ffi::AVRational) -> Duration {
+    let micros =
+        i128::from(ticks) * 1_000_000 * i128::from(time_base.num) / i128::from(time_base.den);
+    Duration::from_micros(u64::try_from(micros).unwrap_or(0))
 }
 
 fn mux(path: &Path, part: &Path, tracks: &[Track<'_>]) -> Result<(), MuxError> {
@@ -348,6 +468,66 @@ mod tests {
         );
 
         drop(input);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Cuts 1.5 s → 2.5 s of a 3 s clip: kept from the keyframe at 1 s.
+    #[test]
+    fn trims_on_the_keyframe_before_the_start() {
+        let (video, audio) = (video(), audio());
+        let frames = video.buffer.clip(i64::MAX);
+        let sound = audio.buffer.since(0);
+        let dir = std::env::temp_dir().join(format!("spool-mux-trim-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (clip, trimmed) = (dir.join("clip.mp4"), dir.join("clip_trim.mp4"));
+        let tracks = [
+            Track {
+                parameters: &video.parameters,
+                time_base: video.time_base,
+                packets: &frames,
+                origin: 0,
+            },
+            Track {
+                parameters: &audio.parameters,
+                time_base: audio.time_base,
+                packets: &sound,
+                origin: 0,
+            },
+        ];
+        write(&clip, &tracks).unwrap();
+        let size = fs::metadata(&clip).unwrap().len();
+
+        let ms = Duration::from_millis;
+        let kept = trim(&clip, &trimmed, ms(1500), ms(2500)).unwrap();
+        assert_eq!(kept, (ms(1000), ms(2500)));
+        assert_eq!(fs::metadata(&clip).unwrap().len(), size, "clip untouched");
+
+        let mut input =
+            AVFormatContextInput::open(&CString::new(trimmed.to_str().unwrap()).unwrap()).unwrap();
+        let time_bases: Vec<_> = input.streams().iter().map(|s| s.time_base).collect();
+        let mut video_packets = Vec::new();
+        let (mut audio_start, mut audio_end) = (None, 0.0);
+        while let Some(p) = input.read_packet().unwrap() {
+            let tb = time_bases[p.stream_index as usize];
+            let at = |t: i64| t as f64 * f64::from(tb.num) / f64::from(tb.den);
+            if p.stream_index == 0 {
+                video_packets.push((at(p.pts), p.flags & ffi::AV_PKT_FLAG_KEY as i32 != 0));
+            } else {
+                audio_start.get_or_insert(at(p.pts));
+                audio_end = at(p.pts + p.duration);
+            }
+        }
+        assert_eq!(video_packets.len(), 45, "1.5 s at 30 fps");
+        assert_eq!(video_packets[0], (0.0, true));
+        let audio_start = audio_start.unwrap();
+        assert!(audio_start.abs() < 0.022, "audio starts at {audio_start}");
+        assert!((audio_end - 1.5).abs() < 0.022, "audio ends at {audio_end}");
+        drop(input);
+
+        assert!(matches!(
+            trim(&clip, &trimmed, ms(5000), ms(0)),
+            Err(MuxError::Empty(_))
+        ));
         fs::remove_dir_all(&dir).unwrap();
     }
 

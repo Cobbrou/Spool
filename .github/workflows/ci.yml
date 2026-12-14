@@ -109,6 +109,19 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: apps/spool-app/src-tauri
+      # spool-mux links FFmpeg for trims (EDT-01).
+      - name: Cache FFmpeg
+        id: ffmpeg
+        uses: actions/cache@v4
+        with:
+          path: .ffmpeg
+          key: ffmpeg-${{ hashFiles('tools/fetch-ffmpeg.ps1') }}
+      - name: Fetch FFmpeg
+        if: steps.ffmpeg.outputs.cache-hit != 'true'
+        working-directory: .
+        run: ./tools/fetch-ffmpeg.ps1
+        env:
+          GH_TOKEN: ${{ github.token }}
       - run: cargo fmt --check
         working-directory: apps/spool-app/src-tauri
       - run: cargo clippy --all-targets -- -D warnings
