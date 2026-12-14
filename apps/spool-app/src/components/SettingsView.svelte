@@ -326,6 +326,25 @@
               <option value="trace">Trace</option>
             </select>
           </div>
+
+          <div class="field-row">
+            <div>
+              <span>{t('field-crashes-title')}</span>
+              <p class="hint">{t('field-crashes-hint')}</p>
+            </div>
+            <button
+              class="btn btn-sm"
+              onclick={async () => {
+                try {
+                  await invoke('open_crashes_folder');
+                } catch (e) {
+                  onToast(String(e), 'error');
+                }
+              }}
+            >
+              {t('field-crashes-open')}
+            </button>
+          </div>
         </div>
       {:else if tab === 'capture'}
         <div class="field-group">

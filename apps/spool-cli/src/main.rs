@@ -25,6 +25,7 @@ Commands:
             Start or stop a manual recording (crash-safe fragmented MP4)
   status    Show what spoold is doing
   logs      Open the folder of spoold's logs, to attach to a bug report
+  crashes   Open the folder of local crash reports and minidumps
   list [<option>...]
             List the clips and screenshots of the library, newest first:
               --kind <kind>      clip or screenshot only
@@ -84,6 +85,7 @@ fn run(args: &[&str]) -> anyhow::Result<()> {
             return Ok(());
         }
         ["logs"] => return logs(),
+        ["crashes"] => return crashes(),
         ["probe"] => return probe(),
         ["copy", clip] => return copy(clip),
         ["list", options @ ..] => return list(options),
@@ -307,6 +309,18 @@ fn logs() -> anyhow::Result<()> {
     if !dir.exists() {
         bail!("no logs yet in {}: start spoold first", dir.display());
     }
+    println!("{}", dir.display());
+    #[cfg(target_os = "windows")]
+    spool_platform::open_folder(&dir).with_context(|| format!("cannot open {}", dir.display()))?;
+    Ok(())
+}
+
+/// Shows where local crash reports and minidumps are kept and opens their
+/// folder (PRV-05): nothing is ever sent automatically.
+fn crashes() -> anyhow::Result<()> {
+    let dir =
+        spool_core::paths::crashes_dir().context("cannot find the user's local data folder")?;
+    std::fs::create_dir_all(&dir)?;
     println!("{}", dir.display());
     #[cfg(target_os = "windows")]
     spool_platform::open_folder(&dir).with_context(|| format!("cannot open {}", dir.display()))?;

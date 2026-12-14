@@ -41,6 +41,9 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if let Some(crashes) = paths::crashes_dir() {
+        spool_platform::install_crash_handlers(crashes, "spoold", env!("CARGO_PKG_VERSION"));
+    }
     info!("spoold {} starting", env!("CARGO_PKG_VERSION"));
     match config.and_then(|(config, path)| run(config, path)) {
         Ok(()) => {

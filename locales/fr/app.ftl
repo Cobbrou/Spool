@@ -227,4 +227,7 @@ update-channel-beta = Bêta (inclut les pré-versions)
 wizard-gpu-detected = GPU détecté : { $gpu } ({ $encoder }) — réglages recommandés présélectionnés.
 field-capture-monitor = Écran
 field-monitor-primary = Écran principal (par défaut)
+field-crashes-title = Rapports de plantage locaux
+field-crashes-hint = Les minidumps et rapports sont gardés uniquement en local et jamais envoyés automatiquement.
+field-crashes-open = Ouvrir le dossier des plantages
 

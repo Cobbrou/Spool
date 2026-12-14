@@ -8,6 +8,7 @@
 mod autostart;
 #[cfg(target_os = "windows")]
 mod clipboard;
+mod crash;
 #[cfg(target_os = "windows")]
 mod i18n;
 #[cfg(target_os = "windows")]
@@ -20,6 +21,7 @@ mod windows;
 pub use autostart::set_autostart;
 #[cfg(target_os = "windows")]
 pub use clipboard::copy_file;
+pub use crash::install_crash_handlers;
 #[cfg(target_os = "windows")]
 pub use notify::Notifier;
 #[cfg(target_os = "windows")]

@@ -227,4 +227,7 @@ update-channel-beta = Beta (includes pre-releases)
 wizard-gpu-detected = Detected GPU: { $gpu } ({ $encoder }) — recommended settings pre-selected.
 field-capture-monitor = Monitor
 field-monitor-primary = Primary monitor (default)
+field-crashes-title = Local crash reports
+field-crashes-hint = Minidumps and panic reports are saved locally only and never sent automatically.
+field-crashes-open = Open crashes folder
 

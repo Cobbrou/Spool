@@ -472,7 +472,25 @@ fn game_artwork(games: Vec<GameArtworkQuery>) -> HashMap<String, GameArtworkInfo
     out
 }
 
+/// Opens the local crash reports and minidumps folder (PRV-05).
+#[tauri::command]
+fn open_crashes_folder() -> Result<(), String> {
+    let dir = paths::crashes_dir().ok_or("cannot find the local application data folder")?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    #[cfg(target_os = "windows")]
+    return spool_platform::open_folder(&dir).map_err(|e| e.to_string());
+    #[cfg(not(target_os = "windows"))]
+    Err(format!(
+        "cannot open {}: opening folders works on Windows only so far",
+        dir.display()
+    ))
+}
+
 fn main() {
+    #[cfg(target_os = "windows")]
+    if let Some(crashes) = paths::crashes_dir() {
+        spool_platform::install_crash_handlers(crashes, "spool-app", env!("CARGO_PKG_VERSION"));
+    }
     let result = tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
@@ -507,7 +525,8 @@ fn main() {
             install_update,
             open_release_notes,
             probe_capabilities,
-            game_artwork
+            game_artwork,
+            open_crashes_folder
         ])
         .run(tauri::generate_context!());
     if let Err(e) = result {

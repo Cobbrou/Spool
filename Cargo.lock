@@ -2325,6 +2325,7 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "fluent-bundle",
  "global-hotkey",
+ "spool-core",
  "thiserror",
  "tracing",
  "tray-icon",
