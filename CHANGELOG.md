@@ -4,13 +4,9 @@ All notable changes to Spool are documented in this file. It is generated
 from commit messages by [git-cliff](https://git-cliff.org/); versions follow
 [Semantic Versioning](https://semver.org/) and the [roadmap](docs/roadmap.md).
 
-## [0.2.0-beta.2] — 2026-12-14
+## [0.2.0] — 2026-12-14
 
-Second phase 2 public beta, published to validate signed beta-to-beta in-app updates (`v0.2.0-beta.1` → `v0.2.0-beta.2`) on the beta channel.
-
-## [0.2.0-beta.1] — 2026-12-14
-
-First public beta of phase 2 (Library & interface): ships the `spool-app` desktop window alongside `spoold` and `spool` in the Windows installer, with the clip library, built-in player, lossless trims, game detection, per-game profiles, multi-monitor capture, hardware encoder probing, signed in-app updates (stable and beta channels), and local crash reports.
+Phase 2 release (Library & interface): ships the `spool-app` desktop window alongside `spoold` and `spool` in a 1-click Windows installer, with the clip library, built-in player, lossless trims, game detection, per-game profiles, multi-monitor capture, hardware encoder probing, signed in-app updates, and local crash reports.
 
 Known limitations:
 - AMD GPUs (AMF encoding) are untested; Spool falls back to x264 if AMF fails.
