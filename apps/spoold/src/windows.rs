@@ -111,13 +111,21 @@ pub fn run(config: Config, path: PathBuf) -> anyhow::Result<()> {
     })?;
 
     let tray = commands.clone();
+    let short_clips: Vec<(&str, u32)> = config
+        .hotkeys
+        .short_clips
+        .iter()
+        .map(|short| (short.keys.as_str(), short.secs))
+        .collect();
     let result = spool_platform::run(
         &config.hotkeys.save_clip,
         &config.hotkeys.screenshot,
+        &short_clips,
         auto,
         move |action| match action {
-            Action::SaveClip => {
-                let _ = tray.send(Command::Request(Request::SaveClip, None));
+            Action::SaveClip(duration_secs) => {
+                let request = Request::SaveClip { duration_secs };
+                let _ = tray.send(Command::Request(request, None));
             }
             Action::Screenshot => {
                 let _ = tray.send(Command::Request(Request::SaveScreenshot, None));
@@ -270,8 +278,10 @@ fn control(
             break;
         };
         let response = match request {
-            Request::SaveClip => {
-                match save(&pipeline, folder, Duration::from_secs(buffer_secs.into())) {
+            Request::SaveClip { duration_secs } => {
+                // BUF-03: past the buffer's length, the whole buffer.
+                let secs = duration_secs.map_or(buffer_secs, |secs| secs.clamp(1, buffer_secs));
+                match save(&pipeline, folder, Duration::from_secs(secs.into())) {
                     Ok((path, at, length)) => {
                         info!(
                             "clip saved: {} ({:.1} s)",

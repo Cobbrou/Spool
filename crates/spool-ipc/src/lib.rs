@@ -20,7 +20,7 @@ use thiserror::Error;
 use tracing::warn;
 
 /// Bumped on any change an older peer cannot read.
-pub const PROTOCOL: u32 = 3;
+pub const PROTOCOL: u32 = 4;
 
 /// The largest message either side accepts.
 const MAX_MESSAGE: usize = 1 << 20;
@@ -31,8 +31,12 @@ pub enum Request {
     Hello {
         protocol: u32,
     },
-    /// Saves the replay buffer as a clip (BUF-02).
-    SaveClip,
+    /// Saves the replay buffer as a clip (BUF-02), or only its last
+    /// `duration_secs` (BUF-03).
+    SaveClip {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration_secs: Option<u32>,
+    },
     /// Saves what the capture shows as a PNG (LIB-09).
     SaveScreenshot,
     GetStatus,
@@ -305,10 +309,18 @@ mod tests {
     #[test]
     fn frames_round_trip_and_oversized_ones_are_refused() {
         let mut buffer = Vec::new();
-        write(&mut buffer, &Request::SaveClip).unwrap();
+        let whole = Request::SaveClip {
+            duration_secs: None,
+        };
+        let short = Request::SaveClip {
+            duration_secs: Some(15),
+        };
+        write(&mut buffer, &whole).unwrap();
         assert_eq!(&buffer[4..], br#"{"type":"save_clip"}"#);
+        write(&mut buffer, &short).unwrap();
         let mut r = &buffer[..];
-        assert_eq!(read::<Request>(&mut r).unwrap(), Some(Request::SaveClip));
+        assert_eq!(read::<Request>(&mut r).unwrap(), Some(whole));
+        assert_eq!(read::<Request>(&mut r).unwrap(), Some(short));
         assert_eq!(read::<Request>(&mut r).unwrap(), None);
 
         let huge = (MAX_MESSAGE as u32 + 1).to_le_bytes();
@@ -349,7 +361,11 @@ mod tests {
             assert_eq!(status.buffer_secs, 30);
         }
         assert_eq!(
-            client.request(&Request::SaveClip).unwrap(),
+            client
+                .request(&Request::SaveClip {
+                    duration_secs: None
+                })
+                .unwrap(),
             Response::Error {
                 message: "no".into()
             }

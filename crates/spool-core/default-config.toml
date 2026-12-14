@@ -8,6 +8,11 @@ save_clip = "Alt+F10"
 # Saves what the capture shows as a PNG next to the clips, at the size it is
 # captured.
 screenshot = "Alt+F11"
+# More hotkeys, each saving only the last secs seconds of the buffer, from 1
+# to length_secs below: e.g. with length_secs = 120, save_clip saves 2 min
+# and this Alt+F9 the last 30 s:
+# short_clips = [{ keys = "Alt+F9", secs = 30 }]
+short_clips = []
 
 [buffer]
 # Seconds kept in memory, and saved by save_clip: 15 to 600.

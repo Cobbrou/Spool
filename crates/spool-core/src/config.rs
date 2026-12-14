@@ -33,6 +33,16 @@ pub enum ConfigError {
         BUFFER_LENGTH.end()
     )]
     BufferLength { path: PathBuf, value: u32 },
+    #[error(
+        "{path}: the short clip on \"{keys}\" is {secs} s long, it must be between 1 s and \
+         buffer.length_secs ({length} s)"
+    )]
+    ShortClip {
+        path: PathBuf,
+        keys: String,
+        secs: u32,
+        length: u32,
+    },
     #[error("cannot change {path}: {source}")]
     Edit {
         path: PathBuf,
@@ -62,6 +72,16 @@ pub struct Hotkeys {
     pub save_clip: String,
     /// LIB-09.
     pub screenshot: String,
+    /// More hotkeys, each saving only the end of the buffer (BUF-03).
+    pub short_clips: Vec<ShortClip>,
+}
+
+/// A hotkey that saves the last `secs` seconds of the buffer (BUF-03).
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShortClip {
+    pub keys: String,
+    pub secs: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -244,6 +264,7 @@ impl Default for Hotkeys {
         Self {
             save_clip: "Alt+F10".into(),
             screenshot: "Alt+F11".into(),
+            short_clips: Vec::new(),
         }
     }
 }
@@ -355,6 +376,19 @@ impl Config {
                 value: length,
             });
         }
+        if let Some(short) = config
+            .hotkeys
+            .short_clips
+            .iter()
+            .find(|short| !(1..=length).contains(&short.secs))
+        {
+            return Err(ConfigError::ShortClip {
+                path: path.to_owned(),
+                keys: short.keys.clone(),
+                secs: short.secs,
+                length,
+            });
+        }
         Ok(config)
     }
 }
@@ -434,6 +468,27 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(zero.contains("nonzero"), "{zero}");
+    }
+
+    #[test]
+    fn short_clips_fit_in_the_buffer() {
+        let config = parse(
+            "[hotkeys]\nshort_clips = [{ keys = \"Alt+F9\", secs = 15 }]\n\
+             [buffer]\nlength_secs = 120",
+        )
+        .unwrap();
+        let short = ShortClip {
+            keys: "Alt+F9".into(),
+            secs: 15,
+        };
+        assert_eq!(config.hotkeys.short_clips, [short]);
+        for secs in [0, 31] {
+            let text = format!("[hotkeys]\nshort_clips = [{{ keys = \"Alt+F9\", secs = {secs} }}]");
+            assert!(matches!(
+                parse(&text),
+                Err(ConfigError::ShortClip { length: 30, .. })
+            ));
+        }
     }
 
     #[test]

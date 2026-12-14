@@ -42,7 +42,8 @@ pub enum PlatformError {
 /// What the user asked for, from the hotkey or the tray menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
-    SaveClip,
+    /// The whole buffer, or only its last seconds (BUF-03).
+    SaveClip(Option<u32>),
     /// LIB-09.
     Screenshot,
     CheckUpdate,
@@ -50,15 +51,17 @@ pub enum Action {
     CheckAutomatically(bool),
 }
 
-/// Shows the tray icon and registers `hotkey` (save a clip) and `screenshot`,
-/// then runs the message loop on the calling thread until the user picks
-/// "Quit". `on_action` runs on this thread for each hotkey press and each
-/// menu pick: it must return quickly. `check_automatically` is the initial
-/// state of its menu item. A screenshot hotkey that cannot be registered is
-/// logged: the menu still takes screenshots.
+/// Shows the tray icon and registers `hotkey` (save a clip), `screenshot`
+/// and `short_clips` (keys, seconds: save the end of the buffer), then runs
+/// the message loop on the calling thread until the user picks "Quit".
+/// `on_action` runs on this thread for each hotkey press and each menu pick:
+/// it must return quickly. `check_automatically` is the initial state of its
+/// menu item. A screenshot or short clip hotkey that cannot be registered is
+/// logged: the others still work.
 pub fn run(
     hotkey: &str,
     screenshot: &str,
+    short_clips: &[(&str, u32)],
     check_automatically: bool,
     mut on_action: impl FnMut(Action),
 ) -> Result<(), PlatformError> {
@@ -73,23 +76,30 @@ pub fn run(
             hotkey: hotkey.to_owned(),
             source,
         })?;
-    // LIB-09: not worth failing over, unlike the clip hotkey.
-    let shot = HotKey::from_str(screenshot)
-        .map_err(|source| PlatformError::Hotkey {
-            hotkey: screenshot.to_owned(),
-            source,
-        })
-        .and_then(|key| {
-            manager
-                .register(key)
-                .map(|()| key)
-                .map_err(|source| PlatformError::Register {
-                    hotkey: screenshot.to_owned(),
-                    source,
-                })
-        })
-        .inspect_err(|e| tracing::warn!("{e}"))
-        .ok();
+    // Not worth failing over, unlike the clip hotkey.
+    let optional = |keys: &str| {
+        HotKey::from_str(keys)
+            .map_err(|source| PlatformError::Hotkey {
+                hotkey: keys.to_owned(),
+                source,
+            })
+            .and_then(|key| {
+                manager
+                    .register(key)
+                    .map(|()| key)
+                    .map_err(|source| PlatformError::Register {
+                        hotkey: keys.to_owned(),
+                        source,
+                    })
+            })
+            .inspect_err(|e| tracing::warn!("{e}"))
+            .ok()
+    };
+    let shot = optional(screenshot);
+    let shorts: Vec<(HotKey, &str, u32)> = short_clips
+        .iter()
+        .filter_map(|&(keys, secs)| Some((optional(keys)?, keys, secs)))
+        .collect();
 
     let strings = Strings::system();
     let mut args = FluentArgs::new();
@@ -120,6 +130,9 @@ pub fn run(
         .with_icon(icon()?)
         .build()?;
     tracing::info!("ready: {hotkey} saves a clip, {screenshot} takes a screenshot");
+    for (_, keys, secs) in &shorts {
+        tracing::info!("{keys} saves the last {secs} s");
+    }
 
     // The hotkey and the menu send their events to channels while a message
     // is dispatched; they are read after each one. Their event handlers are
@@ -133,17 +146,22 @@ pub fn run(
             DispatchMessageW(&msg);
         }
         for event in GlobalHotKeyEvent::receiver().try_iter() {
-            if event.id == parsed.id() && event.state == HotKeyState::Pressed {
-                on_action(Action::SaveClip);
-            } else if shot.is_some_and(|shot| event.id == shot.id())
-                && event.state == HotKeyState::Pressed
-            {
+            if event.state != HotKeyState::Pressed {
+                continue;
+            }
+            if event.id == parsed.id() {
+                on_action(Action::SaveClip(None));
+            } else if shot.is_some_and(|shot| event.id == shot.id()) {
                 on_action(Action::Screenshot);
+            } else if let Some(&(_, _, secs)) =
+                shorts.iter().find(|(key, _, _)| event.id == key.id())
+            {
+                on_action(Action::SaveClip(Some(secs)));
             }
         }
         for event in MenuEvent::receiver().try_iter() {
             if event.id == *save.id() {
-                on_action(Action::SaveClip);
+                on_action(Action::SaveClip(None));
             } else if event.id == *take.id() {
                 on_action(Action::Screenshot);
             } else if event.id == *check.id() {

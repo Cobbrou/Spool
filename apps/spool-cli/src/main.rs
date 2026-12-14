@@ -17,7 +17,8 @@ const USAGE: &str = "\
 Usage: spool <command>
 
 Commands:
-  clip      Save the replay buffer as a clip
+  clip [<seconds>]
+            Save the replay buffer as a clip, or only its last seconds
   screenshot
             Save what the capture shows as a PNG
   status    Show what spoold is doing
@@ -91,7 +92,17 @@ fn run(args: &[&str]) -> anyhow::Result<()> {
             return edit(clip, |s| s.remove_tags(tags.iter().copied()));
         }
         ["trim", clip, start, end] => return trim(clip, start, end),
-        ["clip"] => Request::SaveClip,
+        ["clip"] => Request::SaveClip {
+            duration_secs: None,
+        },
+        ["clip", secs] => Request::SaveClip {
+            duration_secs: Some(
+                secs.parse()
+                    .ok()
+                    .filter(|&secs| secs > 0)
+                    .context("`clip` takes a whole number of seconds, from 1")?,
+            ),
+        },
         ["screenshot"] => Request::SaveScreenshot,
         ["status"] => Request::GetStatus,
         ["update", "check"] => Request::CheckUpdate,
