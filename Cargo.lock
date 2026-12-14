@@ -72,7 +72,7 @@ checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
 name = "bench-game"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "anyhow",
  "windows",
@@ -2043,7 +2043,7 @@ dependencies = [
 
 [[package]]
 name = "spike-wgc"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "anyhow",
  "rsmpeg",
@@ -2053,7 +2053,7 @@ dependencies = [
 
 [[package]]
 name = "spool-audio"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "thiserror",
  "tracing",
@@ -2062,11 +2062,11 @@ dependencies = [
 
 [[package]]
 name = "spool-buffer"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 
 [[package]]
 name = "spool-capture"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "spool-gpu",
  "thiserror",
@@ -2076,7 +2076,7 @@ dependencies = [
 
 [[package]]
 name = "spool-cli"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "anyhow",
  "spool-core",
@@ -2086,7 +2086,7 @@ dependencies = [
 
 [[package]]
 name = "spool-core"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "directories",
  "jiff",
@@ -2098,7 +2098,7 @@ dependencies = [
 
 [[package]]
 name = "spool-encode"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "rsmpeg",
  "spool-gpu",
@@ -2109,7 +2109,7 @@ dependencies = [
 
 [[package]]
 name = "spool-gpu"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "thiserror",
  "windows",
@@ -2117,7 +2117,7 @@ dependencies = [
 
 [[package]]
 name = "spool-ipc"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "interprocess",
  "serde",
@@ -2129,7 +2129,7 @@ dependencies = [
 
 [[package]]
 name = "spool-mux"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "rsmpeg",
  "spool-audio",
@@ -2141,7 +2141,7 @@ dependencies = [
 
 [[package]]
 name = "spool-pipeline"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "rsmpeg",
  "spool-audio",
@@ -2156,7 +2156,7 @@ dependencies = [
 
 [[package]]
 name = "spool-platform"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "fluent-bundle",
  "global-hotkey",
@@ -2169,7 +2169,7 @@ dependencies = [
 
 [[package]]
 name = "spool-update"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "reqwest",
  "semver",
@@ -2180,7 +2180,7 @@ dependencies = [
 
 [[package]]
 name = "spoold"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "anyhow",
  "jiff",

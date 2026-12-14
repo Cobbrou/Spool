@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "apps/*", "tools/bench-game", "tools/spike-wgc"]
 
 [workspace.package]
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 edition = "2024"
 # MSRV = latest stable - 2 (ADR-0009). Bump it with each new stable release.
 rust-version = "1.98"
