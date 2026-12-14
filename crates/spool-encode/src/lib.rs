@@ -7,3 +7,4 @@
 pub mod aac;
 #[cfg(target_os = "windows")]
 pub mod ffmpeg;
+pub mod probe;

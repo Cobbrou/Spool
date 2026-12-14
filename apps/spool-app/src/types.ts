@@ -153,3 +153,38 @@ export type UpdateProgress = {
   total: number | null;
 };
 
+export type ProbedDisplay = {
+  name: string;
+  width: number;
+  height: number;
+  refresh_hz: number | null;
+  main: boolean;
+};
+
+export type ProbedAdapter = {
+  index: number;
+  name: string;
+  driver: string | null;
+  dedicated_mb: number;
+  software: boolean;
+  hardware_encoder: string | null;
+  displays: ProbedDisplay[];
+};
+
+export type RecommendedSettings = {
+  adapter: number;
+  encoder: string;
+  hardware: boolean;
+  width: number;
+  height: number;
+  fps: number;
+  quality: 'low' | 'medium' | 'high' | 'ultra' | 'custom';
+  rate_control: 'cbr' | 'vbr' | 'cqp';
+};
+
+export type ProbeReport = {
+  adapters: ProbedAdapter[];
+  software_fallback: boolean;
+  recommended: RecommendedSettings;
+};
+

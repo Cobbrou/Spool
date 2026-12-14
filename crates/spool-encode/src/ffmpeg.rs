@@ -224,6 +224,24 @@ impl H264Encoder {
             })
     }
 
+    /// Probes whether the hardware encoder for `device` can be opened (ENC-09).
+    pub(crate) fn probe_hardware(device: &ID3D11Device) -> Result<&'static str, EncodeError> {
+        let backend = Backend::of(device)?;
+        let probe_settings = Settings {
+            width: 256,
+            height: 144,
+            fps: 30,
+            rate: RateControl::Vbr(1_000_000),
+        };
+        let encoder = Self::open(device, &probe_settings, backend)?;
+        Ok(encoder.name())
+    }
+
+    /// Reports whether the software fallback encoder (`libx264`) is present.
+    pub(crate) fn has_software_encoder() -> bool {
+        AVCodec::find_encoder_by_name(Backend::Software.encoder()).is_some()
+    }
+
     fn open(
         device: &ID3D11Device,
         settings: &Settings,

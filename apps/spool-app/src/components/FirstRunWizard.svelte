@@ -1,8 +1,9 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { getLocaleMode, setLocaleMode, t, type LocaleMode } from '../i18n.svelte';
   import { getThemeMode, setThemeMode } from '../theme.svelte';
-  import type { Config, ThemeMode } from '../types';
+  import type { Config, ProbeReport, ThemeMode } from '../types';
 
   let {
     initialConfig,
@@ -23,6 +24,26 @@
   // ADR-0011: neither answer preselected in the first-run wizard.
   let autoUpdateChoice = $state<'yes' | 'no' | null>(null);
   let saving = $state(false);
+  let probe = $state<ProbeReport | null>(null);
+
+  onMount(async () => {
+    try {
+      const report = await invoke<ProbeReport>('probe_capabilities');
+      probe = report;
+      applyRecommended(report);
+    } catch {
+      // Non-fatal: keep default values if probing fails.
+    }
+  });
+
+  function applyRecommended(report: ProbeReport) {
+    draft.video.adapter = report.recommended.adapter;
+    draft.video.width = report.recommended.width;
+    draft.video.height = report.recommended.height;
+    draft.video.fps = report.recommended.fps;
+    draft.video.quality = report.recommended.quality;
+    draft.video.rate_control = report.recommended.rate_control;
+  }
 
   function setResolution(w: number, h: number) {
     draft.video.width = w;
@@ -64,6 +85,18 @@
       {#if step === 1}
         <h3>{t('wizard-step1-title')}</h3>
         <p class="desc">{t('wizard-step1-desc')}</p>
+
+        {#if probe}
+          {@const gpu = probe.adapters.find((a) => a.index === probe?.recommended.adapter)}
+          <div class="probe-banner">
+            <span>
+              {t('wizard-gpu-detected', {
+                gpu: gpu?.name ?? 'CPU',
+                encoder: probe.recommended.encoder,
+              })}
+            </span>
+          </div>
+        {/if}
 
         <div class="choice-grid">
           <button
@@ -391,6 +424,15 @@
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: 8px;
+  }
+
+  .probe-banner {
+    padding: 8px 12px;
+    border-radius: var(--radius-sm);
+    background: var(--accent-soft);
+    border: 1px solid var(--border-subtle);
+    font-size: 12.5px;
+    color: var(--text-primary);
   }
 
   .modal-footer {

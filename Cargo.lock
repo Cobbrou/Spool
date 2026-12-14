@@ -2214,6 +2214,7 @@ dependencies = [
  "anyhow",
  "jiff",
  "spool-core",
+ "spool-encode",
  "spool-ipc",
  "spool-library",
  "spool-mux",
@@ -2237,6 +2238,8 @@ name = "spool-encode"
 version = "0.1.0-alpha.1"
 dependencies = [
  "rsmpeg",
+ "serde",
+ "spool-core",
  "spool-gpu",
  "thiserror",
  "tracing",

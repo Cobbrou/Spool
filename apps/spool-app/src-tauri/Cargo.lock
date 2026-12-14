@@ -3468,6 +3468,7 @@ dependencies = [
  "serde",
  "serde_json",
  "spool-core",
+ "spool-encode",
  "spool-ipc",
  "spool-library",
  "spool-mux",
@@ -3492,6 +3493,27 @@ dependencies = [
  "thiserror 2.0.21",
  "toml",
  "toml_edit",
+]
+
+[[package]]
+name = "spool-encode"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "rsmpeg",
+ "serde",
+ "spool-core",
+ "spool-gpu",
+ "thiserror 2.0.21",
+ "tracing",
+ "windows 0.101.0",
+]
+
+[[package]]
+name = "spool-gpu"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "thiserror 2.0.21",
+ "windows 0.101.0",
 ]
 
 [[package]]

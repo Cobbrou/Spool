@@ -412,6 +412,19 @@ fn daemon_action(action: String) -> Result<String, String> {
     }
 }
 
+/// Probes local GPUs and available encoders and returns recommended settings
+/// (ENC-09).
+#[tauri::command(async)]
+fn probe_capabilities() -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "windows")]
+    {
+        let report = spool_encode::probe::probe();
+        serde_json::to_value(&report).map_err(|e| e.to_string())
+    }
+    #[cfg(not(target_os = "windows"))]
+    Err("hardware encoder probing works on Windows only so far".into())
+}
+
 fn main() {
     let result = tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -435,7 +448,8 @@ fn main() {
             daemon_action,
             check_update,
             install_update,
-            open_release_notes
+            open_release_notes,
+            probe_capabilities
         ])
         .run(tauri::generate_context!());
     if let Err(e) = result {

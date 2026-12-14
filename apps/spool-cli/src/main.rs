@@ -55,6 +55,7 @@ Commands:
             the keyframe at or before <start>, up to 1 s earlier
   update check
             Ask GitHub whether a newer Spool is out
+  probe     Probe local GPUs and encoders and suggest capture settings
   help      Show this help
   version   Show the versions of spool and spoold";
 
@@ -83,6 +84,7 @@ fn run(args: &[&str]) -> anyhow::Result<()> {
             return Ok(());
         }
         ["logs"] => return logs(),
+        ["probe"] => return probe(),
         ["copy", clip] => return copy(clip),
         ["list", options @ ..] => return list(options),
         ["favorite", clip] => return edit(clip, |s| s.favorite = true),
@@ -324,6 +326,38 @@ fn copy(clip: &str) -> anyhow::Result<()> {
     #[cfg(target_os = "windows")]
     {
         println!("Copied: {}", clip.display());
+        Ok(())
+    }
+}
+
+/// Probes local GPUs and available encoders and prints recommended capture
+/// settings (ENC-09).
+fn probe() -> anyhow::Result<()> {
+    #[cfg(not(target_os = "windows"))]
+    bail!("hardware encoder probing works on Windows only so far");
+    #[cfg(target_os = "windows")]
+    {
+        let report = spool_encode::probe::probe();
+        for adapter in &report.adapters {
+            let enc = adapter.hardware_encoder.as_deref().unwrap_or("none");
+            println!(
+                "GPU {}: {} ({} MB, encoder: {})",
+                adapter.index, adapter.name, adapter.dedicated_mb, enc
+            );
+            for d in &adapter.displays {
+                let main = if d.main { " (main)" } else { "" };
+                let hz = d
+                    .refresh_hz
+                    .map(|h| format!(" @ {h} Hz"))
+                    .unwrap_or_default();
+                println!("  {} {}x{}{}{}", d.name, d.width, d.height, hz, main);
+            }
+        }
+        let rec = &report.recommended;
+        println!(
+            "Recommended: GPU {} ({}), {}x{} @ {} fps, quality {:?}, {:?}",
+            rec.adapter, rec.encoder, rec.width, rec.height, rec.fps, rec.quality, rec.rate_control
+        );
         Ok(())
     }
 }

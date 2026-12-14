@@ -224,4 +224,5 @@ update-modal-progress = { $percent }% ({ $downloaded } / { $total })
 field-update-channel = Update channel
 update-channel-stable = Stable (releases only)
 update-channel-beta = Beta (includes pre-releases)
+wizard-gpu-detected = Detected GPU: { $gpu } ({ $encoder }) — recommended settings pre-selected.
 

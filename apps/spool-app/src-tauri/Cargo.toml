@@ -25,8 +25,9 @@ spool-update = { path = "../../../crates/spool-update" }
 tauri = { version = "2", features = ["protocol-asset"] }
 tauri-plugin-updater = "2"
 
-# FFmpeg for trims (EDT-01), the clipboard (SHR-01): Windows only so far.
+# FFmpeg for trims (EDT-01), encoder probing (ENC-09), clipboard (SHR-01): Windows only so far.
 [target.'cfg(target_os = "windows")'.dependencies]
+spool-encode = { path = "../../../crates/spool-encode" }
 spool-mux = { path = "../../../crates/spool-mux" }
 spool-platform = { path = "../../../crates/spool-platform" }
 
