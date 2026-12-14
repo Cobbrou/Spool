@@ -1054,6 +1054,7 @@ fn clip_sidecar(
             .collect(),
         tags: Vec::new(),
         favorite: false,
+        path: None,
     }
 }
 
@@ -1080,6 +1081,7 @@ fn screenshot_sidecar(
         audio_tracks: Vec::new(),
         tags: Vec::new(),
         favorite: false,
+        path: None,
     }
 }
 

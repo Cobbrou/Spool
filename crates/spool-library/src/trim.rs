@@ -11,7 +11,7 @@ use jiff::Timestamp;
 
 use crate::LibraryError;
 use crate::index::{Clip, Library};
-use crate::sidecar::{Kind, Sidecar, new_id, sidecar_path};
+use crate::sidecar::{Kind, Sidecar, existing_sidecar_path, new_id, remove_sidecars, sidecar_path};
 
 /// Makes a trim of `clip`: `cut(trim)` writes the part kept to the free
 /// path `trim`, `<name>_trim.mp4` next to it, and returns its length. The
@@ -27,11 +27,10 @@ pub fn trim_clip<E: Display>(
         path: clip.to_owned(),
         source,
     })?;
-    let sidecar = sidecar_path(&clip);
-    if !sidecar.exists() {
+    let Some(sidecar_file) = existing_sidecar_path(&clip) else {
         return Err(LibraryError::NoSidecar { clip });
-    }
-    let mut sidecar = Sidecar::read(&sidecar)?;
+    };
+    let mut sidecar = Sidecar::read(&sidecar_file)?;
     let failed = |message: String| LibraryError::Trim {
         clip: clip.clone(),
         message,
@@ -45,13 +44,14 @@ pub fn trim_clip<E: Display>(
     sidecar.id = new_id(now)?;
     sidecar.created_at = now;
     sidecar.duration_ms = u64::try_from(length.as_millis()).unwrap_or(u64::MAX);
+    sidecar.path = Some(path.clone());
     let recorded = sidecar
         .write(&path)
         .and_then(|_| library.map_or(Ok(()), |library| library.add(&path, &sidecar)));
     if let Err(e) = recorded {
         // A trim without its sidecar would be outside the library: the clip
         // it comes from is still there to cut again.
-        let _ = fs::remove_file(sidecar_path(&path));
+        remove_sidecars(&path);
         let _ = fs::remove_file(&path);
         return Err(e);
     }

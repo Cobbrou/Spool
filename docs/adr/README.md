@@ -31,6 +31,7 @@ Every structural decision is recorded in a short ADR: context, decision, consequ
 | [0019](./0019-player.md) | The player: the webview's `<video>`, audio tracks through Chromium's AudioVideoTracks | Accepted |
 | [0020](./0020-lossless-trim.md) | Lossless trim: a new clip cut on the keyframe before the start, written by the window | Accepted |
 | [0021](./0021-game-detection.md) | Game detection: the last known game in the foreground, from the launchers' own lists | Accepted |
+| [0022](./0022-appdata-sidecars.md) | Store local clip sidecars in local app data | Accepted |
 
 ## Writing an ADR
 

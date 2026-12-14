@@ -31,6 +31,12 @@ pub fn library_db() -> Option<PathBuf> {
     BaseDirs::new().map(|d| d.data_local_dir().join(APP).join("library.db"))
 }
 
+/// `%LOCALAPPDATA%\Spool\sidecars`, `~/.local/share/spool/sidecars`:
+/// per-clip JSON sidecars kept out of the user's video folder (ADR-0022).
+pub fn sidecars_dir() -> Option<PathBuf> {
+    BaseDirs::new().map(|d| d.data_local_dir().join(APP).join("sidecars"))
+}
+
 /// `%LOCALAPPDATA%\Spool\cache\thumbnails`, `~/.cache/spool/thumbnails`:
 /// one JPEG per clip (LIB-03), made again when lost.
 pub fn thumbnails_dir() -> Option<PathBuf> {

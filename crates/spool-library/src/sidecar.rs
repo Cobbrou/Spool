@@ -1,6 +1,8 @@
-//! `<clip>.spool.json` (LIB-02): what Spool knows about a clip, next to it
-//! and, with phase 3, uploaded with it. Readers ignore the fields they do not
-//! know, so new fields only need a default; anything else bumps [`SCHEMA`].
+//! Per-clip `.spool.json` sidecars (LIB-02, ADR-0022): what Spool knows about
+//! a clip, stored in local app data (`%LOCALAPPDATA%\Spool\sidecars`) so the
+//! user's video folder holds only video and screenshot files. Readers ignore
+//! fields they do not know, so new fields only need a default; anything else
+//! bumps [`SCHEMA`].
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -8,6 +10,7 @@ use std::path::{Path, PathBuf};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use spool_core::config::write_atomic;
+use spool_core::paths;
 
 use crate::LibraryError;
 
@@ -35,6 +38,10 @@ pub struct Sidecar {
     pub tags: Vec<String>,
     #[serde(default)]
     pub favorite: bool,
+    /// Absolute path to the media file this sidecar describes (ADR-0022),
+    /// allowing `Library::rebuild` to locate clips from appdata sidecars.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,15 +88,73 @@ pub struct AudioTrack {
     pub codec: String,
 }
 
-/// `<folder>/<name>.mp4` → `<folder>/<name>.spool.json`.
-pub fn sidecar_path(clip: &Path) -> PathBuf {
+/// Legacy adjacent sidecar path (`<folder>/<name>.spool.json`, ADR-0016),
+/// still read for backwards compatibility and cleaned up on edit/delete.
+pub fn legacy_sidecar_path(clip: &Path) -> PathBuf {
     clip.with_extension(EXTENSION)
+}
+
+/// Stable FNV-1a 64-bit hash used to map a clip's absolute path to a unique
+/// file name in [`paths::sidecars_dir`].
+fn path_hash(clip: &Path) -> u64 {
+    let abs = std::path::absolute(clip).unwrap_or_else(|_| clip.to_owned());
+    let key = abs.to_string_lossy();
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in key.bytes() {
+        let normalized = if cfg!(target_os = "windows") {
+            byte.to_ascii_lowercase()
+        } else {
+            byte
+        };
+        hash ^= u64::from(normalized);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+/// Sidecar path for `clip` in `%LOCALAPPDATA%\Spool\sidecars` (ADR-0022),
+/// falling back to the legacy adjacent path only if the data dir is unavailable.
+pub fn sidecar_path(clip: &Path) -> PathBuf {
+    let Some(dir) = paths::sidecars_dir() else {
+        return legacy_sidecar_path(clip);
+    };
+    let stem = clip.file_stem().and_then(|s| s.to_str()).unwrap_or("clip");
+    let safe_stem: String = stem
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(48)
+        .collect();
+    dir.join(format!("{:016x}-{safe_stem}.{EXTENSION}", path_hash(clip)))
+}
+
+/// Returns the existing sidecar path for `clip`, checking appdata first and
+/// falling back to the legacy adjacent `.spool.json`.
+pub(crate) fn existing_sidecar_path(clip: &Path) -> Option<PathBuf> {
+    let primary = sidecar_path(clip);
+    if primary.exists() {
+        return Some(primary);
+    }
+    let legacy = legacy_sidecar_path(clip);
+    if legacy.exists() {
+        return Some(legacy);
+    }
+    None
+}
+
+/// Removes both the appdata sidecar and any legacy adjacent `.spool.json`.
+pub(crate) fn remove_sidecars(clip: &Path) {
+    let _ = fs::remove_file(sidecar_path(clip));
+    let _ = fs::remove_file(legacy_sidecar_path(clip));
 }
 
 /// The file a sidecar of this kind describes: `<name>.spool.json` →
 /// `<name>.mp4` or `<name>.png`; `None` if `sidecar` is not one.
-// ponytail: every clip is an MP4; store the file name in the sidecar when
-// manual recordings (BUF-05) write another container.
 pub(crate) fn media_path(sidecar: &Path, kind: Kind) -> Option<PathBuf> {
     let name = sidecar.file_name()?.to_str()?;
     let stem = name.strip_suffix(&format!(".{EXTENSION}"))?;
@@ -97,10 +162,13 @@ pub(crate) fn media_path(sidecar: &Path, kind: Kind) -> Option<PathBuf> {
 }
 
 impl Sidecar {
-    /// Writes the sidecar of `clip`, atomically, and returns its path.
+    /// Writes the sidecar of `clip`, atomically, in `%LOCALAPPDATA%\Spool\sidecars`,
+    /// and returns its path.
     pub fn write(&self, clip: &Path) -> Result<PathBuf, LibraryError> {
         let path = sidecar_path(clip);
-        let json = serde_json::to_string_pretty(self)?;
+        let mut stored = self.clone();
+        stored.path = Some(std::path::absolute(clip).unwrap_or_else(|_| clip.to_owned()));
+        let json = serde_json::to_string_pretty(&stored)?;
         write_atomic(&path, &json).map_err(|source| LibraryError::Write {
             path: path.clone(),
             source,
@@ -151,19 +219,29 @@ impl Sidecar {
 
 /// Applies `change` to the sidecar of `clip` and writes it back, leaving
 /// the index alone: [`Library::edit`](crate::Library::edit) updates both.
+/// Transparently migrates a legacy adjacent `.spool.json` into appdata.
 pub fn edit_sidecar(
     clip: &Path,
     change: impl FnOnce(&mut Sidecar),
 ) -> Result<Sidecar, LibraryError> {
-    let path = sidecar_path(clip);
-    if !path.exists() {
+    let primary = sidecar_path(clip);
+    let legacy = legacy_sidecar_path(clip);
+    let (source_path, migrated) = if primary.exists() {
+        (primary, false)
+    } else if legacy.exists() {
+        (legacy.clone(), true)
+    } else {
         return Err(LibraryError::NoSidecar {
             clip: clip.to_owned(),
         });
-    }
-    let mut sidecar = Sidecar::read(&path)?;
+    };
+    let mut sidecar = Sidecar::read(&source_path)?;
     change(&mut sidecar);
+    sidecar.path = Some(std::path::absolute(clip).unwrap_or_else(|_| clip.to_owned()));
     sidecar.write(clip)?;
+    if migrated {
+        let _ = fs::remove_file(legacy);
+    }
     Ok(sidecar)
 }
 
@@ -218,6 +296,7 @@ pub(crate) mod tests {
             }],
             tags: Vec::new(),
             favorite: false,
+            path: None,
         }
     }
 
@@ -228,18 +307,24 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn round_trips_next_to_its_clip() {
+    fn round_trips_in_appdata_without_touching_video_folder() {
         let dir = temp("round-trip");
         let clip = dir.join("2026-12-12_21-04-33.mp4");
         let path = sample("A").write(&clip).unwrap();
-        assert_eq!(path, dir.join("2026-12-12_21-04-33.spool.json"));
-        assert_eq!(media_path(&path, Kind::Clip), Some(clip));
+        assert!(!legacy_sidecar_path(&clip).exists());
+        assert!(path.exists());
         assert_eq!(
-            media_path(&path, Kind::Screenshot),
+            media_path(&legacy_sidecar_path(&clip), Kind::Clip),
+            Some(clip.clone())
+        );
+        assert_eq!(
+            media_path(&legacy_sidecar_path(&clip), Kind::Screenshot),
             Some(dir.join("2026-12-12_21-04-33.png"))
         );
-        assert_eq!(Sidecar::read(&path).unwrap(), sample("A"));
-        fs::remove_dir_all(&dir).unwrap();
+        let mut expected = sample("A");
+        expected.path = Some(std::path::absolute(&clip).unwrap());
+        assert_eq!(Sidecar::read(&path).unwrap(), expected);
+        let _ = fs::remove_file(&path);
     }
 
     #[test]

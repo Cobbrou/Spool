@@ -14,7 +14,10 @@ use rusqlite_migration::{M, Migrations};
 use tracing::warn;
 
 use crate::LibraryError;
-use crate::sidecar::{Kind, Sidecar, edit_sidecar, fold, media_path, sidecar_path};
+use crate::sidecar::{
+    Kind, Sidecar, edit_sidecar, fold, legacy_sidecar_path, media_path, remove_sidecars,
+    sidecar_path,
+};
 
 /// Append only: an applied migration never changes.
 const MIGRATIONS: &[&str] = &["CREATE TABLE clips (
@@ -208,6 +211,7 @@ impl Library {
         };
         remove_if_present(&abs)?;
         remove_if_present(&sidecar_path(&abs))?;
+        remove_if_present(&legacy_sidecar_path(&abs))?;
         if let (Some(dir), Some(clip_id)) = (thumbnails, id.as_deref()) {
             let _ = remove_if_present(&crate::thumbnail_path(dir, clip_id));
         }
@@ -235,7 +239,7 @@ impl Library {
         drop(stmt);
 
         for (id, path) in &missing {
-            let _ = fs::remove_file(sidecar_path(path));
+            remove_sidecars(path);
             if let Some(dir) = thumbnails {
                 let _ = fs::remove_file(crate::thumbnail_path(dir, id));
             }
@@ -266,11 +270,13 @@ impl Library {
         Ok(sidecar)
     }
 
-    /// Replaces the index with the clips under `folder` that have a sidecar,
+    /// Replaces the index with the clips under `folder` that have a sidecar
+    /// (in `%LOCALAPPDATA%\Spool\sidecars` or legacy adjacent `.spool.json`),
     /// and returns how many. An unreadable sidecar is logged and skipped.
     pub fn rebuild(&mut self, folder: &Path) -> Result<usize, LibraryError> {
-        let mut sidecars = Vec::new();
-        match find_sidecars(folder, &mut sidecars) {
+        let abs_folder = std::path::absolute(folder).unwrap_or_else(|_| folder.to_owned());
+        let mut legacy_sidecars = Vec::new();
+        match find_sidecars(&abs_folder, &mut legacy_sidecars) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => {
                 return Err(LibraryError::Read {
                     path: folder.to_owned(),
@@ -279,10 +285,18 @@ impl Library {
             }
             _ => {}
         }
+        let mut appdata_sidecars = Vec::new();
+        if let Some(dir) = spool_core::paths::sidecars_dir() {
+            let _ = find_sidecars(&dir, &mut appdata_sidecars);
+        }
+
         let db = self.db.transaction()?;
         db.execute("DELETE FROM clips", [])?;
+        let mut seen = std::collections::HashSet::new();
         let mut count = 0;
-        for path in sidecars {
+
+        // First: appdata sidecars (ADR-0022) whose recorded clip lives under `folder`.
+        for path in appdata_sidecars {
             let sidecar = match Sidecar::read(&path) {
                 Ok(sidecar) => sidecar,
                 Err(e) => {
@@ -290,8 +304,27 @@ impl Library {
                     continue;
                 }
             };
-            // The sidecar of a clip deleted by hand describes nothing.
-            if let Some(clip) = media_path(&path, sidecar.kind).filter(|clip| clip.exists()) {
+            let Some(clip) = sidecar.path.as_ref() else {
+                continue;
+            };
+            if clip.starts_with(&abs_folder) && clip.exists() && seen.insert(clip.clone()) {
+                insert(&db, clip, &sidecar)?;
+                count += 1;
+            }
+        }
+
+        // Second: legacy adjacent sidecars still inside `folder` (ADR-0016).
+        for path in legacy_sidecars {
+            let sidecar = match Sidecar::read(&path) {
+                Ok(sidecar) => sidecar,
+                Err(e) => {
+                    warn!("{e}: not in the library");
+                    continue;
+                }
+            };
+            if let Some(clip) = media_path(&path, sidecar.kind).filter(|clip| clip.exists())
+                && seen.insert(clip.clone())
+            {
                 insert(&db, &clip, &sidecar)?;
                 count += 1;
             }
@@ -349,9 +382,12 @@ mod tests {
         // Two clips, one saved twice (same ID), one sidecar whose clip is gone.
         let a = clips.join("Desktop/2026-12/a.mp4");
         let b = clips.join("Game/2026-11/b.mp4");
-        for (clip, id) in [(&a, "A"), (&b, "B"), (&clips.join("gone.mp4"), "C")] {
+        let gone = clips.join("gone.mp4");
+        for (clip, id) in [(&a, "A"), (&b, "B"), (&gone, "C")] {
             sample(id).write(clip).unwrap();
         }
+        fs::create_dir_all(a.parent().unwrap()).unwrap();
+        fs::create_dir_all(b.parent().unwrap()).unwrap();
         fs::write(&a, b"").unwrap();
         fs::write(&b, b"").unwrap();
         // A screenshot (LIB-09): its sidecar leads to a PNG.
@@ -372,6 +408,9 @@ mod tests {
         let library = Library::open(&dir.join("library.db")).unwrap();
         assert_eq!(library.count().unwrap(), 3);
         drop(library);
+        for clip in [&a, &b, &gone, &png] {
+            remove_sidecars(clip);
+        }
         fs::remove_dir_all(&dir).unwrap();
     }
 

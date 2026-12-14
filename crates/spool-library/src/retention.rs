@@ -13,7 +13,7 @@ use tracing::{info, warn};
 
 use crate::LibraryError;
 use crate::index::{Clip, Library, Query, Sort};
-use crate::sidecar::sidecar_path;
+use crate::sidecar::{legacy_sidecar_path, sidecar_path};
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
@@ -106,7 +106,11 @@ fn due(clips: &[Clip], sizes: &[u64], rules: &LocalRetention, now: Timestamp) ->
 
 /// The clip, then its sidecar: a sidecar left alone is skipped by a rebuild.
 fn delete(clip: &Clip) -> Result<(), LibraryError> {
-    for path in [clip.path.clone(), sidecar_path(&clip.path)] {
+    for path in [
+        clip.path.clone(),
+        sidecar_path(&clip.path),
+        legacy_sidecar_path(&clip.path),
+    ] {
         match fs::remove_file(&path) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => {
                 return Err(LibraryError::Write { path, source: e });
