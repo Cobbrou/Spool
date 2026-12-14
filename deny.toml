@@ -28,6 +28,8 @@ allow = [
     "CC0-1.0",
     "Unlicense",
     "Unicode-3.0",
+    # Root CA certificate bundle (webpki-root-certs via reqwest/tauri).
+    "CDLA-Permissive-2.0",
 ]
 unused-allowed-license = "allow"
 confidence-threshold = 0.9
