@@ -1,6 +1,6 @@
 # Roadmap
 
-The roadmap is split into **phases**. Each phase has a clear goal, a list of features (identifiers from [features.md](./features.md)), deliverables and measurable **exit criteria**. We only move to the next phase once the exit criteria are met.
+The roadmap is split into **phases**. Each phase has a clear goal, a list of features (identifiers from [features.md](./features.md)), deliverables and measurable **exit criteria**, which the maintainers can check on their own: once they are met, the phase is released and the next one starts. Checks that need other people or other hardware (GPU vendors we do not own, testers, many games) are listed apart as **field validation**: they are collected from pre-releases while the next phases go on, and every phase's field validation must be met before `v1.0.0` (phase 4).
 
 No dates for now: order and scope matter more than the calendar at this stage.
 
@@ -85,7 +85,7 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 
 **Encoding**
 - [x] ENC-01 — NVENC, zero-copy
-- [x] ENC-02 — AMF (not yet run on an AMD GPU: see the exit criteria)
+- [x] ENC-02 — AMF (not yet run on an AMD GPU: see the field validation)
 - [x] ENC-03 — QSV / oneVPL
 - [x] ENC-04 — x264 software fallback
 - [x] ENC-05 — H.264
@@ -128,8 +128,12 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 
 ### Exit criteria
 - [ ] Budgets in [performance.md](./performance.md) met on the reference setup (FPS impact < 2 % with every frame of a 60 fps clip captured, no duplicates; 60 s save < 1 s).
-- [ ] Tested on NVIDIA, AMD and Intel GPUs.
+- [ ] Tested on NVIDIA and Intel GPUs.
 - [ ] 8 h endurance test with no leak and no corrupted clip.
+- [ ] Works on at least 5 popular games, including 2 with kernel-level anti-cheat.
+
+### Field validation
+- [ ] AMF encoding confirmed on an AMD GPU by a pre-release tester. Until then, the release notes say it is untested; x264 takes over if AMF fails.
 - [ ] Works on at least 10 popular games, including 3 with kernel-level anti-cheat.
 
 ---
@@ -152,8 +156,11 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 ### Exit criteria
 - [ ] A closed UI has no impact on the daemon; an open UI stays smooth with 5,000 clips.
 - [ ] Index rebuild from sidecars tested.
-- [ ] Public beta (`v0.2.0-beta.N` pre-releases on the beta channel) with feedback from at least 20 users.
+- [ ] Public beta published (`v0.2.0-beta.N` pre-releases on the beta channel).
 - [ ] An update from one beta to the next installs from the UI with its signature verified.
+
+### Field validation
+- [ ] Feedback from at least 20 beta users.
 
 ---
 
@@ -194,6 +201,7 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 - [ ] Full hardware test matrix (3 vendors × SDR/HDR × 1–2 displays).
 - [ ] 24 h endurance validated.
 - [ ] Every "Must" item in [features.md](./features.md) for phases 1–4 shipped.
+- [ ] The field validation of phases 1–3 met.
 
 ---
 
