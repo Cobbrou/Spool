@@ -150,6 +150,7 @@ pub fn run(config: Config, path: PathBuf) -> anyhow::Result<()> {
         },
     );
     let _ = commands.send(Command::Quit);
+    spool_platform::close_process_windows("spool-app.exe");
     controller
         .join()
         .map_err(|_| anyhow!("the controller thread panicked"))?;

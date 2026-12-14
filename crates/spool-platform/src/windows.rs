@@ -1,5 +1,6 @@
 //! The tray icon and the global hotkey, on a Win32 message loop.
 
+use std::path::Path;
 use std::str::FromStr;
 use std::sync::mpsc::{self, Receiver, Sender};
 
@@ -9,11 +10,16 @@ use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use thiserror::Error;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{BadIcon, Icon, TrayIconBuilder, TrayIconEvent};
-use windows::Win32::Foundation::{LPARAM, WPARAM};
-use windows::Win32::System::Threading::GetCurrentThreadId;
-use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetMessageW, MSG, PostThreadMessageW, TranslateMessage, WM_APP,
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, WPARAM};
+use windows::Win32::System::Threading::{
+    GetCurrentThreadId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    QueryFullProcessImageNameW,
 };
+use windows::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, EnumWindows, GetMessageW, GetWindowThreadProcessId, MSG, PostMessageW,
+    PostThreadMessageW, TranslateMessage, WM_APP, WM_CLOSE,
+};
+use windows::core::{BOOL, PWSTR};
 
 use crate::i18n::Strings;
 
@@ -403,6 +409,80 @@ pub fn run(
     Ok(())
 }
 
+/// Posts `WM_CLOSE` to every top-level window belonging to a process whose
+/// executable file name matches `exe_name` (case-insensitive), so quitting
+/// Spool from the system tray also closes the `spool-app` window cleanly.
+pub fn close_process_windows(exe_name: &str) {
+    struct Target<'a> {
+        exe_name: &'a str,
+    }
+
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        // SAFETY: `lparam` points to `Target` on the stack of
+        // `close_process_windows` for the entire duration of `EnumWindows`.
+        let target = unsafe { &*(lparam.0 as *const Target<'_>) };
+        let mut pid = 0u32;
+        // SAFETY: `hwnd` is a window handle provided by `EnumWindows` and
+        // `pid` is a valid out-pointer.
+        unsafe {
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        }
+        if pid != 0 && process_matches_exe(pid, target.exe_name) {
+            // SAFETY: posting `WM_CLOSE` with zero parameters is safe for any
+            // top-level window; failures (e.g. already closed) are ignored.
+            unsafe {
+                let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+        }
+        BOOL(1)
+    }
+
+    let target = Target { exe_name };
+    let lparam = LPARAM((&raw const target) as isize);
+    // SAFETY: `enum_proc` is a valid `WNDENUMPROC` and `target` outlives the
+    // synchronous `EnumWindows` call.
+    unsafe {
+        let _ = EnumWindows(Some(enum_proc), lparam);
+    }
+}
+
+fn process_matches_exe(pid: u32, exe_name: &str) -> bool {
+    // SAFETY: `OpenProcess` with `PROCESS_QUERY_LIMITED_INFORMATION` only
+    // queries basic metadata and is closed immediately before returning.
+    let Ok(handle) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else {
+        return false;
+    };
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    // SAFETY: `handle` is valid and `buf` has space for `len` UTF-16 code
+    // units; on success `len` holds the number of written units excluding NUL.
+    let ok = unsafe {
+        QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        )
+        .is_ok()
+    };
+    // SAFETY: `handle` was returned by `OpenProcess` above and is closed once.
+    unsafe {
+        let _ = CloseHandle(handle);
+    }
+    if !ok {
+        return false;
+    }
+    let path = String::from_utf16_lossy(&buf[..len as usize]);
+    path_matches_exe(&path, exe_name)
+}
+
+fn path_matches_exe(image_path: &str, exe_name: &str) -> bool {
+    Path::new(image_path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case(exe_name))
+}
+
 /// A red disc. ponytail: drawn here until Spool has a logo.
 fn icon() -> Result<Icon, BadIcon> {
     const SIZE: u32 = 32;
@@ -482,5 +562,16 @@ mod tests {
         );
 
         registered.unregister_all(&manager);
+    }
+
+    #[test]
+    fn matches_process_executable_name_ignoring_case() {
+        assert!(path_matches_exe(
+            r"C:\Users\alice\AppData\Local\Programs\Spool\spool-app.exe",
+            "spool-app.exe"
+        ));
+        assert!(path_matches_exe(r"D:\Spool\SPOOL-APP.EXE", "spool-app.exe"));
+        assert!(!path_matches_exe(r"C:\Spool\spoold.exe", "spool-app.exe"));
+        assert!(!path_matches_exe("", "spool-app.exe"));
     }
 }
