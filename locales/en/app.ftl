@@ -221,4 +221,7 @@ update-modal-cancel = Cancel
 update-modal-confirm = Verify & install
 update-modal-downloading = Downloading and verifying signature…
 update-modal-progress = { $percent }% ({ $downloaded } / { $total })
+field-update-channel = Update channel
+update-channel-stable = Stable (releases only)
+update-channel-beta = Beta (includes pre-releases)
 

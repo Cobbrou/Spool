@@ -106,6 +106,7 @@ export type Config = {
   };
   updates: {
     check_automatically: boolean;
+    channel: 'stable' | 'beta';
   };
   logs: {
     level: 'error' | 'warn' | 'info' | 'debug' | 'trace';

@@ -250,6 +250,14 @@
             </div>
           </label>
 
+          <label class="field">
+            <span>{t('field-update-channel')}</span>
+            <select bind:value={draft.updates.channel}>
+              <option value="stable">{t('update-channel-stable')}</option>
+              <option value="beta">{t('update-channel-beta')}</option>
+            </select>
+          </label>
+
           <div class="update-card">
             <div class="update-top">
               <div>

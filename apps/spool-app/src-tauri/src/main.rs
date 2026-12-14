@@ -256,12 +256,25 @@ fn daemon_status() -> Option<DaemonInfo> {
     query_daemon()
 }
 
+fn configured_update_channel() -> spool_update::Channel {
+    let channel = paths::config_file()
+        .and_then(|p| Config::load(&p).ok())
+        .map(|c| c.updates.channel)
+        .unwrap_or_default();
+    match channel {
+        spool_core::config::UpdateChannel::Stable => spool_update::Channel::Stable,
+        spool_core::config::UpdateChannel::Beta => spool_update::Channel::Beta,
+    }
+}
+
 /// Checks GitHub Releases for a newer Spool version and evaluates whether
-/// installing right now is safe (UX-12, UX-14, ADR-0011).
+/// installing right now is safe (UX-12, UX-14, UX-15, ADR-0011).
 #[tauri::command(async)]
 fn check_update() -> Result<UpdateCheckResult, String> {
     let current_version = env!("CARGO_PKG_VERSION").to_owned();
-    let update = spool_update::check(&current_version).map_err(|e| e.to_string())?;
+    let channel = configured_update_channel();
+    let update =
+        spool_update::check_channel(&current_version, channel).map_err(|e| e.to_string())?;
     let install_source = InstallSource::current();
     let daemon = query_daemon();
     let blocker = check_install_safety(&InstallContext {
@@ -286,8 +299,8 @@ fn check_update() -> Result<UpdateCheckResult, String> {
 }
 
 /// Downloads, verifies the Ed25519 signature, and installs the available
-/// update through `tauri-plugin-updater` (UX-12, ADR-0011). Refuses to run
-/// while a game is active, a recording is in progress, or when Spool is
+/// update through `tauri-plugin-updater` (UX-12, UX-15, ADR-0011). Refuses to
+/// run while a game is active, a recording is in progress, or when Spool is
 /// managed by a package manager / portable build.
 #[tauri::command]
 async fn install_update(app: AppHandle) -> Result<(), String> {
@@ -302,9 +315,39 @@ async fn install_update(app: AppHandle) -> Result<(), String> {
     })
     .map_err(|e| e.to_string())?;
 
-    let updater = app.updater().map_err(|e| {
-        format!("signed updates are not configured in this build (missing updater public key): {e}")
-    })?;
+    let channel = configured_update_channel();
+    let updater = match channel {
+        spool_update::Channel::Stable => app.updater().map_err(|e| {
+            format!(
+                "signed updates are not configured in this build (missing updater public key): {e}"
+            )
+        })?,
+        spool_update::Channel::Beta => {
+            let current_version = env!("CARGO_PKG_VERSION").to_owned();
+            let resolved = tauri::async_runtime::spawn_blocking(move || {
+                spool_update::check_channel(&current_version, spool_update::Channel::Beta)
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+            let Some(avail) = resolved else {
+                return Err("already up to date".into());
+            };
+            let endpoint = avail
+                .manifest_url
+                .parse()
+                .map_err(|e| format!("invalid manifest URL: {e}"))?;
+            app.updater_builder()
+                .endpoints(vec![endpoint])
+                .map_err(|e| e.to_string())?
+                .build()
+                .map_err(|e| {
+                    format!(
+                        "signed updates are not configured in this build (missing updater public key): {e}"
+                    )
+                })?
+        }
+    };
     let Some(update) = updater.check().await.map_err(|e| e.to_string())? else {
         return Err("already up to date".into());
     };

@@ -135,6 +135,8 @@ at_login = true
 # GitHub, which sees your IP address, as for any download. "Check for
 # updates" in the tray menu, or `spool update check`, checks once.
 check_automatically = false
+# Update channel: "stable" (releases only) or "beta" (includes pre-releases).
+channel = "stable"
 
 [logs]
 # What Spool writes to its logs, one file a day in %LOCALAPPDATA%\Spool\logs

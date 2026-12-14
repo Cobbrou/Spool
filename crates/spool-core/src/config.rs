@@ -286,11 +286,23 @@ pub struct Startup {
     pub at_login: bool,
 }
 
-/// Update check (UX-14, ADR-0011): opt-in.
+/// Update check (UX-14, UX-15, ADR-0011): opt-in.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Updates {
     pub check_automatically: bool,
+    pub channel: UpdateChannel,
+}
+
+/// Update release channel (UX-15, ADR-0011).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UpdateChannel {
+    /// Stable GitHub Releases only.
+    #[default]
+    Stable,
+    /// Stable releases and pre-releases (`-beta.N`, `-rc.N`, etc.).
+    Beta,
 }
 
 /// What spoold writes to its logs.

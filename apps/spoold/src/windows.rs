@@ -109,10 +109,11 @@ pub fn run(config: Config, path: PathBuf) -> anyhow::Result<()> {
         .map_err(|_| anyhow!("the controller thread stopped unexpectedly"))??;
 
     let auto = config.updates.check_automatically;
+    let channel = to_update_channel(config.updates.channel);
     let (updates, update_inbox) = mpsc::channel();
     thread::Builder::new()
         .name("updates".into())
-        .spawn(move || check_updates(&update_inbox, auto))?;
+        .spawn(move || check_updates(&update_inbox, auto, channel))?;
 
     let (ipc, ipc_updates) = (commands.clone(), updates.clone());
     thread::Builder::new().name("ipc".into()).spawn(move || {
@@ -1060,12 +1061,19 @@ fn screenshot_sidecar(
     }
 }
 
-/// The `updates` thread (UX-14, ADR-0011): checks when asked and, if `auto`,
-/// [`FIRST_CHECK`] after start then every [`CHECK_EVERY`]. An automatic
+fn to_update_channel(channel: spool_core::config::UpdateChannel) -> spool_update::Channel {
+    match channel {
+        spool_core::config::UpdateChannel::Stable => spool_update::Channel::Stable,
+        spool_core::config::UpdateChannel::Beta => spool_update::Channel::Beta,
+    }
+}
+
+/// The `updates` thread (UX-14, UX-15, ADR-0011): checks when asked and, if
+/// `auto`, [`FIRST_CHECK`] after start then every [`CHECK_EVERY`]. An automatic
 /// check fails quietly (logged) and notifies each new version once.
 // ponytail: notifies even during a game, where Windows holds the toast in
 // the notification center; wait for the game's end with game detection.
-fn check_updates(inbox: &Receiver<UpdateCommand>, mut auto: bool) {
+fn check_updates(inbox: &Receiver<UpdateCommand>, mut auto: bool, channel: spool_update::Channel) {
     let notifier = Notifier::new(false, false);
     let current = env!("CARGO_PKG_VERSION");
     let mut next = Instant::now() + FIRST_CHECK;
@@ -1083,7 +1091,7 @@ fn check_updates(inbox: &Receiver<UpdateCommand>, mut auto: bool) {
                 next = Instant::now() + FIRST_CHECK;
             }
             Ok(UpdateCommand::Check(reply)) => {
-                let response = match spool_update::check(current) {
+                let response = match spool_update::check_channel(current, channel) {
                     Ok(Some(update)) => Response::UpdateAvailable {
                         version: update.version.to_string(),
                         notes_url: update.notes_url,
@@ -1110,7 +1118,7 @@ fn check_updates(inbox: &Receiver<UpdateCommand>, mut auto: bool) {
             }
             Err(RecvTimeoutError::Timeout) => {
                 next = Instant::now() + CHECK_EVERY;
-                match spool_update::check(current) {
+                match spool_update::check_channel(current, channel) {
                     Ok(Some(update)) if notified.as_ref() != Some(&update.version) => {
                         info!("Spool {} is available", update.version);
                         notifier.update_available(&update.version.to_string(), &update.notes_url);

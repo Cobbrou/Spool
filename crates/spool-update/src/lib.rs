@@ -18,7 +18,23 @@ use thiserror::Error;
 pub const MANIFEST_URL: &str =
     "https://github.com/Cobbrou/Spool/releases/latest/download/latest.json";
 
+/// GitHub REST API listing recent releases (including pre-releases) for the
+/// beta channel (UX-15, ADR-0011).
+pub const RELEASES_API_URL: &str =
+    "https://api.github.com/repos/Cobbrou/Spool/releases?per_page=10";
+
 const RELEASES_URL: &str = "https://github.com/Cobbrou/Spool/releases/tag";
+
+/// Update release channel (UX-15, ADR-0011).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Channel {
+    /// Stable releases only (`releases/latest/download/latest.json`).
+    #[default]
+    Stable,
+    /// Stable releases and pre-releases via the GitHub Releases API.
+    Beta,
+}
 
 #[derive(Debug, Error)]
 pub enum UpdateError {
@@ -43,6 +59,9 @@ pub struct Update {
     pub notes_url: String,
     /// Publication timestamp from the manifest, when present.
     pub pub_date: Option<String>,
+    /// URL of the `latest.json` manifest that describes this update (used by
+    /// the in-app updater when installing from the beta channel).
+    pub manifest_url: String,
 }
 
 /// How Spool was installed on this machine (ADR-0011).
@@ -140,36 +159,114 @@ struct Manifest {
     pub_date: Option<String>,
 }
 
-/// Checks [`MANIFEST_URL`] against `current` (e.g. `CARGO_PKG_VERSION`).
+/// The fields Spool reads from a GitHub Release in the REST API (beta channel).
+#[derive(Deserialize)]
+struct GitHubRelease {
+    tag_name: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    assets: Vec<GitHubAsset>,
+}
+
+#[derive(Deserialize)]
+struct GitHubAsset {
+    name: String,
+    browser_download_url: String,
+}
+
+/// Checks the stable channel ([`MANIFEST_URL`]) against `current` (e.g.
+/// `CARGO_PKG_VERSION`).
 pub fn check(current: &str) -> Result<Option<Update>, UpdateError> {
-    check_at(MANIFEST_URL, current)
+    check_channel(current, Channel::Stable)
+}
+
+/// Checks `channel` against `current` (UX-14, UX-15, ADR-0011).
+pub fn check_channel(current: &str, channel: Channel) -> Result<Option<Update>, UpdateError> {
+    match channel {
+        Channel::Stable => check_at(MANIFEST_URL, current),
+        Channel::Beta => check_beta_at(RELEASES_API_URL, current),
+    }
+}
+
+fn http_client() -> Result<reqwest::blocking::Client, UpdateError> {
+    Ok(reqwest::blocking::Client::builder()
+        .user_agent("Spool")
+        .timeout(Duration::from_secs(30))
+        .build()?)
 }
 
 fn check_at(url: &str, current: &str) -> Result<Option<Update>, UpdateError> {
     let current = parse_version(current)?;
-    let response = reqwest::blocking::Client::builder()
-        .user_agent("Spool")
-        .timeout(Duration::from_secs(30))
-        .build()?
-        .get(url)
-        .send()?;
+    let response = http_client()?.get(url).send()?;
     // No release yet, or one published without its manifest.
     if response.status() == reqwest::StatusCode::NOT_FOUND {
         return Err(UpdateError::NoManifest);
     }
     let manifest = response.error_for_status()?.text()?;
-    newer(&manifest, &current)
+    newer(&manifest, &current, url)
+}
+
+fn check_beta_at(releases_api_url: &str, current: &str) -> Result<Option<Update>, UpdateError> {
+    let current_ver = parse_version(current)?;
+    let client = http_client()?;
+    let response = client
+        .get(releases_api_url)
+        .header("Accept", "application/vnd.github+json")
+        .send()?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Err(UpdateError::NoManifest);
+    }
+    let body = response.error_for_status()?.text()?;
+    let Some(manifest_url) = pick_beta_manifest_url(&body, &current_ver)? else {
+        return Ok(None);
+    };
+    let manifest_resp = client.get(&manifest_url).send()?;
+    if manifest_resp.status() == reqwest::StatusCode::NOT_FOUND {
+        return Err(UpdateError::NoManifest);
+    }
+    let manifest = manifest_resp.error_for_status()?.text()?;
+    newer(&manifest, &current_ver, &manifest_url)
+}
+
+/// Selects the `latest.json` asset URL of the highest non-draft release
+/// (including pre-releases) strictly newer than `current`.
+fn pick_beta_manifest_url(
+    releases_json: &str,
+    current: &Version,
+) -> Result<Option<String>, UpdateError> {
+    let releases: Vec<GitHubRelease> = serde_json::from_str(releases_json)?;
+    let best = releases
+        .into_iter()
+        .filter(|r| !r.draft)
+        .filter_map(|r| {
+            let version = parse_version(&r.tag_name).ok()?;
+            let manifest_url = r
+                .assets
+                .into_iter()
+                .find(|a| a.name == "latest.json")
+                .map(|a| a.browser_download_url)?;
+            Some((version, manifest_url))
+        })
+        .max_by(|(a, _), (b, _)| a.cmp(b));
+
+    Ok(best.and_then(|(ver, url)| (ver > *current).then_some(url)))
 }
 
 /// The update `manifest` offers over `current`, if any: an older or equal
 /// version (a downgrade) is not one.
-fn newer(manifest: &str, current: &Version) -> Result<Option<Update>, UpdateError> {
+fn newer(
+    manifest: &str,
+    current: &Version,
+    manifest_url: &str,
+) -> Result<Option<Update>, UpdateError> {
     let manifest: Manifest = serde_json::from_str(manifest)?;
     let version = parse_version(&manifest.version)?;
     Ok((version > *current).then(|| Update {
         notes_url: format!("{RELEASES_URL}/v{version}"),
         version,
         pub_date: manifest.pub_date,
+        manifest_url: manifest_url.to_owned(),
     }))
 }
 
@@ -200,29 +297,56 @@ mod tests {
         let manifest =
             r#"{"version":"v0.2.0","pub_date":"2026-12-14T20:00:00Z","notes":"…","platforms":{}}"#;
         assert_eq!(
-            newer(manifest, &v("0.1.0")).unwrap(),
+            newer(manifest, &v("0.1.0"), MANIFEST_URL).unwrap(),
             Some(Update {
                 version: v("0.2.0"),
                 notes_url: "https://github.com/Cobbrou/Spool/releases/tag/v0.2.0".into(),
                 pub_date: Some("2026-12-14T20:00:00Z".into()),
+                manifest_url: MANIFEST_URL.into(),
             })
         );
-        assert_eq!(newer(manifest, &v("0.2.0")).unwrap(), None);
-        assert_eq!(newer(manifest, &v("0.3.0-beta.1")).unwrap(), None);
+        assert_eq!(newer(manifest, &v("0.2.0"), MANIFEST_URL).unwrap(), None);
+        assert_eq!(
+            newer(manifest, &v("0.3.0-beta.1"), MANIFEST_URL).unwrap(),
+            None
+        );
         // A beta user is offered the stable release that follows it.
-        assert!(newer(manifest, &v("0.2.0-beta.3")).unwrap().is_some());
+        assert!(
+            newer(manifest, &v("0.2.0-beta.3"), MANIFEST_URL)
+                .unwrap()
+                .is_some()
+        );
     }
 
     #[test]
     fn rejects_invalid_manifests() {
         assert!(matches!(
-            newer("<html>", &v("0.1.0")),
+            newer("<html>", &v("0.1.0"), MANIFEST_URL),
             Err(UpdateError::Manifest(_))
         ));
         assert!(matches!(
-            newer(r#"{"version":"latest"}"#, &v("0.1.0")),
+            newer(r#"{"version":"latest"}"#, &v("0.1.0"), MANIFEST_URL),
             Err(UpdateError::Version { .. })
         ));
+    }
+
+    #[test]
+    fn beta_channel_picks_highest_non_draft_release_with_manifest() {
+        let releases = r#"[
+            {"tag_name":"v0.3.0-beta.2","draft":true,"assets":[{"name":"latest.json","browser_download_url":"https://example.invalid/draft.json"}]},
+            {"tag_name":"v0.2.0-beta.2","draft":false,"assets":[{"name":"latest.json","browser_download_url":"https://example.invalid/beta2.json"}]},
+            {"tag_name":"v0.2.0-beta.3","draft":false,"assets":[{"name":"installer.exe","browser_download_url":"https://example.invalid/inst.exe"}]},
+            {"tag_name":"v0.1.9","draft":false,"assets":[{"name":"latest.json","browser_download_url":"https://example.invalid/019.json"}]}
+        ]"#;
+        assert_eq!(
+            pick_beta_manifest_url(releases, &v("0.1.0")).unwrap(),
+            Some("https://example.invalid/beta2.json".into())
+        );
+        assert_eq!(
+            pick_beta_manifest_url(releases, &v("0.2.0-beta.2")).unwrap(),
+            None
+        );
+        assert_eq!(pick_beta_manifest_url(releases, &v("0.2.0")).unwrap(), None);
     }
 
     #[test]
