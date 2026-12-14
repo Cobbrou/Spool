@@ -76,6 +76,8 @@ pub struct Hotkeys {
     pub save_clip: String,
     /// LIB-09.
     pub screenshot: String,
+    /// Starts or stops a manual recording (BUF-05).
+    pub record: String,
     /// More hotkeys, each saving only the end of the buffer (BUF-03).
     pub short_clips: Vec<ShortClip>,
 }
@@ -315,6 +317,7 @@ impl Default for Hotkeys {
         Self {
             save_clip: "Alt+F10".into(),
             screenshot: "Alt+F11".into(),
+            record: "Alt+F12".into(),
             short_clips: Vec::new(),
         }
     }

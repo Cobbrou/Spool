@@ -2,6 +2,7 @@
 tray-tooltip = Spool: replay buffer on
 tray-save-clip = Save clip ({ $hotkey })
 tray-screenshot = Take a screenshot ({ $hotkey })
+tray-record = Start / stop recording ({ $hotkey })
 tray-quit = Quit Spool
 
 # Notification when a clip is saved, or cannot be.
@@ -11,6 +12,11 @@ clip-failed = Cannot save the clip
 # Notification when a screenshot is saved, or cannot be.
 screenshot-saved = Screenshot saved
 screenshot-failed = Cannot take the screenshot
+
+# Notification when a manual recording starts, stops, or fails.
+recording-started = Recording started
+recording-stopped = Recording saved ({ $seconds } s)
+recording-failed = Recording error
 
 # Update check (tray menu and notifications).
 tray-check-update = Check for updates

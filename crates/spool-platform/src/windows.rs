@@ -46,21 +46,25 @@ pub enum Action {
     SaveClip(Option<u32>),
     /// LIB-09.
     Screenshot,
+    /// Starts or stops a manual recording (BUF-05).
+    ToggleRecording,
     CheckUpdate,
     /// The new state of "Check for updates automatically".
     CheckAutomatically(bool),
 }
 
-/// Shows the tray icon and registers `hotkey` (save a clip), `screenshot`
-/// and `short_clips` (keys, seconds: save the end of the buffer), then runs
-/// the message loop on the calling thread until the user picks "Quit".
-/// `on_action` runs on this thread for each hotkey press and each menu pick:
-/// it must return quickly. `check_automatically` is the initial state of its
-/// menu item. A screenshot or short clip hotkey that cannot be registered is
-/// logged: the others still work.
+/// Shows the tray icon and registers `hotkey` (save a clip), `screenshot`,
+/// `record` (toggle manual recording) and `short_clips` (keys, seconds: save
+/// the end of the buffer), then runs the message loop on the calling thread
+/// until the user picks "Quit". `on_action` runs on this thread for each
+/// hotkey press and each menu pick: it must return quickly.
+/// `check_automatically` is the initial state of its menu item. A screenshot,
+/// record or short clip hotkey that cannot be registered is logged: the
+/// others still work.
 pub fn run(
     hotkey: &str,
     screenshot: &str,
+    record: &str,
     short_clips: &[(&str, u32)],
     check_automatically: bool,
     mut on_action: impl FnMut(Action),
@@ -96,6 +100,7 @@ pub fn run(
             .ok()
     };
     let shot = optional(screenshot);
+    let rec = optional(record);
     let shorts: Vec<(HotKey, &str, u32)> = short_clips
         .iter()
         .filter_map(|&(keys, secs)| Some((optional(keys)?, keys, secs)))
@@ -107,6 +112,8 @@ pub fn run(
     let save = MenuItem::new(strings.get("tray-save-clip", Some(&args)), true, None);
     args.set("hotkey", screenshot);
     let take = MenuItem::new(strings.get("tray-screenshot", Some(&args)), true, None);
+    args.set("hotkey", record);
+    let toggle_rec = MenuItem::new(strings.get("tray-record", Some(&args)), true, None);
     let check = MenuItem::new(strings.get("tray-check-update", None), true, None);
     let auto = CheckMenuItem::new(
         strings.get("tray-check-automatically", None),
@@ -118,6 +125,7 @@ pub fn run(
     let menu = Menu::with_items(&[
         &save,
         &take,
+        &toggle_rec,
         &PredefinedMenuItem::separator(),
         &check,
         &auto,
@@ -129,7 +137,9 @@ pub fn run(
         .with_tooltip(strings.get("tray-tooltip", None))
         .with_icon(icon()?)
         .build()?;
-    tracing::info!("ready: {hotkey} saves a clip, {screenshot} takes a screenshot");
+    tracing::info!(
+        "ready: {hotkey} saves a clip, {screenshot} takes a screenshot, {record} toggles recording"
+    );
     for (_, keys, secs) in &shorts {
         tracing::info!("{keys} saves the last {secs} s");
     }
@@ -153,6 +163,8 @@ pub fn run(
                 on_action(Action::SaveClip(None));
             } else if shot.is_some_and(|shot| event.id == shot.id()) {
                 on_action(Action::Screenshot);
+            } else if rec.is_some_and(|rec| event.id == rec.id()) {
+                on_action(Action::ToggleRecording);
             } else if let Some(&(_, _, secs)) =
                 shorts.iter().find(|(key, _, _)| event.id == key.id())
             {
@@ -164,6 +176,8 @@ pub fn run(
                 on_action(Action::SaveClip(None));
             } else if event.id == *take.id() {
                 on_action(Action::Screenshot);
+            } else if event.id == *toggle_rec.id() {
+                on_action(Action::ToggleRecording);
             } else if event.id == *check.id() {
                 on_action(Action::CheckUpdate);
             } else if event.id == *auto.id() {

@@ -64,6 +64,25 @@ impl Notifier {
         self.notify(w!("SystemHand"), &title, error);
     }
 
+    pub fn recording_started(&self, path: &Path) {
+        let title = self.strings.get("recording-started", None);
+        let file = path.file_name().unwrap_or(path.as_os_str());
+        self.notify(w!("Notification.Default"), &title, &file.to_string_lossy());
+    }
+
+    pub fn recording_stopped(&self, path: &Path, length: Duration) {
+        let mut args = FluentArgs::new();
+        args.set("seconds", length.as_secs_f64().round());
+        let title = self.strings.get("recording-stopped", Some(&args));
+        let file = path.file_name().unwrap_or(path.as_os_str());
+        self.notify(w!("Notification.Default"), &title, &file.to_string_lossy());
+    }
+
+    pub fn recording_failed(&self, error: &str) {
+        let title = self.strings.get("recording-failed", None);
+        self.notify(w!("SystemHand"), &title, error);
+    }
+
     /// Clicking the toast opens `notes_url` in the browser.
     pub fn update_available(&self, version: &str, notes_url: &str) {
         let title = self

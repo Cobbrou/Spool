@@ -20,7 +20,7 @@ use spool_encode::aac::AacEncoder;
 use spool_encode::ffmpeg::{EncodeError, EncodedPacket, H264Encoder};
 use spool_gpu::d3d11::{GpuError, create_device};
 use spool_gpu::screenshot::{Snapshot, snapshot};
-use spool_mux::mp4::{self, MuxError};
+use spool_mux::mp4::{self, FragmentedWriter, MuxError, StreamSpec};
 use thiserror::Error;
 use tracing::{info, warn};
 
@@ -38,6 +38,8 @@ const AUDIO_RETRY: Duration = Duration::from_secs(1);
 const WINDOW_SEARCH: Duration = Duration::from_secs(1);
 /// How often to re-check `pause` while capture is paused for an excluded app.
 const PAUSE_POLL: Duration = Duration::from_millis(50);
+/// Bounded packet queue between the encode threads and `record-mux` (BUF-05).
+const RECORDER_QUEUE: usize = 512;
 
 #[derive(Debug, Error)]
 pub enum PipelineError {
@@ -55,6 +57,10 @@ pub enum PipelineError {
     Empty,
     #[error("nothing to capture yet: the game is not running, or the capture has just started")]
     NothingCaptured,
+    #[error("a recording is already in progress")]
+    AlreadyRecording,
+    #[error("no recording is in progress")]
+    NotRecording,
     #[error("cannot start the {name} thread: {source}")]
     Spawn {
         name: String,
@@ -109,6 +115,31 @@ struct Opened {
     time_base: AVRational,
 }
 
+/// Non-blocking tap that forwards encoded packets to the manual recorder
+/// thread while a recording is active (BUF-05).
+struct RecorderTap {
+    active: AtomicBool,
+    sender: Mutex<Option<SyncSender<(usize, Packet)>>>,
+}
+
+impl RecorderTap {
+    fn new() -> Self {
+        Self {
+            active: AtomicBool::new(false),
+            sender: Mutex::new(None),
+        }
+    }
+
+    fn send(&self, stream: usize, packet: &Packet) {
+        if !self.active.load(Ordering::Relaxed) {
+            return;
+        }
+        if let Some(tx) = lock(&self.sender).as_ref() {
+            let _ = tx.try_send((stream, packet.clone()));
+        }
+    }
+}
+
 /// The running capture → encode → buffer pipeline. Dropping it stops it.
 pub struct Pipeline {
     stop: Arc<AtomicBool>,
@@ -120,6 +151,9 @@ pub struct Pipeline {
     threads: Vec<(String, JoinHandle<Result<(), PipelineError>>)>,
     /// Screenshot requests to the `encode-video` thread (LIB-09).
     shots: Sender<ShotReply>,
+    /// Manual recording tap and muxing thread (BUF-05).
+    tap: Arc<RecorderTap>,
+    recording: Option<JoinHandle<Result<Duration, MuxError>>>,
 }
 
 /// Where the `encode-video` thread answers a screenshot request.
@@ -131,6 +165,7 @@ impl Pipeline {
     pub fn start(config: &Config) -> Result<Self, PipelineError> {
         let origin = qpc_100ns();
         let (shots, shot_requests) = mpsc::channel();
+        let tap = Arc::new(RecorderTap::new());
         let mut pipeline = Self {
             stop: Arc::new(AtomicBool::new(false)),
             skipped: Arc::new(AtomicU64::new(0)),
@@ -140,6 +175,8 @@ impl Pipeline {
             audio: Vec::new(),
             threads: Vec::new(),
             shots,
+            tap,
+            recording: None,
         };
 
         let ticks = rescale(millis(config.buffer), (1, 1000), (1, fps(&config.video)));
@@ -150,6 +187,7 @@ impl Pipeline {
         let opened = pipeline.spawn("encode-video".into(), {
             let (config, buffer) = (config.clone(), Arc::clone(&buffer));
             let stop = Arc::clone(&pipeline.stop);
+            let tap = Arc::clone(&pipeline.tap);
             let counters = Counters {
                 skipped: Arc::clone(&pipeline.skipped),
                 duplicated: Arc::clone(&pipeline.duplicated),
@@ -160,6 +198,7 @@ impl Pipeline {
                     &config,
                     origin,
                     &buffer,
+                    &tap,
                     &stop,
                     &counters,
                     &shot_requests,
@@ -173,15 +212,31 @@ impl Pipeline {
             buffer,
         });
 
-        for &endpoint in &config.audio {
+        for (index, &endpoint) in config.audio.iter().enumerate() {
             let samples = rescale(millis(config.buffer), (1, 1000), (1, 48_000));
             // ponytail: no byte cap, 160 kb/s is ~1.2 MB a minute.
             let buffer = Arc::new(Mutex::new(ReplayBuffer::new(samples, usize::MAX)));
             let name = format!("capture-audio-{}", endpoint.name().replace(' ', "-"));
+            let stream_index = index + 1;
             let opened = pipeline.spawn(name, {
-                let (stop, buffer) = (Arc::clone(&pipeline.stop), Arc::clone(&buffer));
+                let (stop, buffer, tap) = (
+                    Arc::clone(&pipeline.stop),
+                    Arc::clone(&buffer),
+                    Arc::clone(&pipeline.tap),
+                );
                 let bitrate = config.audio_bitrate;
-                move |ready| run_audio(endpoint, origin, bitrate, &buffer, &stop, ready)
+                move |ready| {
+                    run_audio(
+                        endpoint,
+                        origin,
+                        bitrate,
+                        &buffer,
+                        &tap,
+                        stream_index,
+                        &stop,
+                        ready,
+                    )
+                }
             })?;
             pipeline.audio.push(Track {
                 parameters: opened.parameters,
@@ -190,6 +245,59 @@ impl Pipeline {
             });
         }
         Ok(pipeline)
+    }
+
+    /// Starts streaming encoded packets to a crash-safe fragmented MP4 at
+    /// `path` (BUF-05). Returns once the file header is written.
+    pub fn start_recording(&mut self, path: &Path) -> Result<(), PipelineError> {
+        if self.recording.is_some() {
+            return Err(PipelineError::AlreadyRecording);
+        }
+        let video = self.video.as_ref().ok_or(PipelineError::Empty)?;
+        let mut streams = Vec::with_capacity(1 + self.audio.len());
+        let mut time_bases = Vec::with_capacity(1 + self.audio.len());
+        streams.push(StreamSpec {
+            parameters: video.parameters.clone(),
+            time_base: video.time_base,
+        });
+        time_bases.push(video.time_base());
+        for track in &self.audio {
+            streams.push(StreamSpec {
+                parameters: track.parameters.clone(),
+                time_base: track.time_base,
+            });
+            time_bases.push(track.time_base());
+        }
+        let writer = FragmentedWriter::open(path, &streams)?;
+        let (tx, rx) = mpsc::sync_channel(RECORDER_QUEUE);
+        let handle = thread::Builder::new()
+            .name("record-mux".into())
+            .spawn(move || run_recorder(writer, time_bases, rx))
+            .map_err(|source| PipelineError::Spawn {
+                name: "record-mux".into(),
+                source,
+            })?;
+        *lock(&self.tap.sender) = Some(tx);
+        self.tap.active.store(true, Ordering::Relaxed);
+        self.recording = Some(handle);
+        Ok(())
+    }
+
+    /// Stops the active manual recording, finishes the fragmented MP4 and
+    /// returns its duration (BUF-05).
+    pub fn stop_recording(&mut self) -> Result<Duration, PipelineError> {
+        let handle = self.recording.take().ok_or(PipelineError::NotRecording)?;
+        self.tap.active.store(false, Ordering::Relaxed);
+        *lock(&self.tap.sender) = None;
+        let duration = handle
+            .join()
+            .map_err(|_| PipelineError::Thread("record-mux".into()))??;
+        Ok(duration)
+    }
+
+    /// Whether a manual recording is currently in progress.
+    pub fn is_recording(&self) -> bool {
+        self.recording.is_some()
     }
 
     /// Saves the last `length` of every track to the MP4 at `path` (BUF-02),
@@ -282,6 +390,11 @@ impl Pipeline {
     }
 
     fn shutdown(&mut self) -> Result<(), PipelineError> {
+        if self.recording.is_some()
+            && let Err(e) = self.stop_recording()
+        {
+            warn!("manual recording stopped with an error: {e}");
+        }
         self.stop.store(true, Ordering::Relaxed);
         let mut first = Ok(());
         for (name, handle) in self.threads.drain(..) {
@@ -338,10 +451,12 @@ struct Counters {
 
 /// The `encode-video` thread: owns the device's immediate context, so the
 /// capture copy, the NV12 conversion and the encoder all run here.
+#[allow(clippy::too_many_arguments)]
 fn run_video(
     config: &Config,
     origin: i64,
     buffer: &Mutex<ReplayBuffer>,
+    tap: &RecorderTap,
     stop: &AtomicBool,
     counters: &Counters,
     shots: &Receiver<ShotReply>,
@@ -469,7 +584,7 @@ fn run_video(
         }
         // Nothing captured yet: WGC sends the first frame right after start.
         if let Some(texture) = &texture {
-            encoder.encode(texture, pts, &mut |p| push(buffer, &p))?;
+            encoder.encode(texture, pts, &mut |p| push(buffer, tap, 0, &p))?;
             counters.encoded.fetch_add(1, Ordering::Relaxed);
         }
         pts += 1;
@@ -480,11 +595,14 @@ fn run_video(
 /// A `capture-audio-*` thread: WASAPI (MMCSS "Pro Audio") → AAC → buffer.
 /// A lost device (unplugged headset, new default device) is reopened; the
 /// timeline goes on where it stopped, the outage filled with silence.
+#[allow(clippy::too_many_arguments)]
 fn run_audio(
     endpoint: Endpoint,
     origin: i64,
     bitrate: i64,
     buffer: &Mutex<ReplayBuffer>,
+    tap: &RecorderTap,
+    stream_index: usize,
     stop: &AtomicBool,
     ready: &Sender<Opened>,
 ) -> Result<(), PipelineError> {
@@ -523,7 +641,7 @@ fn run_audio(
             if encoded.is_err() {
                 return;
             }
-            let out = &mut |p: EncodedPacket<'_>| push(buffer, &p);
+            let out = &mut |p: EncodedPacket<'_>| push(buffer, tap, stream_index, &p);
             encoded = match samples {
                 Samples::Data(data) => {
                     written += data.len() as i64;
@@ -548,7 +666,12 @@ fn run_audio(
     Ok(())
 }
 
-fn push(buffer: &Mutex<ReplayBuffer>, p: &EncodedPacket<'_>) {
+fn push(
+    buffer: &Mutex<ReplayBuffer>,
+    tap: &RecorderTap,
+    stream_index: usize,
+    p: &EncodedPacket<'_>,
+) {
     // ponytail: one allocation per packet; a slab allocator (architecture
     // §2.3) once endurance tests show fragmentation.
     let packet = Packet {
@@ -558,12 +681,56 @@ fn push(buffer: &Mutex<ReplayBuffer>, p: &EncodedPacket<'_>) {
         keyframe: p.keyframe,
         data: p.data.into(),
     };
+    tap.send(stream_index, &packet);
     lock(buffer).push(packet);
 }
 
+/// The `record-mux` thread: waits for the first video keyframe to anchor
+/// every track's origin on the shared clock, then writes packets straight to
+/// the fragmented MP4 (BUF-05).
+fn run_recorder(
+    mut writer: FragmentedWriter,
+    time_bases: Vec<TimeBase>,
+    rx: Receiver<(usize, Packet)>,
+) -> Result<Duration, MuxError> {
+    let mut origins: Option<Vec<i64>> = None;
+    let mut pending_audio: Vec<(usize, Packet)> = Vec::new();
+    for (stream, packet) in rx {
+        if let Some(origins) = &origins {
+            if packet.pts >= origins[stream] {
+                writer.write_packet(stream, &packet, origins[stream])?;
+            }
+        } else if stream == 0 && packet.keyframe {
+            let video_origin = packet.pts;
+            let video_tb = time_bases[0];
+            let anchored: Vec<i64> = time_bases
+                .iter()
+                .enumerate()
+                .map(|(i, &tb)| {
+                    if i == 0 {
+                        video_origin
+                    } else {
+                        rescale(video_origin, video_tb, tb)
+                    }
+                })
+                .collect();
+            writer.write_packet(0, &packet, anchored[0])?;
+            for (s, ap) in pending_audio.drain(..) {
+                if ap.pts >= anchored[s] {
+                    writer.write_packet(s, &ap, anchored[s])?;
+                }
+            }
+            origins = Some(anchored);
+        } else if stream > 0 && pending_audio.len() < 128 {
+            pending_audio.push((stream, packet));
+        }
+    }
+    writer.finish()
+}
+
 /// A poisoned buffer is still usable: a push either happened or not.
-fn lock(buffer: &Mutex<ReplayBuffer>) -> MutexGuard<'_, ReplayBuffer> {
-    buffer.lock().unwrap_or_else(PoisonError::into_inner)
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn millis(duration: Duration) -> i64 {

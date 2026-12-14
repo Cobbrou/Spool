@@ -20,7 +20,7 @@ use thiserror::Error;
 use tracing::warn;
 
 /// Bumped on any change an older peer cannot read.
-pub const PROTOCOL: u32 = 4;
+pub const PROTOCOL: u32 = 5;
 
 /// The largest message either side accepts.
 const MAX_MESSAGE: usize = 1 << 20;
@@ -39,6 +39,10 @@ pub enum Request {
     },
     /// Saves what the capture shows as a PNG (LIB-09).
     SaveScreenshot,
+    /// Starts a manual recording into a crash-safe fragmented MP4 (BUF-05).
+    StartRecording,
+    /// Stops the active manual recording (BUF-05).
+    StopRecording,
     GetStatus,
     /// Checks GitHub for a newer Spool now (UX-14).
     CheckUpdate,
@@ -57,6 +61,13 @@ pub enum Response {
     },
     ScreenshotSaved {
         path: PathBuf,
+    },
+    RecordingStarted {
+        path: PathBuf,
+    },
+    RecordingStopped {
+        path: PathBuf,
+        duration_ms: u64,
     },
     Status(Status),
     UpdateAvailable {
@@ -85,6 +96,9 @@ pub struct Status {
     /// The game being played (GAME-01).
     #[serde(default)]
     pub game: Option<String>,
+    /// Whether a manual recording is active (BUF-05).
+    #[serde(default)]
+    pub recording: bool,
 }
 
 #[derive(Debug, Error)]
@@ -349,6 +363,7 @@ mod tests {
                     skipped_frames: 0,
                     clips_folder: "clips".into(),
                     game: None,
+                    recording: false,
                 }),
                 _ => Response::Error {
                     message: "no".into(),

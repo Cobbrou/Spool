@@ -21,6 +21,8 @@ Commands:
             Save the replay buffer as a clip, or only its last seconds
   screenshot
             Save what the capture shows as a PNG
+  record start | stop
+            Start or stop a manual recording (crash-safe fragmented MP4)
   status    Show what spoold is doing
   logs      Open the folder of spoold's logs, to attach to a bug report
   list [<option>...]
@@ -104,6 +106,8 @@ fn run(args: &[&str]) -> anyhow::Result<()> {
             ),
         },
         ["screenshot"] => Request::SaveScreenshot,
+        ["record", "start"] => Request::StartRecording,
+        ["record", "stop"] => Request::StopRecording,
         ["status"] => Request::GetStatus,
         ["update", "check"] => Request::CheckUpdate,
         _ => bail!("unknown command `{}`\n\n{USAGE}", args.join(" ")),
@@ -117,6 +121,14 @@ fn run(args: &[&str]) -> anyhow::Result<()> {
             );
         }
         Response::ScreenshotSaved { path } => println!("Screenshot saved: {}", path.display()),
+        Response::RecordingStarted { path } => println!("Recording started: {}", path.display()),
+        Response::RecordingStopped { path, duration_ms } => {
+            println!(
+                "Recording saved: {} ({:.1} s)",
+                path.display(),
+                duration_ms as f64 / 1000.0
+            );
+        }
         Response::Status(status) => {
             let up = status.uptime_secs;
             println!(
@@ -129,6 +141,9 @@ fn run(args: &[&str]) -> anyhow::Result<()> {
             println!("Skipped frames: {}", status.skipped_frames);
             println!("Clips: {}", status.clips_folder.display());
             println!("Game: {}", status.game.as_deref().unwrap_or("none"));
+            if status.recording {
+                println!("Recording: on");
+            }
         }
         Response::UpdateAvailable { version, notes_url } => {
             println!("Spool {version} is available: {notes_url}");

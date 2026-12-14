@@ -37,9 +37,18 @@ const NO_GAME: &str = "Desktop";
 enum Command {
     /// Run a request; send the response if someone waits for it.
     Request(Request, Option<Sender<Response>>),
+    /// Hotkey or tray menu toggled manual recording (BUF-05).
+    ToggleRecording,
     /// The detected game started, changed or ended (BUF-08).
     GameChanged,
     Quit,
+}
+
+/// An in-progress manual recording (BUF-05).
+struct ActiveRecording {
+    path: PathBuf,
+    at: Timestamp,
+    game: Game,
 }
 
 /// What the `updates` thread is asked to do.
@@ -127,6 +136,7 @@ pub fn run(config: Config, path: PathBuf) -> anyhow::Result<()> {
     let result = spool_platform::run(
         &config.hotkeys.save_clip,
         &config.hotkeys.screenshot,
+        &config.hotkeys.record,
         &short_clips,
         auto,
         move |action| match action {
@@ -136,6 +146,9 @@ pub fn run(config: Config, path: PathBuf) -> anyhow::Result<()> {
             }
             Action::Screenshot => {
                 let _ = tray.send(Command::Request(Request::SaveScreenshot, None));
+            }
+            Action::ToggleRecording => {
+                let _ = tray.send(Command::ToggleRecording);
             }
             Action::CheckUpdate => {
                 let _ = updates.send(UpdateCommand::Check(None));
@@ -350,6 +363,7 @@ fn control(
     }
     let counters = tracing::enabled!(Level::DEBUG);
     let mut next_counters = Instant::now() + COUNTERS_EVERY;
+    let mut recording: Option<ActiveRecording> = None;
     loop {
         let poll_game = (only_while_gaming && pipeline.is_some()) || active.profile_game.is_some();
         let timeout = loop_timeout(counters && pipeline.is_some(), poll_game, next_counters);
@@ -360,7 +374,7 @@ fn control(
         let command = match command {
             Ok(command) => command,
             Err(RecvTimeoutError::Timeout) => {
-                if poll_game {
+                if poll_game && recording.is_none() {
                     sync_pipeline(
                         &base_config,
                         &base_folder,
@@ -385,7 +399,11 @@ fn control(
         };
         let (request, reply) = match command {
             Command::GameChanged => {
-                if only_while_gaming || !base_config.games.profiles.is_empty() {
+                // Keep the pipeline untouched while a manual recording runs so
+                // it is never interrupted mid-recording.
+                if recording.is_none()
+                    && (only_while_gaming || !base_config.games.profiles.is_empty())
+                {
                     sync_pipeline(
                         &base_config,
                         &base_folder,
@@ -399,6 +417,14 @@ fn control(
                     );
                 }
                 continue;
+            }
+            Command::ToggleRecording => {
+                let request = if recording.is_some() {
+                    Request::StopRecording
+                } else {
+                    Request::StartRecording
+                };
+                (request, None)
             }
             Command::Quit => break,
             Command::Request(request, reply) => (request, reply),
@@ -474,6 +500,77 @@ fn control(
                     }
                 }
             }
+            Request::StartRecording => {
+                let result = if recording.is_some() {
+                    Err(anyhow!("a recording is already in progress"))
+                } else if let Some(pipeline) = &mut pipeline {
+                    let game = playing(games.as_ref(), &active.pipeline);
+                    let now = ZonedDateTime::now();
+                    let path = paths::clip_path(&active.folder, &game.name, &now, "mp4");
+                    pipeline
+                        .start_recording(&path)
+                        .map_err(anyhow::Error::from)
+                        .map(|()| {
+                            let rec = ActiveRecording {
+                                path: path.clone(),
+                                at: now.timestamp(),
+                                game,
+                            };
+                            recording = Some(rec);
+                            path
+                        })
+                } else {
+                    Err(anyhow!("no game is running"))
+                };
+                match result {
+                    Ok(path) => {
+                        info!("manual recording started: {}", path.display());
+                        notifier.recording_started(&path);
+                        Response::RecordingStarted { path }
+                    }
+                    Err(e) => {
+                        let message = format!("cannot start recording: {e}");
+                        error!("{message}");
+                        notifier.recording_failed(&e.to_string());
+                        Response::Error { message }
+                    }
+                }
+            }
+            Request::StopRecording => {
+                let result = match (recording.take(), &mut pipeline) {
+                    (Some(rec), Some(pipeline)) => match pipeline.stop_recording() {
+                        Ok(length) => Ok((rec, length)),
+                        Err(e) => Err(anyhow::Error::from(e)),
+                    },
+                    (Some(_), None) => Err(anyhow!("the pipeline is not running")),
+                    (None, _) => Err(anyhow!("no recording is in progress")),
+                };
+                match result {
+                    Ok((rec, length)) => {
+                        info!(
+                            "manual recording saved: {} ({:.1} s)",
+                            rec.path.display(),
+                            length.as_secs_f64()
+                        );
+                        record(library.as_ref(), &rec.path, rec.at, |id| {
+                            clip_sidecar(id, &active.pipeline, rec.at, length, rec.game)
+                        });
+                        notifier.recording_stopped(&rec.path, length);
+                        retain(library.as_ref(), retention);
+                        let _ = thumbnails.try_send(());
+                        Response::RecordingStopped {
+                            path: rec.path,
+                            duration_ms: u64::try_from(length.as_millis()).unwrap_or(u64::MAX),
+                        }
+                    }
+                    Err(e) => {
+                        let message = format!("cannot stop recording: {e}");
+                        error!("{message}");
+                        notifier.recording_failed(&e.to_string());
+                        Response::Error { message }
+                    }
+                }
+            }
             Request::GetStatus => Response::Status(Status {
                 uptime_secs: since.elapsed().as_secs(),
                 buffer_secs,
@@ -483,6 +580,7 @@ fn control(
                     .as_ref()
                     .and_then(Detector::current)
                     .map(|game| game.name),
+                recording: recording.is_some(),
             }),
             // Answered by the IPC server and the `updates` thread.
             Request::Hello { .. } | Request::CheckUpdate => Response::Error {
@@ -491,6 +589,21 @@ fn control(
         };
         if let Some(reply) = reply {
             let _ = reply.send(response);
+        }
+    }
+    if let (Some(rec), Some(pipeline)) = (recording.take(), &mut pipeline) {
+        match pipeline.stop_recording() {
+            Ok(length) => {
+                info!(
+                    "manual recording saved on shutdown: {} ({:.1} s)",
+                    rec.path.display(),
+                    length.as_secs_f64()
+                );
+                record(library.as_ref(), &rec.path, rec.at, |id| {
+                    clip_sidecar(id, &active.pipeline, rec.at, length, rec.game)
+                });
+            }
+            Err(e) => warn!("cannot finish recording on shutdown: {e}"),
         }
     }
     if let Some(pipeline) = pipeline {

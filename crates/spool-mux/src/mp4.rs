@@ -265,6 +265,154 @@ fn mux(path: &Path, part: &Path, tracks: &[Track<'_>]) -> Result<(), MuxError> {
     output.write_trailer().map_err(ffmpeg)
 }
 
+/// One stream of a fragmented recording ([`FragmentedWriter`], BUF-05).
+#[derive(Clone, Debug)]
+pub struct StreamSpec {
+    pub parameters: AVCodecParameters,
+    pub time_base: ffi::AVRational,
+}
+
+/// Writes a crash-safe fragmented MP4 (`frag_keyframe+empty_moov+default_base_moof`,
+/// BUF-05) packet by packet. Every GOP flushed on a keyframe is playable even
+/// if the process crashes before [`Self::finish`].
+pub struct FragmentedWriter {
+    path: PathBuf,
+    output: AVFormatContextOutput,
+    in_time_bases: Vec<ffi::AVRational>,
+    out_time_bases: Vec<ffi::AVRational>,
+    video_first: Option<i64>,
+    video_last_end: Option<i64>,
+    packet: AVPacket,
+}
+
+impl FragmentedWriter {
+    /// Opens `path` and writes the empty `moov` header immediately so I/O
+    /// errors fail up front.
+    pub fn open(path: &Path, streams: &[StreamSpec]) -> Result<Self, MuxError> {
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir).map_err(|source| MuxError::Io {
+                path: path.to_owned(),
+                source,
+            })?;
+        }
+        let ffmpeg = |source| MuxError::Ffmpeg {
+            path: path.to_owned(),
+            source,
+        };
+        let name = path
+            .to_str()
+            .and_then(|s| CString::new(s).ok())
+            .ok_or_else(|| MuxError::Path(path.to_owned()))?;
+        let mut output = AVFormatContextOutput::builder()
+            .format_name(c"mp4")
+            .filename(&name)
+            .build()
+            .map_err(ffmpeg)?;
+        for spec in streams {
+            let mut stream = output.new_stream();
+            stream.set_codecpar(spec.parameters.clone());
+            stream.set_time_base(spec.time_base);
+        }
+        let mut options = Some(AVDictionary::new(
+            c"movflags",
+            c"frag_keyframe+empty_moov+default_base_moof",
+            0,
+        ));
+        output.write_header(&mut options).map_err(ffmpeg)?;
+        let in_time_bases = streams.iter().map(|s| s.time_base).collect();
+        let out_time_bases = output.streams().iter().map(|s| s.time_base).collect();
+        Ok(Self {
+            path: path.to_owned(),
+            output,
+            in_time_bases,
+            out_time_bases,
+            video_first: None,
+            video_last_end: None,
+            packet: AVPacket::new(),
+        })
+    }
+
+    /// Writes one packet of `stream_index`, rebased from `origin` (in the
+    /// stream's input time base). Stream 0 is video.
+    pub fn write_packet(
+        &mut self,
+        stream_index: usize,
+        p: &Packet,
+        origin: i64,
+    ) -> Result<(), MuxError> {
+        let size =
+            i32::try_from(p.data.len()).map_err(|_| MuxError::Oversized(self.path.clone()))?;
+        let pts = p.pts - origin;
+        let dts = p.dts - origin;
+        let flush = stream_index == 0 && p.keyframe && self.video_first.is_some();
+        if stream_index == 0 {
+            self.video_first.get_or_insert(pts);
+            self.video_last_end = Some(pts + p.duration.max(1));
+        }
+        self.packet.set_pts(pts);
+        self.packet.set_dts(dts);
+        self.packet.set_duration(p.duration);
+        self.packet.set_flags(if p.keyframe {
+            ffi::AV_PKT_FLAG_KEY as i32
+        } else {
+            0
+        });
+        self.packet.set_stream_index(stream_index as i32);
+        self.packet.rescale_ts(
+            self.in_time_bases[stream_index],
+            self.out_time_bases[stream_index],
+        );
+        // SAFETY: the packet borrows `p.data` only for the duration of
+        // `interleaved_write_frame`, which copies non-refcounted data (`buf`
+        // is null) and never frees it. Both fields are cleared before return.
+        let written = unsafe {
+            let raw = self.packet.as_mut_ptr();
+            (*raw).data = p.data.as_ptr().cast_mut();
+            (*raw).size = size;
+            let written = self.output.interleaved_write_frame(&mut self.packet);
+            (*raw).data = std::ptr::null_mut();
+            (*raw).size = 0;
+            if written.is_ok() && flush {
+                let pb = (*self.output.as_mut_ptr()).pb;
+                if !pb.is_null() {
+                    ffi::avio_flush(pb);
+                }
+            }
+            written
+        };
+        written.map_err(|source| MuxError::Ffmpeg {
+            path: self.path.clone(),
+            source,
+        })
+    }
+
+    /// Writes the final fragment and trailer, `fsync`s the file, and returns
+    /// the recorded video duration. Removes the file if no video was written.
+    pub fn finish(mut self) -> Result<Duration, MuxError> {
+        let (Some(first), Some(last_end)) = (self.video_first, self.video_last_end) else {
+            drop(self.output);
+            let _ = fs::remove_file(&self.path);
+            return Err(MuxError::Empty(self.path));
+        };
+        self.output
+            .write_trailer()
+            .map_err(|source| MuxError::Ffmpeg {
+                path: self.path.clone(),
+                source,
+            })?;
+        drop(self.output);
+        OpenOptions::new()
+            .write(true)
+            .open(&self.path)
+            .and_then(|file| file.sync_all())
+            .map_err(|source| MuxError::Io {
+                path: self.path.clone(),
+                source,
+            })?;
+        Ok(at(last_end - first, self.in_time_bases[0]))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use rsmpeg::avcodec::{AVCodec, AVCodecContext};
@@ -549,5 +697,82 @@ mod tests {
         .unwrap_err();
         assert!(matches!(error, MuxError::Ffmpeg { .. }), "{error}");
         assert!(!dir.exists());
+    }
+
+    #[test]
+    fn fragmented_recording_is_playable_with_and_without_trailer() {
+        let (video, audio) = (video(), audio());
+        let video_packets = video.buffer.clip(i64::from(FPS * SECONDS));
+        let audio_packets = audio.buffer.since(0);
+        let dir = std::env::temp_dir().join(format!("spool-mux-frag-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let streams = [
+            StreamSpec {
+                parameters: video.parameters.clone(),
+                time_base: video.time_base,
+            },
+            StreamSpec {
+                parameters: audio.parameters.clone(),
+                time_base: audio.time_base,
+            },
+        ];
+
+        // Clean finish: full duration and all packets readable.
+        let clean = dir.join("clean.mp4");
+        let mut writer = FragmentedWriter::open(&clean, &streams).unwrap();
+        for p in &video_packets {
+            writer.write_packet(0, p, 0).unwrap();
+        }
+        for p in &audio_packets {
+            if p.pts >= 0 {
+                writer.write_packet(1, p, 0).unwrap();
+            }
+        }
+        let duration = writer.finish().unwrap();
+        assert_eq!(duration, Duration::from_secs(SECONDS as u64));
+        let mut input =
+            AVFormatContextInput::open(&CString::new(clean.to_str().unwrap()).unwrap()).unwrap();
+        let mut video_count = 0;
+        let mut audio_count = 0;
+        while let Some(p) = input.read_packet().unwrap() {
+            if p.stream_index == 0 {
+                video_count += 1;
+            } else {
+                audio_count += 1;
+            }
+        }
+        drop(input);
+        assert_eq!(video_count, video_packets.len());
+        assert!(audio_count > 0);
+
+        // Crash simulation: write interleaved video + audio for 3 GOPs, then
+        // drop the writer without calling finish().
+        let crashed = dir.join("crashed.mp4");
+        let mut writer = FragmentedWriter::open(&crashed, &streams).unwrap();
+        let mut audio_iter = audio_packets.iter().filter(|p| p.pts >= 0).peekable();
+        for vp in &video_packets {
+            let v_audio_pts = rescale(vp.pts, video.time_base, audio.time_base);
+            while let Some(ap) = audio_iter.next_if(|ap| ap.pts <= v_audio_pts) {
+                writer.write_packet(1, ap, 0).unwrap();
+            }
+            writer.write_packet(0, vp, 0).unwrap();
+        }
+        drop(writer);
+        let mut input =
+            AVFormatContextInput::open(&CString::new(crashed.to_str().unwrap()).unwrap()).unwrap();
+        let mut recovered = 0;
+        while let Some(p) = input.read_packet().unwrap() {
+            if p.stream_index == 0 {
+                recovered += 1;
+            }
+        }
+        drop(input);
+        // At least the first two 1-second GOPs were flushed on keyframes before the drop.
+        assert!(
+            recovered >= (FPS * 2) as usize,
+            "recovered {recovered} frames"
+        );
+
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

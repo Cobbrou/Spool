@@ -8,6 +8,9 @@ save_clip = "Alt+F10"
 # Saves what the capture shows as a PNG next to the clips, at the size it is
 # captured.
 screenshot = "Alt+F11"
+# Starts or stops a full manual recording, written as a crash-safe fragmented
+# MP4 next to the clips.
+record = "Alt+F12"
 # More hotkeys, each saving only the last secs seconds of the buffer, from 1
 # to length_secs below: e.g. with length_secs = 120, save_clip saves 2 min
 # and this Alt+F9 the last 30 s:
