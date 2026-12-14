@@ -19,6 +19,7 @@
     ConfigState,
     DaemonInfo,
     FilterKind,
+    GameArtworkInfo,
     Item,
     SortOption,
     ToastMessage,
@@ -28,6 +29,7 @@
   type View = 'library' | 'settings';
 
   let items = $state<Item[]>([]);
+  let gameArtwork = $state<Record<string, GameArtworkInfo>>({});
   let error = $state<string | null>(null);
   let open = $state<Item | null>(null);
   let view = $state<View>('library');
@@ -86,12 +88,30 @@
     try {
       items = await invoke<Item[]>('clips');
       error = null;
+      void loadGameArtwork(items);
       if (open) {
         const refreshed = items.find((i) => i.id === open?.id);
         if (refreshed) open = refreshed;
       }
     } catch (e) {
       error = String(e);
+    }
+  }
+
+  async function loadGameArtwork(list: Item[]) {
+    const byName = new Map<string, number | null>();
+    for (const item of list) {
+      const name = item.game.name;
+      if (!byName.has(name) || (byName.get(name) === null && item.game.steam_app_id != null)) {
+        byName.set(name, item.game.steam_app_id ?? null);
+      }
+    }
+    if (byName.size === 0) return;
+    try {
+      const query = [...byName.entries()].map(([name, steam_app_id]) => ({ name, steam_app_id }));
+      gameArtwork = await invoke<Record<string, GameArtworkInfo>>('game_artwork', { games: query });
+    } catch {
+      // Non-fatal: UI falls back to initials badges.
     }
   }
 
@@ -235,6 +255,7 @@
       {screenshotCount}
       {favoriteCount}
       {games}
+      {gameArtwork}
       {tags}
       {daemon}
       {busyAction}
@@ -288,6 +309,7 @@
           {kind}
           {favoritesOnly}
           {selectedGame}
+          selectedGameArtwork={selectedGame ? (gameArtwork[selectedGame] ?? null) : null}
           {selectedTag}
           bind:searchInput
           onSearchChange={(v) => (search = v)}

@@ -3,7 +3,7 @@
 
 use std::cell::RefCell;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -34,11 +34,16 @@ use crate::{Catalog, Game, Installed, Rules, epic_games, steam_games};
 // shows in the measurements.
 const RESCAN_AFTER: Duration = Duration::from_secs(60);
 
+/// The Steam installation directory from the Windows registry, if installed.
+pub fn steam_dir() -> Option<PathBuf> {
+    text(HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath").map(PathBuf::from)
+}
+
 /// The games installed by Steam, Epic, GOG and Battle.net.
 pub fn installed_games() -> Vec<Installed> {
     let mut games = Vec::new();
-    if let Some(steam) = text(HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath") {
-        games.extend(steam_games(Path::new(&steam)));
+    if let Some(steam) = steam_dir() {
+        games.extend(steam_games(&steam));
     }
     if let Some(data) = std::env::var_os("ProgramData") {
         let manifests = PathBuf::from(data).join(r"Epic\EpicGamesLauncher\Data\Manifests");

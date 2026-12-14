@@ -1,8 +1,9 @@
 <script lang="ts">
+  import { convertFileSrc } from '@tauri-apps/api/core';
   import { getLocaleMode, setLocaleMode, t, type LocaleMode } from '../i18n.svelte';
   import type { FacetCount } from '../lib/filter';
   import { getThemeMode, setThemeMode } from '../theme.svelte';
-  import type { DaemonInfo, FilterKind, ThemeMode } from '../types';
+  import type { DaemonInfo, FilterKind, GameArtworkInfo, ThemeMode } from '../types';
 
   type View = 'library' | 'settings';
 
@@ -17,6 +18,7 @@
     screenshotCount,
     favoriteCount,
     games,
+    gameArtwork = {},
     tags,
     daemon,
     busyAction,
@@ -38,6 +40,7 @@
     screenshotCount: number;
     favoriteCount: number;
     games: FacetCount[];
+    gameArtwork?: Record<string, GameArtworkInfo>;
     tags: FacetCount[];
     daemon: DaemonInfo | null;
     busyAction: string | null;
@@ -169,12 +172,20 @@
       <div class="nav-group">
         <span class="group-label">{t('nav-games')}</span>
         {#each games as game (game.name)}
+          {@const art = gameArtwork[game.name]}
           <button
             class="nav-item"
             class:active={view === 'library' && selectedGame?.toLowerCase() === game.name.toLowerCase()}
             onclick={() => onSelectGame(selectedGame?.toLowerCase() === game.name.toLowerCase() ? null : game.name)}
           >
-            <span class="truncate">{game.name}</span>
+            <span class="game-label">
+              {#if art?.icon}
+                <img class="game-icon" src={convertFileSrc(art.icon)} alt="" loading="lazy" />
+              {:else}
+                <span class="game-monogram" aria-hidden="true">{game.name.slice(0, 2).toUpperCase()}</span>
+              {/if}
+              <span class="truncate">{game.name}</span>
+            </span>
             <span class="count">{game.count}</span>
           </button>
         {/each}
@@ -385,6 +396,35 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .game-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .game-icon {
+    width: 18px;
+    height: 18px;
+    border-radius: 4px;
+    object-fit: cover;
+    flex-shrink: 0;
+  }
+
+  .game-monogram {
+    width: 18px;
+    height: 18px;
+    border-radius: 4px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-secondary);
+    font-size: 9px;
+    font-weight: 700;
+    display: inline-grid;
+    place-items: center;
+    flex-shrink: 0;
   }
 
   .count {

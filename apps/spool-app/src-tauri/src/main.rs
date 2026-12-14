@@ -11,12 +11,12 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use spool_core::config::Config;
 use spool_core::paths;
 use spool_ipc::{Client, Request, Response, Status};
@@ -425,12 +425,69 @@ fn probe_capabilities() -> Result<serde_json::Value, String> {
     Err("hardware encoder probing works on Windows only so far".into())
 }
 
+/// Query for local game artwork (GAME-04).
+#[derive(Deserialize)]
+struct GameArtworkQuery {
+    name: String,
+    steam_app_id: Option<u32>,
+}
+
+/// Resolved local artwork paths for one game (GAME-04).
+#[derive(Serialize)]
+struct GameArtworkInfo {
+    icon: Option<PathBuf>,
+    cover: Option<PathBuf>,
+    header: Option<PathBuf>,
+}
+
+/// Resolves local icons and cover art for the given games from Steam's local
+/// library cache and Spool's local game cache (GAME-04, zero network calls).
+#[tauri::command]
+fn game_artwork(games: Vec<GameArtworkQuery>) -> HashMap<String, GameArtworkInfo> {
+    #[cfg(target_os = "windows")]
+    let steam = spool_games::steam_dir();
+    #[cfg(not(target_os = "windows"))]
+    let steam: Option<PathBuf> = None;
+    let custom = paths::games_cache_dir();
+
+    let mut out = HashMap::with_capacity(games.len());
+    for g in games {
+        let art = spool_games::resolve_artwork(
+            &g.name,
+            g.steam_app_id,
+            steam.as_deref(),
+            custom.as_deref(),
+        );
+        if !art.is_empty() {
+            out.insert(
+                g.name,
+                GameArtworkInfo {
+                    icon: art.icon,
+                    cover: art.cover,
+                    header: art.header,
+                },
+            );
+        }
+    }
+    out
+}
+
 fn main() {
     let result = tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             if let Some(dir) = paths::thumbnails_dir() {
                 app.asset_protocol_scope().allow_directory(&dir, false)?;
+            }
+            if let Some(dir) = paths::games_cache_dir() {
+                let _ = app.asset_protocol_scope().allow_directory(&dir, true);
+            }
+            #[cfg(target_os = "windows")]
+            if let Some(steam) = spool_games::steam_dir() {
+                let cache = steam.join("appcache").join("librarycache");
+                if cache.is_dir() {
+                    let _ = app.asset_protocol_scope().allow_directory(&cache, true);
+                }
             }
             Ok(())
         })
@@ -449,7 +506,8 @@ fn main() {
             check_update,
             install_update,
             open_release_notes,
-            probe_capabilities
+            probe_capabilities,
+            game_artwork
         ])
         .run(tauri::generate_context!());
     if let Err(e) = result {

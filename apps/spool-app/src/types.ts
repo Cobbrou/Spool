@@ -189,3 +189,9 @@ export type ProbeReport = {
   recommended: RecommendedSettings;
 };
 
+export type GameArtworkInfo = {
+  icon: string | null;
+  cover: string | null;
+  header: string | null;
+};
+

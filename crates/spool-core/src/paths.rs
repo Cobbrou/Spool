@@ -34,14 +34,33 @@ pub fn library_db() -> Option<PathBuf> {
 /// `%LOCALAPPDATA%\Spool\cache\thumbnails`, `~/.cache/spool/thumbnails`:
 /// one JPEG per clip (LIB-03), made again when lost.
 pub fn thumbnails_dir() -> Option<PathBuf> {
+    cache_root().map(|c| c.join("thumbnails"))
+}
+
+/// `%LOCALAPPDATA%\Spool\cache\games`, `~/.cache/spool/games`:
+/// local game icons and cover art overrides (GAME-04).
+pub fn games_cache_dir() -> Option<PathBuf> {
+    cache_root().map(|c| c.join("games"))
+}
+
+/// `%LOCALAPPDATA%\Spool\crashes`, `~/.local/state/spool/crashes`:
+/// local crash reports and minidumps kept on disk until the user shares them
+/// (PRV-05).
+pub fn crashes_dir() -> Option<PathBuf> {
+    BaseDirs::new().map(|d| {
+        let base = d.state_dir().unwrap_or(d.data_local_dir());
+        base.join(APP).join("crashes")
+    })
+}
+
+fn cache_root() -> Option<PathBuf> {
     BaseDirs::new().map(|d| {
         // Windows has no cache folder of its own: `cache_dir` is LocalAppData.
-        let cache = if cfg!(target_os = "windows") {
+        if cfg!(target_os = "windows") {
             d.data_local_dir().join(APP).join("cache")
         } else {
             d.cache_dir().join(APP)
-        };
-        cache.join("thumbnails")
+        }
     })
 }
 

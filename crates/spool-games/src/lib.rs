@@ -5,14 +5,16 @@
 //! path is read from another process (ADR-0006).
 
 mod launchers;
+pub mod metadata;
 #[cfg(target_os = "windows")]
 mod windows;
 
 use std::path::{Path, PathBuf};
 
 pub use launchers::{epic_games, steam_games};
+pub use metadata::{GameArtwork, find_custom_artwork, find_steam_artwork, resolve_artwork};
 #[cfg(target_os = "windows")]
-pub use windows::{Detector, installed_games};
+pub use windows::{Detector, installed_games, steam_dir};
 
 /// A detected game.
 #[derive(Clone, Debug, PartialEq, Eq)]

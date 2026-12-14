@@ -2,7 +2,7 @@
   import { convertFileSrc } from '@tauri-apps/api/core';
   import { clock } from '../format';
   import { currentLang, t } from '../i18n.svelte';
-  import type { FilterKind, Item, SortOption } from '../types';
+  import type { FilterKind, GameArtworkInfo, Item, SortOption } from '../types';
 
   let {
     items,
@@ -13,6 +13,7 @@
     kind,
     favoritesOnly,
     selectedGame,
+    selectedGameArtwork = null,
     selectedTag,
     searchInput = $bindable<HTMLInputElement | undefined>(undefined),
     onSearchChange,
@@ -31,6 +32,7 @@
     kind: FilterKind;
     favoritesOnly: boolean;
     selectedGame: string | null;
+    selectedGameArtwork?: GameArtworkInfo | null;
     selectedTag: string | null;
     searchInput?: HTMLInputElement;
     onSearchChange: (value: string) => void;
@@ -122,6 +124,22 @@
   {/if}
 
   <div class="content">
+    {#if selectedGame && (selectedGameArtwork?.header || selectedGameArtwork?.cover)}
+      <div class="game-banner">
+        {#if selectedGameArtwork.header}
+          <img class="game-banner-bg" src={convertFileSrc(selectedGameArtwork.header)} alt="" />
+        {/if}
+        <div class="game-banner-inner">
+          {#if selectedGameArtwork.cover}
+            <img class="game-cover" src={convertFileSrc(selectedGameArtwork.cover)} alt={selectedGame} />
+          {/if}
+          <div class="game-banner-meta">
+            <h2>{selectedGame}</h2>
+            <span class="game-banner-count">{t('library-count', { count: items.length })}</span>
+          </div>
+        </div>
+      </div>
+    {/if}
     {#if error}
       <div class="state-box" role="alert">
         <p class="state-title">{t('library-error', { error })}</p>
@@ -306,6 +324,57 @@
     flex: 1;
     overflow-y: auto;
     padding: 18px 20px 28px;
+  }
+
+  .game-banner {
+    position: relative;
+    overflow: hidden;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-surface);
+    margin-bottom: 18px;
+    min-height: 112px;
+    display: flex;
+    align-items: center;
+  }
+
+  .game-banner-bg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    opacity: 0.28;
+    filter: blur(2px);
+    pointer-events: none;
+  }
+
+  .game-banner-inner {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    padding: 14px 18px;
+  }
+
+  .game-cover {
+    width: 58px;
+    height: 86px;
+    object-fit: cover;
+    border-radius: var(--radius-sm);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+    flex-shrink: 0;
+  }
+
+  .game-banner-meta h2 {
+    margin: 0 0 4px;
+    font-size: 20px;
+    font-weight: 700;
+  }
+
+  .game-banner-count {
+    font-size: 13px;
+    color: var(--text-secondary);
   }
 
   .grid {
