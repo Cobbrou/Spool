@@ -99,7 +99,7 @@ jobs:
               echo "**Full changelog**: https://github.com/${GITHUB_REPOSITORY}/compare/${previous}...${TAG}"
             fi
             echo
-            echo "Spool is free software under the GPL-3.0-or-later license; the source archives below contain the complete corresponding source code of this release."
+            echo "Spool is free software under the GPL-3.0-or-later license; the source archives below contain the complete corresponding source code of this release, and the ffmpeg-*-source.tar file that of the FFmpeg libraries it ships."
           } >> notes.md
 
           cat notes.md >> "$GITHUB_STEP_SUMMARY"
@@ -123,8 +123,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
 
+      # And its source, which every release attaches (GPL, ADR-0015).
       - name: Fetch FFmpeg
-        run: ./tools/fetch-ffmpeg.ps1
+        run: ./tools/fetch-ffmpeg.ps1 -Source dist
+        env:
+          GH_TOKEN: ${{ github.token }}
 
       - name: Build spoold and spool
         run: cargo build --release --locked -p spoold -p spool-cli
@@ -147,7 +150,6 @@ jobs:
           }
           $version = $env:TAG.Substring(1)
           $installer = "Spool_${version}_x64-setup.exe"
-          New-Item -ItemType Directory dist | Out-Null
           Move-Item "target\release\$installer" dist
           npx --yes "@tauri-apps/cli@$env:TAURI_CLI_VERSION" signer sign "dist\$installer"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

@@ -68,14 +68,15 @@ Section
   Delete "$INSTDIR\*.dll"
   File "${BIN}\spoold.exe"
   File "${BIN}\spool.exe"
-  ; The libraries spoold loads, and theirs: avcodec needs swresample.
+  ; The libraries spoold loads (ADR-0015).
   File "${FFMPEG}\bin\avcodec-*.dll"
   File "${FFMPEG}\bin\avformat-*.dll"
   File "${FFMPEG}\bin\avutil-*.dll"
-  File "${FFMPEG}\bin\swresample-*.dll"
   SetOutPath "$INSTDIR\licenses"
   File /oname=Spool.txt "${ROOT}\LICENSE"
-  File /oname=FFmpeg.txt "${FFMPEG}\LICENSE.txt"
+  ; FFmpeg's licenses, and where its source is.
+  SetOutPath "$INSTDIR\licenses\FFmpeg"
+  File "${FFMPEG}\licenses\*"
 
   WriteUninstaller "$INSTDIR\uninstall.exe"
   CreateShortcut "$SMPROGRAMS\Spool.lnk" "$INSTDIR\spoold.exe"
