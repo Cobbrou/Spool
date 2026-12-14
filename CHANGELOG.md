@@ -4,6 +4,42 @@ All notable changes to Spool are documented in this file. It is generated
 from commit messages by [git-cliff](https://git-cliff.org/); versions follow
 [Semantic Versioning](https://semver.org/) and the [roadmap](docs/roadmap.md).
 
+## [0.2.0-beta.1] — 2026-12-14
+
+First public beta of phase 2 (Library & interface): ships the `spool-app` desktop window alongside `spoold` and `spool` in the Windows installer, with the clip library, built-in player, lossless trims, game detection, per-game profiles, multi-monitor capture, hardware encoder probing, signed in-app updates (stable and beta channels), and local crash reports.
+
+Known limitations:
+- AMD GPUs (AMF encoding) are untested; Spool falls back to x264 if AMF fails.
+- The installer is not code-signed yet: Windows SmartScreen warns on first run.
+- External storage backends and sharing links arrive in phase 3.
+
+### Features
+
+- **library**: Write a sidecar for each clip and index it in SQLite (LIB-01, LIB-02, ADR-0016)
+- **library**: Tag clips and mark favorites (LIB-06)
+- **library**: Sort, filter and search the clips (LIB-05)
+- **library**: Delete old clips by retention rules (LIB-07)
+- **library**: [**breaking**] Take screenshots into the library (LIB-09, ADR-0017)
+- **library**: Make a thumbnail of each clip (LIB-03, ADR-0018)
+- **app**: Play clips in the library window (LIB-04, ADR-0019)
+- **app,cli**: Trim clips without re-encoding (EDT-01, ADR-0020)
+- **app,cli**: Copy a clip to the clipboard as a file (SHR-01)
+- **daemon,cli**: [**breaking**] Save clips of several lengths, one hotkey each (BUF-03)
+- **games,daemon**: Detect the game being played (GAME-01, ADR-0021)
+- **games,daemon**: Add custom games and exclusion list (GAME-02, GAME-05)
+- **daemon,games**: Run replay buffer only while gaming (BUF-08)
+- **core,daemon**: Add per-game profiles (GAME-03)
+- **mux,pipeline,daemon,cli**: [**breaking**] Add crash-safe manual recording (BUF-05)
+- **core,pipeline,daemon**: Follow the detected game automatically (CAP-04)
+- **capture,core,pipeline,daemon**: Make cursor capture configurable (CAP-08)
+- **app,update,core**: Add full UI, first-run wizard, themes, EN/FR i18n and signed in-app updater (UX-06, UX-08, UX-09, UX-12, UX-13)
+- **update,core,daemon,app**: Add stable and beta update channels (UX-15, ADR-0011)
+- **encode,cli,app**: Probe hardware encoders and suggest settings (ENC-09)
+- **capture,core,pipeline,daemon,app**: Add multi-monitor capture (CAP-09)
+- **games,core,app**: Add local game icons and cover art (GAME-04)
+- **platform,daemon,cli,app**: Add local crash reports and minidumps (PRV-05)
+- **app,library**: Add updater public key, quiet NSIS relaunch and 5,000-clip library optimizations (UX-12, LIB-01)
+
 ## [0.1.0-alpha.1] — 2026-12-14
 
 First alpha of phase 1 (Instant Replay): Windows only, no window, a tray icon, a hotkey and the `spool` command line. Install it, play, press Alt+F10, get a clip.
