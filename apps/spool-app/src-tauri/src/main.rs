@@ -505,11 +505,39 @@ fn open_crashes_folder() -> Result<(), String> {
     ))
 }
 
+/// Starts `spoold.exe` in the background if it sits alongside `spool-app.exe`
+/// and is not already running, so opening Spool works out of the box.
+#[cfg(target_os = "windows")]
+fn ensure_daemon_running() {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    std::thread::spawn(|| {
+        if Client::connect().is_ok() {
+            return;
+        }
+        let Ok(exe) = std::env::current_exe() else {
+            return;
+        };
+        let Some(dir) = exe.parent() else {
+            return;
+        };
+        let spoold = dir.join("spoold.exe");
+        if spoold.is_file() {
+            let _ = std::process::Command::new(spoold)
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn();
+        }
+    });
+}
+
 fn main() {
     #[cfg(target_os = "windows")]
     if let Some(crashes) = paths::crashes_dir() {
         spool_platform::install_crash_handlers(crashes, "spool-app", env!("CARGO_PKG_VERSION"));
     }
+    #[cfg(target_os = "windows")]
+    ensure_daemon_running();
     let result = tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {

@@ -32,10 +32,11 @@ ManifestDPIAware true
 Name "Spool"
 OutFile "${BIN}\Spool_${VERSION}_x64-setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\Spool"
+AutoCloseWindow true
 
-!define MUI_FINISHPAGE_RUN "$INSTDIR\spool-app.exe"
+!define MUI_ICON "${ROOT}\apps\spool-app\src-tauri\icons\icon.ico"
+!define MUI_UNICON "${ROOT}\apps\spool-app\src-tauri\icons\icon.ico"
 !insertmacro MUI_PAGE_INSTFILES
-!insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 ; The user's language when it is one of these, English otherwise.
@@ -73,10 +74,8 @@ Section
   File "${BIN}\spoold.exe"
   File "${BIN}\spool.exe"
   File "${APP_BIN}\spool-app.exe"
-  ; The libraries spoold and spool-app load (ADR-0015).
-  File "${FFMPEG}\bin\avcodec-*.dll"
-  File "${FFMPEG}\bin\avformat-*.dll"
-  File "${FFMPEG}\bin\avutil-*.dll"
+  ; All FFmpeg libraries spoold and spool-app link against (ADR-0015).
+  File "${FFMPEG}\bin\*.dll"
   SetOutPath "$INSTDIR\licenses"
   File /oname=Spool.txt "${ROOT}\LICENSE"
   ; FFmpeg's licenses, and where its source is.
@@ -85,6 +84,7 @@ Section
 
   WriteUninstaller "$INSTDIR\uninstall.exe"
   CreateShortcut "$SMPROGRAMS\Spool.lnk" "$INSTDIR\spool-app.exe"
+  CreateShortcut "$DESKTOP\Spool.lnk" "$INSTDIR\spool-app.exe"
   !insertmacro SET_PATH "+ $$env:SPOOL_DIR"
 
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "Spool"
@@ -98,13 +98,18 @@ Section
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoRepair" 1
 
-  ; Relaunch spool-app when invoked by the in-app updater (/R, ADR-0011).
-  ${GetParameters} $0
-  ClearErrors
-  ${GetOptions} $0 "/R" $1
-  IfErrors skip_relaunch
-    Exec "$INSTDIR\spool-app.exe"
-  skip_relaunch:
+  ; Start the daemon and open Spool automatically on interactive installs
+  ; (1-click install) and when the in-app updater passes /R (ADR-0011).
+  IfSilent check_relaunch launch_spool
+  check_relaunch:
+    ${GetParameters} $0
+    ClearErrors
+    ${GetOptions} $0 "/R" $1
+    IfErrors skip_launch
+  launch_spool:
+    Exec '"$INSTDIR\spoold.exe"'
+    Exec '"$INSTDIR\spool-app.exe"'
+  skip_launch:
 SectionEnd
 
 Section "Uninstall"
@@ -114,6 +119,7 @@ Section "Uninstall"
   DeleteRegValue HKCU "${RUN_KEY}" "Spool"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
   Delete "$SMPROGRAMS\Spool.lnk"
+  Delete "$DESKTOP\Spool.lnk"
   Delete "$INSTDIR\spoold.exe"
   Delete "$INSTDIR\spool.exe"
   Delete "$INSTDIR\spool-app.exe"
