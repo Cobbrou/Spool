@@ -7,6 +7,8 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -73,27 +75,20 @@ pub fn run(config: Config, path: PathBuf) -> anyhow::Result<()> {
     // First: a second spoold stops here, before it captures anything.
     let server = Server::bind()?;
     autostart(config.startup.at_login);
-    let pipeline = pipeline_config(&config);
-    let rules = game_rules(&config);
-    let buffer_secs = config.buffer.length_secs;
-    let only_while_gaming = config.buffer.only_while_gaming;
-    let feedback = config.feedback.clone();
-    let retention = config.retention.local.clone();
-
+    let controller_config = config.clone();
     let (commands, inbox) = mpsc::channel();
     let (started, start) = mpsc::sync_channel(1);
     let game_wake = commands.clone();
     let controller = thread::Builder::new()
         .name("controller".into())
         .spawn(move || {
-            let notifier = Notifier::new(feedback.sound, feedback.notification);
+            let notifier = Notifier::new(
+                controller_config.feedback.sound,
+                controller_config.feedback.notification,
+            );
             control(
-                pipeline,
-                rules,
-                &folder,
-                buffer_secs,
-                only_while_gaming,
-                &retention,
+                controller_config,
+                folder,
                 &notifier,
                 &inbox,
                 game_wake,
@@ -199,7 +194,7 @@ fn stopping() -> Response {
     }
 }
 
-fn pipeline_config(config: &Config) -> spool_pipeline::Config {
+fn pipeline_config(config: &Config, pause: Option<Arc<AtomicBool>>) -> spool_pipeline::Config {
     let (video, audio) = (&config.video, &config.audio);
     let sources = [
         (audio.system, AudioSource::System),
@@ -233,7 +228,7 @@ fn pipeline_config(config: &Config) -> spool_pipeline::Config {
         audio_bitrate: i64::from(audio.bitrate_kbps) * 1000,
         buffer: Duration::from_secs(config.buffer.length_secs.into()),
         max_buffer_bytes: (config.buffer.max_memory_mb as usize).saturating_mul(1 << 20),
-        pause: None,
+        pause,
     }
 }
 
@@ -249,34 +244,55 @@ fn game_rules(config: &Config) -> Rules {
     }
 }
 
+/// The configuration currently applied to the pipeline and clip storage
+/// (either the global one or a per-game profile, GAME-03).
+struct Active {
+    config: Config,
+    pipeline: spool_pipeline::Config,
+    folder: PathBuf,
+    /// Display name of the game whose profile is active, if any.
+    profile_game: Option<String>,
+}
+
+fn same_pipeline_settings(a: &Config, b: &Config) -> bool {
+    a.video == b.video
+        && a.audio == b.audio
+        && a.buffer.length_secs == b.buffer.length_secs
+        && a.buffer.max_memory_mb == b.buffer.max_memory_mb
+        && a.capture == b.capture
+}
+
 /// The `controller` thread: starts the pipeline (or waits for a game when
-/// `only_while_gaming` is on), reports how it went, then runs the requests
-/// one at a time until [`Command::Quit`].
-#[allow(clippy::too_many_arguments)]
+/// `only_while_gaming` is on), applies per-game profiles as games start and
+/// exit, and runs requests one at a time until [`Command::Quit`].
 fn control(
-    mut config: spool_pipeline::Config,
-    rules: Rules,
-    folder: &Path,
-    buffer_secs: u32,
-    only_while_gaming: bool,
-    retention: &LocalRetention,
+    base_config: Config,
+    base_folder: PathBuf,
     notifier: &Notifier,
     inbox: &Receiver<Command>,
     game_wake: Sender<Command>,
     started: &SyncSender<Result<(), PipelineError>>,
 ) {
+    let rules = game_rules(&base_config);
     let games = Detector::start_notifying(rules, move || {
         let _ = game_wake.send(Command::GameChanged);
     })
     .inspect_err(|e| warn!("no game detection: {e}"))
     .ok();
-    config.pause = games.as_ref().map(Detector::excluded);
-    let config = &config;
-    let only_while_gaming = only_while_gaming && games.is_some();
+    let pause = games.as_ref().map(Detector::excluded);
+    let only_while_gaming = base_config.buffer.only_while_gaming && games.is_some();
+    let retention = &base_config.retention.local;
+
+    let mut active = Active {
+        pipeline: pipeline_config(&base_config, pause.clone()),
+        folder: base_folder.clone(),
+        config: base_config.clone(),
+        profile_game: None,
+    };
     let mut pipeline = if only_while_gaming {
         None
     } else {
-        match Pipeline::start(config) {
+        match Pipeline::start(&active.pipeline) {
             Ok(pipeline) => Some(pipeline),
             Err(e) => {
                 let _ = started.send(Err(e));
@@ -290,24 +306,41 @@ fn control(
     let mut last = [0; 3];
     if only_while_gaming {
         sync_pipeline(
+            &base_config,
+            &base_folder,
+            &pause,
+            only_while_gaming,
+            &mut active,
             &mut pipeline,
             &mut failed_game,
             games.as_ref(),
-            config,
-            buffer_secs,
             &mut last,
         );
         if pipeline.is_none() {
             info!("replay buffer waiting for a game (buffer.only_while_gaming is on)");
         }
     } else {
-        info!("replay buffer on: {buffer_secs} s");
+        info!("replay buffer on: {} s", active.config.buffer.length_secs);
+        // A game with a profile may already be in the foreground at startup.
+        if !base_config.games.profiles.is_empty() {
+            sync_pipeline(
+                &base_config,
+                &base_folder,
+                &pause,
+                only_while_gaming,
+                &mut active,
+                &mut pipeline,
+                &mut failed_game,
+                games.as_ref(),
+                &mut last,
+            );
+        }
     }
-    let library = open_library(folder);
+    let library = open_library(&base_folder);
     retain(library.as_ref(), retention);
     // Rings the `thumbnails` thread; it stops once this is dropped.
     let (thumbnails, wake) = mpsc::sync_channel(1);
-    let adapter = config.adapter;
+    let adapter = base_config.video.adapter;
     if library.is_some()
         && let Err(e) = thread::Builder::new()
             .name("thumbnails".into())
@@ -318,12 +351,8 @@ fn control(
     let counters = tracing::enabled!(Level::DEBUG);
     let mut next_counters = Instant::now() + COUNTERS_EVERY;
     loop {
-        let timeout = loop_timeout(
-            counters,
-            only_while_gaming,
-            pipeline.is_some(),
-            next_counters,
-        );
+        let poll_game = (only_while_gaming && pipeline.is_some()) || active.profile_game.is_some();
+        let timeout = loop_timeout(counters && pipeline.is_some(), poll_game, next_counters);
         let command = match timeout {
             Some(wait) => inbox.recv_timeout(wait),
             None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
@@ -331,13 +360,16 @@ fn control(
         let command = match command {
             Ok(command) => command,
             Err(RecvTimeoutError::Timeout) => {
-                if only_while_gaming {
+                if poll_game {
                     sync_pipeline(
+                        &base_config,
+                        &base_folder,
+                        &pause,
+                        only_while_gaming,
+                        &mut active,
                         &mut pipeline,
                         &mut failed_game,
                         games.as_ref(),
-                        config,
-                        buffer_secs,
                         &mut last,
                     );
                 }
@@ -351,15 +383,18 @@ fn control(
             }
             Err(RecvTimeoutError::Disconnected) => break,
         };
-        let request = match command {
+        let (request, reply) = match command {
             Command::GameChanged => {
-                if only_while_gaming {
+                if only_while_gaming || !base_config.games.profiles.is_empty() {
                     sync_pipeline(
+                        &base_config,
+                        &base_folder,
+                        &pause,
+                        only_while_gaming,
+                        &mut active,
                         &mut pipeline,
                         &mut failed_game,
                         games.as_ref(),
-                        config,
-                        buffer_secs,
                         &mut last,
                     );
                 }
@@ -368,16 +403,19 @@ fn control(
             Command::Quit => break,
             Command::Request(request, reply) => (request, reply),
         };
-        let (request, reply) = request;
+        let buffer_secs = active.config.buffer.length_secs;
         let response = match request {
             Request::SaveClip { duration_secs } => {
                 // BUF-03: past the buffer's length, the whole buffer.
                 let secs = duration_secs.map_or(buffer_secs, |secs| secs.clamp(1, buffer_secs));
-                let game = playing(games.as_ref(), config);
+                let game = playing(games.as_ref(), &active.pipeline);
                 let result = match &pipeline {
-                    Some(pipeline) => {
-                        save(pipeline, folder, &game, Duration::from_secs(secs.into()))
-                    }
+                    Some(pipeline) => save(
+                        pipeline,
+                        &active.folder,
+                        &game,
+                        Duration::from_secs(secs.into()),
+                    ),
                     None => Err(anyhow!("no game is running")),
                 };
                 match result {
@@ -388,7 +426,7 @@ fn control(
                             length.as_secs_f64()
                         );
                         record(library.as_ref(), &path, at, |id| {
-                            clip_sidecar(id, config, at, length, game)
+                            clip_sidecar(id, &active.pipeline, at, length, game)
                         });
                         notifier.clip_saved(&path, length);
                         retain(library.as_ref(), retention);
@@ -408,9 +446,9 @@ fn control(
                 }
             }
             Request::SaveScreenshot => {
-                let game = playing(games.as_ref(), config);
+                let game = playing(games.as_ref(), &active.pipeline);
                 let result = match &pipeline {
-                    Some(pipeline) => screenshot(pipeline, folder, &game),
+                    Some(pipeline) => screenshot(pipeline, &active.folder, &game),
                     None => Err(anyhow!("no game is running")),
                 };
                 match result {
@@ -440,7 +478,7 @@ fn control(
                 uptime_secs: since.elapsed().as_secs(),
                 buffer_secs,
                 skipped_frames: pipeline.as_ref().map_or(0, Pipeline::skipped_frames),
-                clips_folder: folder.to_owned(),
+                clips_folder: active.folder.clone(),
                 game: games
                     .as_ref()
                     .and_then(Detector::current)
@@ -472,62 +510,132 @@ fn stop_pipeline(pipeline: Pipeline) {
     }
 }
 
-fn loop_timeout(
-    counters: bool,
-    only_while_gaming: bool,
-    running: bool,
-    next_counters: Instant,
-) -> Option<Duration> {
-    if !running {
-        return None;
-    }
+fn loop_timeout(counters: bool, poll_game: bool, next_counters: Instant) -> Option<Duration> {
     let counters_wait = counters.then(|| next_counters.saturating_duration_since(Instant::now()));
-    let game_wait = only_while_gaming.then_some(GAME_POLL);
+    let game_wait = poll_game.then_some(GAME_POLL);
     match (counters_wait, game_wait) {
         (Some(a), Some(b)) => Some(a.min(b)),
         (a, b) => a.or(b),
     }
 }
 
-/// Starts the pipeline when a game is detected and stops it when the game
-/// exits (`buffer.only_while_gaming`, BUF-08).
+/// Keeps the running pipeline and active settings in sync with the detected
+/// game: starts/stops the pipeline for `buffer.only_while_gaming` (BUF-08)
+/// and applies or restores per-game profiles (GAME-03).
+#[allow(clippy::too_many_arguments)]
 fn sync_pipeline(
+    base_config: &Config,
+    base_folder: &Path,
+    pause: &Option<Arc<AtomicBool>>,
+    only_while_gaming: bool,
+    active: &mut Active,
     pipeline: &mut Option<Pipeline>,
     failed_game: &mut Option<String>,
     games: Option<&Detector>,
-    config: &spool_pipeline::Config,
-    buffer_secs: u32,
     last: &mut [u64; 3],
 ) {
     let current = games.and_then(Detector::current);
-    match (current, pipeline.is_some()) {
-        (Some(game), false) => {
-            if failed_game.as_deref() == Some(game.exe.as_str()) {
-                return;
-            }
-            match Pipeline::start(config) {
-                Ok(started) => {
-                    info!("replay buffer on ({}): {buffer_secs} s", game.name);
-                    *pipeline = Some(started);
-                    *failed_game = None;
-                    *last = [0; 3];
-                }
-                Err(e) => {
-                    error!("cannot start the replay buffer for {}: {e}", game.name);
-                    *failed_game = Some(game.exe);
-                }
-            }
+    let (desired_config, desired_profile) = match &current {
+        Some(game) => {
+            let has_profile = base_config.profile_for(&game.name, &game.exe).is_some();
+            (
+                base_config.for_game(&game.name, &game.exe),
+                has_profile.then(|| game.name.clone()),
+            )
         }
-        (None, true) => {
+        None => (base_config.clone(), None),
+    };
+    let desired_folder = desired_config
+        .storage
+        .folder
+        .clone()
+        .unwrap_or_else(|| base_folder.to_path_buf());
+    let should_run = !only_while_gaming || current.is_some();
+
+    if !should_run {
+        if let Some(running) = pipeline.take() {
             info!("replay buffer off: no game running");
-            if let Some(running) = pipeline.take() {
-                stop_pipeline(running);
-            }
-            *failed_game = None;
+            stop_pipeline(running);
             *last = [0; 3];
         }
-        (None, false) => *failed_game = None,
-        (Some(_), true) => {}
+        *failed_game = None;
+        active.pipeline = pipeline_config(&desired_config, pause.clone());
+        active.config = desired_config;
+        active.folder = desired_folder;
+        active.profile_game = None;
+        return;
+    }
+
+    if pipeline.is_none() {
+        if current
+            .as_ref()
+            .is_some_and(|game| failed_game.as_deref() == Some(game.exe.as_str()))
+        {
+            return;
+        }
+        let desired_pipeline = pipeline_config(&desired_config, pause.clone());
+        match Pipeline::start(&desired_pipeline) {
+            Ok(started) => {
+                let secs = desired_config.buffer.length_secs;
+                match &current {
+                    Some(game) => info!("replay buffer on ({}): {secs} s", game.name),
+                    None => info!("replay buffer on: {secs} s"),
+                }
+                *pipeline = Some(started);
+                *failed_game = None;
+                *last = [0; 3];
+                active.config = desired_config;
+                active.pipeline = desired_pipeline;
+                active.folder = desired_folder;
+                active.profile_game = desired_profile;
+            }
+            Err(e) => {
+                match &current {
+                    Some(game) => error!("cannot start the replay buffer for {}: {e}", game.name),
+                    None => error!("cannot start the replay buffer: {e}"),
+                }
+                *failed_game = current.map(|game| game.exe);
+            }
+        }
+        return;
+    }
+
+    if !same_pipeline_settings(&active.config, &desired_config) {
+        match &desired_profile {
+            Some(name) => info!("applying profile for {name}: restarting replay buffer"),
+            None => info!("restoring default profile: restarting replay buffer"),
+        }
+        if let Some(running) = pipeline.take() {
+            stop_pipeline(running);
+        }
+        let desired_pipeline = pipeline_config(&desired_config, pause.clone());
+        match Pipeline::start(&desired_pipeline) {
+            Ok(started) => {
+                *pipeline = Some(started);
+                *failed_game = None;
+                *last = [0; 3];
+                active.config = desired_config;
+                active.pipeline = desired_pipeline;
+                active.folder = desired_folder;
+                active.profile_game = desired_profile;
+            }
+            Err(e) => {
+                error!("cannot restart the replay buffer: {e}");
+                *failed_game = current.map(|game| game.exe);
+            }
+        }
+    } else if active.folder != desired_folder || active.profile_game != desired_profile {
+        if let Some(name) = &desired_profile
+            && active.folder != desired_folder
+        {
+            info!(
+                "applying profile for {name}: clips folder {}",
+                desired_folder.display()
+            );
+        }
+        active.config = desired_config;
+        active.folder = desired_folder;
+        active.profile_game = desired_profile;
     }
 }
 

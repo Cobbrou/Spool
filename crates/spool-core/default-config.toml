@@ -45,6 +45,14 @@ custom = []
 # and never captured while in the foreground (e.g. a password manager):
 # exclude = ["blender.exe", "keepassxc.exe"]
 exclude = []
+# Per-game overrides, keyed by game name or executable name (case-insensitive).
+# Any omitted setting falls back to the global configuration above:
+# [games.profiles."ELDEN RING"]
+# fps = 60
+# quality = "ultra"
+# buffer_length_secs = 60
+# audio_microphone = true
+# folder = 'D:\Clips\EldenRing'
 
 [video]
 # Size of the clips: the screen is scaled to it.

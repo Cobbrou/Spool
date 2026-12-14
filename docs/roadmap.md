@@ -156,8 +156,9 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 - [x] LIB-04 — Player in `spool-app`: the webview's `<video>` with its timeline, a speed menu and an audio track menu ([ADR-0019](./adr/0019-player.md)); the window lists the library with its thumbnails
 - [x] GAME-01 — Game detection: the last known game to take the foreground, while it runs, from the libraries of Steam, Epic, GOG and Battle.net and a short list of our own (`spool-games`, [ADR-0021](./adr/0021-game-detection.md)); clips and screenshots go to its folder, with its name, executable and Steam app ID in the sidecar, and `spool status` shows it
 - [x] GAME-02 — Custom games: `games.custom` in `config.toml` treats an executable (by file name or full path) as a named game
+- [x] GAME-03 — Per-game profiles: `[games.profiles."<name or exe>"]` in `config.toml` overrides video, audio, buffer length and clips folder for a detected game, restarting the pipeline only when capture/encode settings change; upload rules wait for phase 3
 - [x] GAME-05 — Exclusion list: `games.exclude` in `config.toml` ignores listed executables for game detection and pauses monitor capture and screenshots while one is in the foreground
-- [ ] Games: GAME-03, GAME-04, CAP-04, CAP-09, ENC-09
+- [ ] Games: GAME-04, CAP-04, CAP-09, ENC-09
 - [x] BUF-03 — Multiple durations: `hotkeys.short_clips` in `config.toml`, each hotkey saving only the last N seconds of the buffer, and `spool clip <seconds>`
 - [x] BUF-08 — Buffer only while gaming: `buffer.only_while_gaming` in `config.toml` starts the capture and encoding pipeline only when a game is detected and stops it when the game exits
 - [ ] Buffer: BUF-05 (manual recording)

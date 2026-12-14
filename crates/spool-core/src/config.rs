@@ -1,6 +1,7 @@
 //! `config.toml` (`docs/architecture.md` §7.4): read at startup, written
 //! with every default and its documentation when missing.
 
+use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::num::NonZeroU32;
@@ -116,7 +117,8 @@ pub enum CaptureBackend {
     Dxgi,
 }
 
-/// User rules for game detection and privacy (GAME-02, GAME-05).
+/// User rules for game detection, profiles and privacy (GAME-02, GAME-03,
+/// GAME-05).
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Games {
@@ -125,6 +127,9 @@ pub struct Games {
     /// Executables never detected as games and never captured while in the
     /// foreground (GAME-05).
     pub exclude: Vec<String>,
+    /// Per-game overrides keyed by game name or executable name, matched
+    /// without case (GAME-03).
+    pub profiles: BTreeMap<String, GameProfile>,
 }
 
 /// A game added by hand (GAME-02).
@@ -135,6 +140,25 @@ pub struct CustomGame {
     pub exe: String,
     /// Display name used for the clip folder and library.
     pub name: String,
+}
+
+/// Per-game overrides for capture, buffer, audio and storage (GAME-03).
+/// Any `None` field keeps the global value.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GameProfile {
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub fps: Option<u32>,
+    pub quality: Option<Quality>,
+    pub rate_control: Option<RateControl>,
+    pub bitrate_kbps: Option<u32>,
+    pub qp: Option<u8>,
+    pub buffer_length_secs: Option<u32>,
+    pub audio_system: Option<bool>,
+    pub audio_microphone: Option<bool>,
+    pub audio_bitrate_kbps: Option<u32>,
+    pub folder: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -353,6 +377,65 @@ impl Default for Feedback {
 }
 
 impl Config {
+    /// Looks up the profile matching a detected game, checking the executable
+    /// name first and then the display name, without case (GAME-03).
+    pub fn profile_for(&self, name: &str, exe: &str) -> Option<&GameProfile> {
+        let find = |target: &str| {
+            self.games
+                .profiles
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(target))
+                .map(|(_, profile)| profile)
+        };
+        find(exe).or_else(|| find(name))
+    }
+
+    /// Returns a copy of `self` with any matching per-game profile applied
+    /// (GAME-03).
+    pub fn for_game(&self, name: &str, exe: &str) -> Self {
+        let mut config = self.clone();
+        let Some(profile) = self.profile_for(name, exe) else {
+            return config;
+        };
+        if let Some(width) = profile.width {
+            config.video.width = width;
+        }
+        if let Some(height) = profile.height {
+            config.video.height = height;
+        }
+        if let Some(fps) = profile.fps {
+            config.video.fps = fps;
+        }
+        if let Some(quality) = profile.quality {
+            config.video.quality = quality;
+        }
+        if let Some(rate_control) = profile.rate_control {
+            config.video.rate_control = rate_control;
+        }
+        if let Some(bitrate_kbps) = profile.bitrate_kbps {
+            config.video.bitrate_kbps = bitrate_kbps;
+        }
+        if let Some(qp) = profile.qp {
+            config.video.qp = qp;
+        }
+        if let Some(length_secs) = profile.buffer_length_secs {
+            config.buffer.length_secs = length_secs;
+        }
+        if let Some(system) = profile.audio_system {
+            config.audio.system = system;
+        }
+        if let Some(microphone) = profile.audio_microphone {
+            config.audio.microphone = microphone;
+        }
+        if let Some(bitrate_kbps) = profile.audio_bitrate_kbps {
+            config.audio.bitrate_kbps = bitrate_kbps;
+        }
+        if let Some(folder) = &profile.folder {
+            config.storage.folder = Some(folder.clone());
+        }
+        config
+    }
+
     /// Sets `updates.check_automatically` in the file at `path`, keeping its
     /// comments and every other value as written.
     pub fn set_check_automatically(path: &Path, on: bool) -> Result<(), ConfigError> {
@@ -426,6 +509,16 @@ impl Config {
             return Err(ConfigError::CustomGame {
                 path: path.to_owned(),
             });
+        }
+        for profile in config.games.profiles.values() {
+            if let Some(length) = profile.buffer_length_secs
+                && !BUFFER_LENGTH.contains(&length)
+            {
+                return Err(ConfigError::BufferLength {
+                    path: path.to_owned(),
+                    value: length,
+                });
+            }
         }
         Ok(config)
     }
@@ -552,6 +645,51 @@ mod tests {
         assert!(matches!(
             parse("[games]\ncustom = [{ exe = \"MyGame.exe\", name = \"  \" }]"),
             Err(ConfigError::CustomGame { .. })
+        ));
+    }
+
+    #[test]
+    fn per_game_profiles_override_the_global_config() {
+        let config = parse(
+            "[video]\n\
+             fps = 60\n\
+             quality = \"medium\"\n\
+             [buffer]\n\
+             length_secs = 30\n\
+             [games.profiles.\"ELDEN RING\"]\n\
+             quality = \"ultra\"\n\
+             buffer_length_secs = 120\n\
+             audio_microphone = true\n\
+             folder = \"D:/Clips/EldenRing\"\n\
+             [games.profiles.\"valorant-win64-shipping.exe\"]\n\
+             fps = 30\n\
+             audio_system = false",
+        )
+        .unwrap();
+
+        let elden = config.for_game("elden ring", "eldenring.exe");
+        assert_eq!(elden.video.quality, Quality::Ultra);
+        assert_eq!(elden.video.fps, 60);
+        assert_eq!(elden.buffer.length_secs, 120);
+        assert!(elden.audio.microphone);
+        assert!(elden.audio.system);
+        assert_eq!(
+            elden.storage.folder,
+            Some(PathBuf::from("D:/Clips/EldenRing"))
+        );
+
+        let val = config.for_game("VALORANT", "VALORANT-Win64-Shipping.exe");
+        assert_eq!(val.video.fps, 30);
+        assert_eq!(val.video.quality, Quality::Medium);
+        assert!(!val.audio.system);
+
+        // Unmatched game keeps the global configuration.
+        assert_eq!(config.for_game("Other", "other.exe"), config);
+
+        // Out-of-range buffer length in a profile is rejected.
+        assert!(matches!(
+            parse("[games.profiles.Test]\nbuffer_length_secs = 5"),
+            Err(ConfigError::BufferLength { value: 5, .. })
         ));
     }
 
