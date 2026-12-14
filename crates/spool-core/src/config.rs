@@ -3,6 +3,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::io;
+use std::num::NonZeroU32;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
@@ -48,6 +49,7 @@ pub struct Config {
     pub video: Video,
     pub audio: Audio,
     pub storage: Storage,
+    pub retention: Retention,
     pub feedback: Feedback,
     pub startup: Startup,
     pub updates: Updates,
@@ -166,6 +168,25 @@ pub struct Storage {
     pub folder: Option<PathBuf>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Retention {
+    pub local: LocalRetention,
+}
+
+/// Automatic deletion of local clips (LIB-07): off unless a limit is set.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LocalRetention {
+    /// Deletes clips older than this.
+    pub delete_after_days: Option<NonZeroU32>,
+    /// Deletes the oldest clips while all of them take more than this.
+    pub max_size_gb: Option<NonZeroU32>,
+    pub keep_favorites: bool,
+    /// Only deletes a clip that has a verified remote copy.
+    pub only_if_synced: bool,
+}
+
 /// "Clip saved" feedback (UX-03).
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -255,6 +276,17 @@ impl Default for Audio {
             system: true,
             microphone: false,
             bitrate_kbps: 160,
+        }
+    }
+}
+
+impl Default for LocalRetention {
+    fn default() -> Self {
+        Self {
+            delete_after_days: None,
+            max_size_gb: None,
+            keep_favorites: true,
+            only_if_synced: true,
         }
     }
 }
@@ -394,6 +426,11 @@ mod tests {
             parse("[buffer]\nlength_secs = 5"),
             Err(ConfigError::BufferLength { value: 5, .. })
         ));
+        // 0 days would delete a clip as soon as it is saved.
+        let zero = parse("[retention.local]\ndelete_after_days = 0")
+            .unwrap_err()
+            .to_string();
+        assert!(zero.contains("nonzero"), "{zero}");
     }
 
     #[test]

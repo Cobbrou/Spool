@@ -169,6 +169,12 @@ impl Library {
         .collect()
     }
 
+    /// Forgets the clip with this ID; its files are the caller's.
+    pub(crate) fn remove(&self, id: &str) -> Result<(), LibraryError> {
+        self.db.execute("DELETE FROM clips WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
     /// Indexes the clip at `clip`, or updates it (same ID or same path).
     pub fn add(&self, clip: &Path, sidecar: &Sidecar) -> Result<(), LibraryError> {
         insert(&self.db, clip, sidecar)

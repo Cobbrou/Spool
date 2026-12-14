@@ -63,6 +63,21 @@ bitrate_kbps = 160
 # Where clips go, as <folder>\<game>\<YYYY-MM>\. Unset: Videos\Spool.
 # folder = 'D:\Clips'
 
+[retention.local]
+# Spool deletes clips by itself only if you set a limit here. It deletes them
+# for good, not to the Recycle Bin, with their .spool.json file.
+# Clips older than this many days:
+# delete_after_days = 30
+# The oldest clips, while the clips take more than this many GB (1 GB =
+# 1024 MB, as Windows counts). The newest clip is always kept.
+# max_size_gb = 100
+# Favorites are never deleted, but count towards max_size_gb.
+keep_favorites = true
+# Only delete a clip that has a verified copy in your online storage. Spool
+# does not upload clips yet, so it deletes nothing until you set this to
+# false: the limits above then delete clips that exist only on this PC.
+only_if_synced = true
+
 [feedback]
 # When a clip is saved, or cannot be: a sound (heard in the next clip when
 # system audio is on) and a Windows notification (hidden by Windows during

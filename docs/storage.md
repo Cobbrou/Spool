@@ -99,7 +99,7 @@ only_if_synced = true         # never delete a clip that exists nowhere else
 max_size_gb = 100             # local disk quota
 ```
 
-Safeguard: **a clip is never deleted locally unless it has a verified remote copy**, except on explicit user action.
+Safeguard: **a clip is never deleted locally unless it has a verified remote copy**, except on explicit user action. Every limit is off by default, and `only_if_synced = false` is that explicit action: until phase 3 uploads clips, retention (LIB-07) deletes nothing without it. Retention deletes a clip and its sidecar for good, not to the Recycle Bin, which would not free the space; age goes first, then the oldest clips over `max_size_gb`, which never deletes the newest clip. It runs when spoold starts and after each saved clip.
 
 ## 6. Encryption (optional, P4)
 

@@ -5,6 +5,7 @@
 //! [ADR-0016](../../docs/adr/0016-clip-sidecars-and-index.md)).
 
 mod index;
+mod retention;
 mod sidecar;
 
 use std::io;

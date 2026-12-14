@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, anyhow};
 use jiff::{Timestamp, ZonedDateTime};
-use spool_core::config::{self, Config};
+use spool_core::config::{self, Config, LocalRetention};
 use spool_core::paths;
 use spool_gpu::adapters::adapters;
 use spool_ipc::{Request, Response, Server, Status};
@@ -66,6 +66,7 @@ pub fn run(config: Config, path: PathBuf) -> anyhow::Result<()> {
     let pipeline = pipeline_config(&config);
     let buffer_secs = config.buffer.length_secs;
     let feedback = config.feedback.clone();
+    let retention = config.retention.local.clone();
 
     let (commands, inbox) = mpsc::channel();
     let (started, start) = mpsc::sync_channel(1);
@@ -73,7 +74,15 @@ pub fn run(config: Config, path: PathBuf) -> anyhow::Result<()> {
         .name("controller".into())
         .spawn(move || {
             let notifier = Notifier::new(feedback.sound, feedback.notification);
-            control(&pipeline, &folder, buffer_secs, &notifier, &inbox, &started);
+            control(
+                &pipeline,
+                &folder,
+                buffer_secs,
+                &retention,
+                &notifier,
+                &inbox,
+                &started,
+            );
         })?;
     start
         .recv()
@@ -205,6 +214,7 @@ fn control(
     config: &spool_pipeline::Config,
     folder: &Path,
     buffer_secs: u32,
+    retention: &LocalRetention,
     notifier: &Notifier,
     inbox: &Receiver<Command>,
     started: &SyncSender<Result<(), PipelineError>>,
@@ -220,6 +230,7 @@ fn control(
     let since = Instant::now();
     info!("replay buffer on: {buffer_secs} s");
     let library = open_library(folder);
+    retain(library.as_ref(), retention);
     let counters = tracing::enabled!(Level::DEBUG);
     let (mut next, mut last) = (Instant::now() + COUNTERS_EVERY, [0; 3]);
     loop {
@@ -251,6 +262,7 @@ fn control(
                         );
                         record(library.as_ref(), config, &path, at, length);
                         notifier.clip_saved(&path, length);
+                        retain(library.as_ref(), retention);
                         Response::ClipSaved {
                             path,
                             duration_ms: u64::try_from(length.as_millis()).unwrap_or(u64::MAX),
@@ -347,6 +359,15 @@ fn open_library(folder: &Path) -> Option<Library> {
         }
     }
     Some(library)
+}
+
+/// Applies `[retention.local]` (LIB-07): at start, then after each clip.
+fn retain(library: Option<&Library>, rules: &LocalRetention) {
+    if let Some(library) = library
+        && let Err(e) = library.apply_retention(rules, Timestamp::now())
+    {
+        warn!("retention: {e}");
+    }
 }
 
 /// Writes the sidecar of a saved clip (LIB-02) and indexes it. The clip is
