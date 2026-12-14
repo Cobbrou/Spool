@@ -71,7 +71,7 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 
 ## Phase 1 — MVP "Instant Replay" (`v0.1`)
 
-**Status**: 🚧 in progress. Every scope feature has landed; left: the capture cost, the installer, the release and the exit criteria.
+**Status**: 🚧 in progress. Every scope feature has landed; left: the capture cost, the installer's first release run, the release and the exit criteria.
 
 **Goal**: the product's core. Install, play, press a key, get a clip. Windows only, no graphical UI (tray + config + CLI).
 
@@ -123,7 +123,7 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 
 ### Deliverables
 - [x] `spoold` (daemon + tray icon) and `spool` (CLI)
-- [ ] Windows installer (unsigned at first), built and attached to the GitHub Release by the release workflow, with the `latest.json` update manifest
+- [ ] Windows installer (unsigned at first), built and attached to the GitHub Release by the release workflow, with the `latest.json` update manifest: [`tools/installer.nsi`](../tools/installer.nsi) ([ADR-0014](./adr/0014-phase-1-nsis-installer.md)) installs, runs and uninstalls cleanly when built locally; the workflow job has not run yet (first run: the first tag)
 - [ ] Release `v0.1.0` ([ADR-0010](./adr/0010-versioning-and-releases.md))
 
 ### Exit criteria

@@ -110,13 +110,69 @@ jobs:
           path: notes.md
           if-no-files-found: error
 
-  # From phase 1 on, build jobs go here (Windows installer through the Tauri
-  # bundler, updater signatures, latest.json manifest, SHA256SUMS). They need
-  # `prepare`, and `publish` then needs them and uploads their artifacts.
+  # The installer (tools/installer.nsi, ADR-0014), its updater signature and
+  # the latest.json manifest the update check reads (ADR-0011).
+  windows:
+    name: Build the Windows installer
+    needs: prepare
+    runs-on: windows-latest
+    env:
+      TAG: ${{ github.ref_name }}
+      TAURI_CLI_VERSION: "2.13.1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Fetch FFmpeg
+        run: ./tools/fetch-ffmpeg.ps1
+
+      - name: Build spoold and spool
+        run: cargo build --release --locked -p spoold -p spool-cli
+
+      - name: Build the installer
+        run: |
+          $makensis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          if (-not (Test-Path $makensis)) { choco install nsis --no-progress -y }
+          & $makensis "/DVERSION=$($env:TAG.Substring(1))" tools\installer.nsi
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Sign the installer and write the update manifest
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if (-not $env:TAURI_SIGNING_PRIVATE_KEY) {
+            echo "::error::The TAURI_SIGNING_PRIVATE_KEY secret is missing: see CONTRIBUTING.md §9."
+            exit 1
+          }
+          $version = $env:TAG.Substring(1)
+          $installer = "Spool_${version}_x64-setup.exe"
+          New-Item -ItemType Directory dist | Out-Null
+          Move-Item "target\release\$installer" dist
+          npx --yes "@tauri-apps/cli@$env:TAURI_CLI_VERSION" signer sign "dist\$installer"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # The Tauri updater format; no BOM, which JSON parsers refuse.
+          @{
+            version   = $version
+            notes     = "https://github.com/$env:GITHUB_REPOSITORY/releases/tag/$env:TAG"
+            pub_date  = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+            platforms = @{
+              'windows-x86_64' = @{
+                signature = (Get-Content "dist\$installer.sig" -Raw).Trim()
+                url       = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:TAG/$installer"
+              }
+            }
+          } | ConvertTo-Json -Depth 3 | Set-Content dist\latest.json -Encoding utf8NoBOM
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: dist/
+          if-no-files-found: error
 
   publish:
     name: Publish the GitHub Release
-    needs: prepare
+    needs: [prepare, windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -124,6 +180,15 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: release-notes
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-installer
+          path: dist
+
+      - name: Write the checksums
+        working-directory: dist
+        run: sha256sum -- * > SHA256SUMS
 
       - name: Create the release
         env:
@@ -139,4 +204,4 @@ jobs:
           else
             flags+=(--latest)
           fi
-          gh release create "$TAG" "${flags[@]}"
+          gh release create "$TAG" "${flags[@]}" dist/*

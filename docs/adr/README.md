@@ -23,6 +23,7 @@ Every structural decision is recorded in a short ADR: context, decision, consequ
 | [0011](./0011-update-delivery.md) | Update checks and in-app updates through GitHub Releases | Accepted |
 | [0012](./0012-capture-and-encode-on-the-game-gpu.md) | Capture and encode on the GPU that renders the game | Accepted |
 | [0013](./0013-fps-budget-reference-setup.md) | The FPS budget applies to the reference setup | Accepted |
+| [0014](./0014-phase-1-nsis-installer.md) | A hand-written NSIS installer until the Tauri application exists | Accepted |
 
 ## Writing an ADR
 

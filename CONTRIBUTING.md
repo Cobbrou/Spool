@@ -239,6 +239,16 @@ The full policy is in [ADR-0010](./docs/adr/0010-versioning-and-releases.md). Su
 - **Patch releases** (`v0.1.1`) ship fixes for the current version.
 - A release is created by **pushing a version tag**; the [release workflow](./.github/workflows/release.yml) checks it, generates the release notes from the commit messages with [git-cliff](https://git-cliff.org/) ([`cliff.toml`](./cliff.toml)) and publishes the GitHub Release. The application's update check reads these GitHub Releases ([ADR-0011](./docs/adr/0011-update-delivery.md)).
 
+Once, before the first release: create the updater signing key ([ADR-0011](./docs/adr/0011-update-delivery.md)), save its two files and its password offline, and store the private key and the password as the `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` Actions secrets. The release workflow refuses to run without them:
+
+```bash
+npx @tauri-apps/cli@2 signer generate -w spool-updater.key
+gh secret set TAURI_SIGNING_PRIVATE_KEY < spool-updater.key
+gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+```
+
+To build the installer locally (NSIS 3 installed), see the header of [`tools/installer.nsi`](./tools/installer.nsi).
+
 Release checklist (maintainers):
 
 1. Check the phase exit criteria in the [roadmap](./docs/roadmap.md) (phase releases) or that `main` contains nothing unreleasable (other releases).
@@ -250,7 +260,7 @@ Release checklist (maintainers):
    git tag -s v0.1.0 -m "Spool v0.1.0"
    git push origin main v0.1.0
    ```
-6. Watch the "Release" workflow; check the published release notes and assets.
+6. Watch the "Release" workflow; check the published release notes and assets (installer, `.sig`, `latest.json`, `SHA256SUMS`).
 
 ## 10. License
 

@@ -57,7 +57,7 @@ Synthetic sources (test `VideoSource` / `AudioSource`) let the whole pipeline be
 
 ## 6. Distribution
 
-- Windows: NSIS installer (Tauri bundler), published on `winget` and Scoop.
+- Windows: NSIS installer, per user, no administrator rights (Tauri bundler; in phase 1 the hand-written `tools/installer.nsi`, [ADR-0014](./adr/0014-phase-1-nsis-installer.md)), published on `winget` and Scoop.
 - **Code signing** for the binaries and the installer (otherwise SmartScreen warnings).
 - **Releases**: GitHub Releases created by a tag-driven workflow, release notes generated from commit messages ([ADR-0010](./adr/0010-versioning-and-releases.md)).
 - **Signed** in-app updates from GitHub Releases, stable + beta channels; the automatic check is opt-in ([ADR-0011](./adr/0011-update-delivery.md)).

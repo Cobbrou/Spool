@@ -1,0 +1,109 @@
+; Spool's Windows installer (ADR-0014): per user, without administrator
+; rights, in %LOCALAPPDATA%\Programs\Spool. The release workflow builds it;
+; locally, after tools\fetch-ffmpeg.ps1 and
+; `cargo build --release -p spoold -p spool-cli`:
+;
+;   makensis /DVERSION=0.1.0 tools\installer.nsi
+;
+; which writes target\release\Spool_0.1.0_x64-setup.exe. Uninstalling keeps
+; the configuration, the logs and the clips.
+
+Unicode true
+SetCompressor /SOLID lzma
+RequestExecutionLevel user
+ManifestDPIAware true
+
+!ifndef VERSION
+  !error "Give the version: makensis /DVERSION=X.Y.Z tools\installer.nsi"
+!endif
+
+; makensis runs from the script's folder.
+!define ROOT ".."
+!define BIN "${ROOT}\target\release"
+!define FFMPEG "${ROOT}\.ffmpeg"
+!define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Spool"
+!define RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
+
+!include MUI2.nsh
+!include WinMessages.nsh
+
+Name "Spool"
+OutFile "${BIN}\Spool_${VERSION}_x64-setup.exe"
+InstallDir "$LOCALAPPDATA\Programs\Spool"
+
+!define MUI_FINISHPAGE_RUN "$INSTDIR\spoold.exe"
+!insertmacro MUI_PAGE_INSTFILES
+!insertmacro MUI_PAGE_FINISH
+!insertmacro MUI_UNPAGE_CONFIRM
+!insertmacro MUI_UNPAGE_INSTFILES
+; The user's language when it is one of these, English otherwise.
+!insertmacro MUI_LANGUAGE "English"
+!insertmacro MUI_LANGUAGE "French"
+
+; A running daemon keeps its files open.
+; ponytail: killed, so a clip being saved at that moment is lost; ask it to
+; quit over IPC once it has a command for that.
+!macro STOP_DAEMON
+  nsExec::Exec 'taskkill /F /IM spoold.exe'
+  Pop $0
+  Sleep 1000
+!macroend
+
+; Adds the install folder to the user's PATH (for `spool`), or with
+; KEEP = "" only removes it. PowerShell reads and writes the value
+; unexpanded, keeping its %VARIABLES%, and whole: NSIS strings stop at 1024
+; characters and would truncate a long PATH. The folder goes through the
+; environment, the user's name being free to hold a quote.
+!macro SET_PATH KEEP
+  System::Call 'kernel32::SetEnvironmentVariable(t "SPOOL_DIR", t "$INSTDIR")'
+  nsExec::Exec `powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$k = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment'); $$p = @($$k.GetValue('Path', '', 'DoNotExpandEnvironmentNames') -split ';' | Where-Object { $$_ -and $$_ -ne $$env:SPOOL_DIR }) ${KEEP}; $$k.SetValue('Path', $$p -join ';', 'ExpandString')"`
+  Pop $0
+  SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=500
+!macroend
+
+Section
+  !insertmacro STOP_DAEMON
+  SetOutPath "$INSTDIR"
+  ; FFmpeg's DLL names change with its major versions.
+  Delete "$INSTDIR\*.dll"
+  File "${BIN}\spoold.exe"
+  File "${BIN}\spool.exe"
+  ; The libraries spoold loads, and theirs: avcodec needs swresample.
+  File "${FFMPEG}\bin\avcodec-*.dll"
+  File "${FFMPEG}\bin\avformat-*.dll"
+  File "${FFMPEG}\bin\avutil-*.dll"
+  File "${FFMPEG}\bin\swresample-*.dll"
+  SetOutPath "$INSTDIR\licenses"
+  File /oname=Spool.txt "${ROOT}\LICENSE"
+  File /oname=FFmpeg.txt "${FFMPEG}\LICENSE.txt"
+
+  WriteUninstaller "$INSTDIR\uninstall.exe"
+  CreateShortcut "$SMPROGRAMS\Spool.lnk" "$INSTDIR\spoold.exe"
+  !insertmacro SET_PATH "+ $$env:SPOOL_DIR"
+
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "Spool"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${VERSION}"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\spoold.exe"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "Publisher" "Spool"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "URLInfoAbout" "https://github.com/Cobbrou/Spool"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
+  WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoModify" 1
+  WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoRepair" 1
+SectionEnd
+
+Section "Uninstall"
+  !insertmacro STOP_DAEMON
+  !insertmacro SET_PATH ""
+  ; Written by spoold when it starts at login (UX-07).
+  DeleteRegValue HKCU "${RUN_KEY}" "Spool"
+  DeleteRegKey HKCU "${UNINSTALL_KEY}"
+  Delete "$SMPROGRAMS\Spool.lnk"
+  Delete "$INSTDIR\spoold.exe"
+  Delete "$INSTDIR\spool.exe"
+  Delete "$INSTDIR\*.dll"
+  RMDir /r "$INSTDIR\licenses"
+  Delete "$INSTDIR\uninstall.exe"
+  RMDir "$INSTDIR"
+SectionEnd

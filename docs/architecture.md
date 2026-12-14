@@ -295,7 +295,7 @@ Decided in [ADR-0009](./adr/0009-technology-stack.md). Summary:
 | Tests | `cargo-nextest`, `proptest`, `insta`, `criterion`, `wiremock`, `cargo-fuzz`, `cargo-llvm-cov`; Vitest for the frontend | — |
 | Supply chain | `cargo-deny`, `cargo-audit` | — |
 | CI | GitHub Actions (`windows-latest` primary, `ubuntu-latest` for portable crates) | — |
-| Packaging | Tauri bundler (NSIS installer, daemon shipped as a sidecar), Tauri updater (signed), winget | — |
+| Packaging | Tauri bundler (NSIS installer, daemon shipped as a sidecar), Tauri updater (signed), winget; until `spool-app` exists, a hand-written NSIS script (`tools/installer.nsi`) | [ADR-0014](./adr/0014-phase-1-nsis-installer.md) |
 | Releases & updates | GitHub Releases from version tags, notes by git-cliff; `spool-update` (`semver`) checks, `tauri-plugin-updater` installs | [ADR-0010](./adr/0010-versioning-and-releases.md), [ADR-0011](./adr/0011-update-delivery.md) |
 | Plugins (P8) | WASM components via `wasmtime` | — |
 | Local AI (P7) | `ort` (ONNX Runtime) | — |
