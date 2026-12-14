@@ -145,7 +145,7 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 **Goal**: a real application people want to open.
 
 ### Scope
-- [ ] `spool-app` application (Tauri + Svelte): library with search/filters/sorting/tags/favorites, player with visual trim bar and inspector, live daemon controls, settings editor, first-run wizard, themes and reactive EN/FR i18n done ([`apps/spool-app`](../apps/spool-app/README.md)); in-app updater and installer to come
+- [ ] `spool-app` application (Tauri + Svelte): library with search/filters/sorting/tags/favorites, game icons and cover art, player with visual trim bar and inspector, live daemon controls, settings editor, first-run wizard with GPU/encoder probing, themes, reactive EN/FR i18n and signed in-app updater done ([`apps/spool-app`](../apps/spool-app/README.md)); installer bundling to come
 - [x] LIB-01 — SQLite clip index, rebuilt from the sidecars when empty
 - [x] LIB-02 — JSON sidecar next to each clip
 - [x] LIB-05 — Sort, filter and search the index by game, date, duration, tags and favorites, with `spool list` until the UI exists; filtering by location waits for phase 3 storage
@@ -157,10 +157,12 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 - [x] GAME-01 — Game detection: the last known game to take the foreground, while it runs, from the libraries of Steam, Epic, GOG and Battle.net and a short list of our own (`spool-games`, [ADR-0021](./adr/0021-game-detection.md)); clips and screenshots go to its folder, with its name, executable and Steam app ID in the sidecar, and `spool status` shows it
 - [x] GAME-02 — Custom games: `games.custom` in `config.toml` treats an executable (by file name or full path) as a named game
 - [x] GAME-03 — Per-game profiles: `[games.profiles."<name or exe>"]` in `config.toml` overrides video, audio, buffer length and clips folder for a detected game, restarting the pipeline only when capture/encode settings change; upload rules wait for phase 3
+- [x] GAME-04 — Game metadata: local game icons, cover art and header banners resolved from Steam's local `appcache/librarycache` and Spool's local game cache with zero network calls (`spool-games::metadata`), shown in `spool-app`'s sidebar and library view
 - [x] GAME-05 — Exclusion list: `games.exclude` in `config.toml` ignores listed executables for game detection and pauses monitor capture and screenshots while one is in the foreground
 - [x] CAP-04 — Automatic source selection: `capture.follow_game` in `config.toml` (overridable per game in `[games.profiles]`) automatically captures the detected game's window via WGC while it runs and falls back to the main monitor when it exits
 - [x] CAP-08 — Cursor shown / hidden: `capture.cursor` in `config.toml` (default `false`, overridable per game in `[games.profiles]`) toggles cursor capture in WGC
-- [ ] Games: GAME-04, CAP-09, ENC-09
+- [x] CAP-09 — Multi-monitor: `capture.monitor` in `config.toml` (overridable per game in `[games.profiles]`, selectable in `spool-app` Settings) captures any chosen monitor via WGC or DXGI Desktop Duplication, and follows the detected game's monitor on DXGI when `capture.follow_game` is enabled
+- [x] ENC-09 — Automatic capability detection: `spool-encode::probe` enumerates DXGI adapters, probes working hardware H.264 encoders (NVENC/AMF/QSV) and suggests adapter, resolution, FPS and quality settings (`spool probe` in CLI and pre-selected in `spool-app`'s first-run wizard)
 - [x] BUF-03 — Multiple durations: `hotkeys.short_clips` in `config.toml`, each hotkey saving only the last N seconds of the buffer, and `spool clip <seconds>`
 - [x] BUF-05 — Manual recording: start and stop a full recording (`hotkeys.record` / `Alt+F12`, tray menu, or `spool record start` / `stop`), written as a crash-safe fragmented MP4 (`frag_keyframe+empty_moov+default_base_moof`) and indexed in the library
 - [x] BUF-08 — Buffer only while gaming: `buffer.only_while_gaming` in `config.toml` starts the capture and encoding pipeline only when a game is detected and stops it when the game exits
@@ -171,11 +173,12 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 - [x] UX-09 — Light / Dark / System theme in `spool-app`
 - [x] UX-12 — Signed in-app updates (`tauri-plugin-updater` + `spool-update`, [ADR-0011](./adr/0011-update-delivery.md)): check, Ed25519 signature verification, download progress and confirmation modal in `spool-app`; refused while a game runs, a recording is active, or on Scoop/portable builds (needs the maintainer's public key in `tauri.conf.json` for production releases)
 - [x] UX-13 — Accessibility in `spool-app`: semantic landmarks, keyboard shortcuts, focus-visible rings, live toast announcements, `prefers-reduced-motion`
-- [ ] UX: UX-15 (beta channel), PRV-05
+- [x] UX-15 — Update channels: `[updates] channel = "stable" | "beta"` in `config.toml` and `spool-app` Settings; beta queries GitHub Releases REST API for pre-releases with `latest.json` ([ADR-0011](./adr/0011-update-delivery.md))
+- [x] PRV-05 — Local crash reports: panic hook writing home-redacted `.crash.txt` reports and Windows unhandled-exception filter writing `.dmp` minidumps into `%LOCALAPPDATA%\Spool\crashes` (max 10 files, never sent automatically); accessible via `spool crashes` and `spool-app` Settings
 
 ### Exit criteria
 - [ ] A closed UI has no impact on the daemon; an open UI stays smooth with 5,000 clips.
-- [ ] Index rebuild from sidecars tested.
+- [x] Index rebuild from sidecars tested (`spool-library::index::tests::rebuilds_from_the_sidecars`).
 - [ ] Public beta published (`v0.2.0-beta.N` pre-releases on the beta channel).
 - [ ] An update from one beta to the next installs from the UI with its signature verified.
 
