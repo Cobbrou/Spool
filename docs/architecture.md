@@ -231,26 +231,28 @@ Spool/
 
 ### 7.3 JSON sidecar (portable source of truth)
 
+`<clip>.spool.json`, written by `spool-library` next to each clip ([ADR-0016](./adr/0016-clip-sidecars-and-index.md)):
+
 ```json
 {
   "schema": 1,
   "id": "01JF3Z8Q7X5K2M9N4P6R8T0V1W",
-  "created_at": "2026-12-12T21:04:33+01:00",
-  "game": { "name": "Counter-Strike 2", "exe": "cs2.exe", "steam_app_id": 730 },
+  "created_at": "2026-12-12T20:04:33.512Z",
+  "game": { "name": "Counter-Strike 2", "exe": "cs2.exe" },
   "duration_ms": 30000,
-  "video": { "codec": "h264", "width": 1920, "height": 1080, "fps": 60, "hdr": false },
+  "video": { "codec": "h264", "width": 1920, "height": 1080, "fps": 60 },
   "audio_tracks": [
-    { "index": 0, "label": "Game", "codec": "aac" },
-    { "index": 1, "label": "Microphone", "codec": "aac" }
+    { "label": "system audio", "codec": "aac" },
+    { "label": "microphone", "codec": "aac" }
   ],
   "tags": ["ace"],
-  "favorite": true,
-  "markers": [{ "at_ms": 21500, "kind": "kill", "source": "cs2-gsi" }],
-  "sha256": "…"
+  "favorite": true
 }
 ```
 
-The SQLite database is a **cache/index**: it can be fully rebuilt from sidecars (LIB-08).
+`id` is a ULID, `created_at` is UTC, and `audio_tracks` follows the clip's track order. Fields arrive with their feature, without a new schema: `sha256` with phase 3 sync, `markers` with game events, `hdr` with HDR capture, `steam_app_id` with game detection.
+
+The SQLite database (`library.db`) is a **cache/index**: one row per clip, plus the whole sidecar. The daemon rebuilds it from the sidecars whenever it is empty (LIB-01); rebuilding from remote storage is LIB-08.
 
 ### 7.4 Configuration
 

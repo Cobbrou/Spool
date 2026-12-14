@@ -1,0 +1,210 @@
+//! `<clip>.spool.json` (LIB-02): what Spool knows about a clip, next to it
+//! and, with phase 3, uploaded with it. Readers ignore the fields they do not
+//! know, so new fields only need a default; anything else bumps [`SCHEMA`].
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+use spool_core::config::write_atomic;
+
+use crate::LibraryError;
+
+/// The sidecar format this Spool writes, and the newest it reads.
+pub const SCHEMA: u32 = 1;
+
+const EXTENSION: &str = "spool.json";
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Sidecar {
+    pub schema: u32,
+    /// A ULID ([`new_id`]): the clip's identity on every PC and backend.
+    pub id: String,
+    pub created_at: Timestamp,
+    pub game: Game,
+    pub duration_ms: u64,
+    pub video: Video,
+    /// One per audio track of the clip, in its order.
+    pub audio_tracks: Vec<AudioTrack>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub favorite: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Game {
+    pub name: String,
+    /// The executable, when the game is known by one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exe: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Video {
+    pub codec: String,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AudioTrack {
+    /// What the track holds: `system audio`, `microphone`.
+    pub label: String,
+    pub codec: String,
+}
+
+/// `<folder>/<name>.mp4` → `<folder>/<name>.spool.json`.
+pub fn sidecar_path(clip: &Path) -> PathBuf {
+    clip.with_extension(EXTENSION)
+}
+
+/// The clip a sidecar describes: `<name>.spool.json` → `<name>.mp4`.
+// ponytail: every clip is an MP4; store the file name in the sidecar when
+// manual recordings (BUF-05) write another container.
+pub(crate) fn clip_path(sidecar: &Path) -> Option<PathBuf> {
+    let name = sidecar.file_name()?.to_str()?;
+    let stem = name.strip_suffix(&format!(".{EXTENSION}"))?;
+    Some(sidecar.with_file_name(format!("{stem}.mp4")))
+}
+
+impl Sidecar {
+    /// Writes the sidecar of `clip`, atomically, and returns its path.
+    pub fn write(&self, clip: &Path) -> Result<PathBuf, LibraryError> {
+        let path = sidecar_path(clip);
+        let json = serde_json::to_string_pretty(self)?;
+        write_atomic(&path, &json).map_err(|source| LibraryError::Write {
+            path: path.clone(),
+            source,
+        })?;
+        Ok(path)
+    }
+
+    pub fn read(path: &Path) -> Result<Self, LibraryError> {
+        let text = fs::read_to_string(path).map_err(|source| LibraryError::Read {
+            path: path.to_owned(),
+            source,
+        })?;
+        let parse = |source| LibraryError::Parse {
+            path: path.to_owned(),
+            source,
+        };
+        // The schema first: a newer one says so rather than failing on a field.
+        #[derive(Deserialize)]
+        struct Schema {
+            schema: u32,
+        }
+        let Schema { schema } = serde_json::from_str(&text).map_err(parse)?;
+        if schema > SCHEMA {
+            return Err(LibraryError::Schema {
+                path: path.to_owned(),
+                schema,
+            });
+        }
+        serde_json::from_str(&text).map_err(parse)
+    }
+}
+
+/// A new ULID: 48 bits of milliseconds since 1970, then 80 random bits, in
+/// Crockford's base 32. Two IDs of different milliseconds sort by time.
+pub fn new_id(at: Timestamp) -> Result<String, LibraryError> {
+    const DIGITS: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    let mut random = [0u8; 10];
+    getrandom::fill(&mut random).map_err(LibraryError::Random)?;
+    let ms = u128::try_from(at.as_millisecond()).unwrap_or(0) & ((1 << 48) - 1);
+    let value = random.iter().fold(ms, |v, &b| v << 8 | u128::from(b));
+    // 26 digits of 5 bits: the first holds the top 3 of the 128.
+    Ok((0..26)
+        .map(|i| char::from(DIGITS[(value >> (125 - 5 * i)) as usize & 31]))
+        .collect())
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    pub(crate) fn sample(id: &str) -> Sidecar {
+        Sidecar {
+            schema: SCHEMA,
+            id: id.into(),
+            created_at: "2026-12-12T20:04:33Z".parse().unwrap(),
+            game: Game {
+                name: "Desktop".into(),
+                exe: None,
+            },
+            duration_ms: 30_000,
+            video: Video {
+                codec: "h264".into(),
+                width: 1920,
+                height: 1080,
+                fps: 60,
+            },
+            audio_tracks: vec![AudioTrack {
+                label: "system audio".into(),
+                codec: "aac".into(),
+            }],
+            tags: Vec::new(),
+            favorite: false,
+        }
+    }
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("spool-sidecar-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn round_trips_next_to_its_clip() {
+        let dir = temp("round-trip");
+        let clip = dir.join("2026-12-12_21-04-33.mp4");
+        let path = sample("A").write(&clip).unwrap();
+        assert_eq!(path, dir.join("2026-12-12_21-04-33.spool.json"));
+        assert_eq!(clip_path(&path), Some(clip));
+        assert_eq!(Sidecar::read(&path).unwrap(), sample("A"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn reads_older_and_refuses_newer_schemas() {
+        let dir = temp("schema");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.spool.json");
+        // Unknown fields from a later version of schema 1, missing defaults.
+        let mut json = serde_json::to_value(sample("A")).unwrap();
+        json["markers"] = serde_json::json!([]);
+        json.as_object_mut().unwrap().remove("tags");
+        fs::write(&path, json.to_string()).unwrap();
+        assert_eq!(Sidecar::read(&path).unwrap(), sample("A"));
+
+        fs::write(&path, r#"{"schema": 2, "id": 7}"#).unwrap();
+        assert!(matches!(
+            Sidecar::read(&path),
+            Err(LibraryError::Schema { schema: 2, .. })
+        ));
+        fs::write(&path, "{}").unwrap();
+        assert!(matches!(
+            Sidecar::read(&path),
+            Err(LibraryError::Parse { .. })
+        ));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn ids_are_ulids_sorted_by_time() {
+        let at = |s: &str| s.parse::<Timestamp>().unwrap();
+        let first = new_id(at("2026-12-12T20:04:33Z")).unwrap();
+        let second = new_id(at("2026-12-12T20:04:33.001Z")).unwrap();
+        assert_eq!(first.len(), 26);
+        assert!(first < second);
+        assert_ne!(first, new_id(at("2026-12-12T20:04:33Z")).unwrap());
+        // 1 ms after 1970: the time digits are 0…01.
+        assert!(
+            new_id(at("1970-01-01T00:00:00.001Z"))
+                .unwrap()
+                .starts_with("0000000001")
+        );
+    }
+}

@@ -25,6 +25,12 @@ pub fn logs_dir() -> Option<PathBuf> {
     })
 }
 
+/// `%LOCALAPPDATA%\Spool\library.db`, `~/.local/share/spool/library.db`:
+/// the clip index, which the sidecars rebuild if it is lost.
+pub fn library_db() -> Option<PathBuf> {
+    BaseDirs::new().map(|d| d.data_local_dir().join(APP).join("library.db"))
+}
+
 /// The user's home folder, which [`redact_home`] keeps out of the logs.
 pub fn home_dir() -> Option<PathBuf> {
     BaseDirs::new().map(|d| d.home_dir().to_owned())

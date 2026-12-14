@@ -1,0 +1,23 @@
+[package]
+name = "spool-library"
+description = "The clip library: JSON sidecars next to each clip and their SQLite index."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+getrandom = "0.4.4"
+jiff = { version = "1.1.1", features = ["serde"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
+rusqlite_migration = "2.9.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+spool-core = { path = "../spool-core" }
+thiserror = "2.0.21"
+tracing = "0.1.44"

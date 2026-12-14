@@ -25,6 +25,7 @@ Every structural decision is recorded in a short ADR: context, decision, consequ
 | [0013](./0013-fps-budget-reference-setup.md) | The FPS budget applies to the reference setup | Accepted |
 | [0014](./0014-phase-1-nsis-installer.md) | A hand-written NSIS installer until the Tauri application exists | Accepted |
 | [0015](./0015-own-minimal-ffmpeg-build.md) | Build our own minimal FFmpeg | Accepted |
+| [0016](./0016-clip-sidecars-and-index.md) | Clip sidecars as the source of truth, SQLite as their index | Accepted |
 
 ## Writing an ADR
 

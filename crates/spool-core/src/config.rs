@@ -325,7 +325,8 @@ impl Config {
 }
 
 /// Temporary file, `fsync`, rename: `path` is either absent or complete.
-fn write_atomic(path: &Path, contents: &str) -> io::Result<()> {
+/// Every Spool file but the clips goes through it (the sidecars too).
+pub fn write_atomic(path: &Path, contents: &str) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }

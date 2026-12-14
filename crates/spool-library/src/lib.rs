@@ -1,0 +1,48 @@
+//! The clip library: a JSON sidecar next to each clip, its portable source
+//! of truth (LIB-02), and the SQLite index of every clip (LIB-01), a cache
+//! that the sidecars rebuild (`docs/architecture.md` §7.3,
+//! [ADR-0016](../../docs/adr/0016-clip-sidecars-and-index.md)).
+
+mod index;
+mod sidecar;
+
+use std::io;
+use std::path::PathBuf;
+
+use thiserror::Error;
+
+pub use index::Library;
+pub use sidecar::{AudioTrack, Game, SCHEMA, Sidecar, Video, new_id, sidecar_path};
+
+#[derive(Debug, Error)]
+pub enum LibraryError {
+    #[error("cannot read {path}: {source}")]
+    Read { path: PathBuf, source: io::Error },
+    #[error("cannot write {path}: {source}")]
+    Write { path: PathBuf, source: io::Error },
+    #[error("{path} is not a Spool sidecar: {source}")]
+    Parse {
+        path: PathBuf,
+        source: serde_json::Error,
+    },
+    #[error("{path} comes from a newer Spool (sidecar schema {schema}): update Spool to read it")]
+    Schema { path: PathBuf, schema: u32 },
+    #[error("cannot encode a sidecar: {0}")]
+    Encode(#[from] serde_json::Error),
+    #[error("cannot open the library index {path}: {source}")]
+    Open {
+        path: PathBuf,
+        source: rusqlite::Error,
+    },
+    #[error(
+        "cannot update the library index {path}: {source}; delete it and Spool rebuilds it from the clips"
+    )]
+    Migrate {
+        path: PathBuf,
+        source: rusqlite_migration::Error,
+    },
+    #[error("library index: {0}")]
+    Index(#[from] rusqlite::Error),
+    #[error("no random source to name the clip: {0}")]
+    Random(getrandom::Error),
+}

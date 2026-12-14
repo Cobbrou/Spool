@@ -14,6 +14,7 @@ jiff = "1.1"
 spool-core = { path = "../../crates/spool-core" }
 spool-gpu = { path = "../../crates/spool-gpu" }
 spool-ipc = { path = "../../crates/spool-ipc" }
+spool-library = { path = "../../crates/spool-library" }
 spool-pipeline = { path = "../../crates/spool-pipeline" }
 spool-platform = { path = "../../crates/spool-platform" }
 spool-update = { path = "../../crates/spool-update" }

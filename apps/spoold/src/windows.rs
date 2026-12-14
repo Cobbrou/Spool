@@ -10,11 +10,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, anyhow};
-use jiff::ZonedDateTime;
+use jiff::{Timestamp, ZonedDateTime};
 use spool_core::config::{self, Config};
 use spool_core::paths;
 use spool_gpu::adapters::adapters;
 use spool_ipc::{Request, Response, Server, Status};
+use spool_library::{AudioTrack, Game, Library, SCHEMA, Sidecar, Video, new_id};
 use spool_pipeline::{
     AudioSource, CaptureBackend, Pipeline, PipelineError, RateControl, VideoSettings,
 };
@@ -218,6 +219,7 @@ fn control(
     let _ = started.send(Ok(()));
     let since = Instant::now();
     info!("replay buffer on: {buffer_secs} s");
+    let library = open_library(folder);
     let counters = tracing::enabled!(Level::DEBUG);
     let (mut next, mut last) = (Instant::now() + COUNTERS_EVERY, [0; 3]);
     loop {
@@ -241,12 +243,13 @@ fn control(
         let response = match request {
             Request::SaveClip => {
                 match save(&pipeline, folder, Duration::from_secs(buffer_secs.into())) {
-                    Ok((path, length)) => {
+                    Ok((path, at, length)) => {
                         info!(
                             "clip saved: {} ({:.1} s)",
                             path.display(),
                             length.as_secs_f64()
                         );
+                        record(library.as_ref(), config, &path, at, length);
                         notifier.clip_saved(&path, length);
                         Response::ClipSaved {
                             path,
@@ -313,13 +316,81 @@ fn save(
     pipeline: &Pipeline,
     folder: &Path,
     length: Duration,
-) -> anyhow::Result<(PathBuf, Duration)> {
-    let path = paths::clip_path(folder, GAME, &ZonedDateTime::now());
+) -> anyhow::Result<(PathBuf, Timestamp, Duration)> {
+    let now = ZonedDateTime::now();
+    let path = paths::clip_path(folder, GAME, &now);
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|e| anyhow!("cannot create {}: {e}", dir.display()))?;
     }
     let length = pipeline.save(&path, length)?;
-    Ok((path, length))
+    Ok((path, now.timestamp(), length))
+}
+
+/// The clip index (LIB-01), rebuilt from the sidecars when empty: new, or
+/// deleted to repair it. Without it clips are still saved, with their sidecar.
+fn open_library(folder: &Path) -> Option<Library> {
+    let Some(path) = paths::library_db() else {
+        warn!("cannot find the local application data folder: clips are not indexed");
+        return None;
+    };
+    let mut library = match Library::open(&path) {
+        Ok(library) => library,
+        Err(e) => {
+            warn!("{e}: clips are not indexed");
+            return None;
+        }
+    };
+    if library.count().is_ok_and(|count| count == 0) {
+        match library.rebuild(folder) {
+            Ok(count) => info!("library index rebuilt: {count} clips"),
+            Err(e) => warn!("cannot rebuild the library index: {e}"),
+        }
+    }
+    Some(library)
+}
+
+/// Writes the sidecar of a saved clip (LIB-02) and indexes it. The clip is
+/// already safe: a failure here is logged, not reported as a failed save.
+fn record(
+    library: Option<&Library>,
+    config: &spool_pipeline::Config,
+    clip: &Path,
+    at: Timestamp,
+    length: Duration,
+) {
+    let result = new_id(at).and_then(|id| {
+        let sidecar = Sidecar {
+            schema: SCHEMA,
+            id,
+            created_at: at,
+            game: Game {
+                name: GAME.into(),
+                exe: config.window.clone(),
+            },
+            duration_ms: u64::try_from(length.as_millis()).unwrap_or(u64::MAX),
+            video: Video {
+                codec: "h264".into(),
+                width: config.video.width,
+                height: config.video.height,
+                fps: config.video.fps,
+            },
+            audio_tracks: config
+                .audio
+                .iter()
+                .map(|source| AudioTrack {
+                    label: source.name().into(),
+                    codec: "aac".into(),
+                })
+                .collect(),
+            tags: Vec::new(),
+            favorite: false,
+        };
+        sidecar.write(clip)?;
+        library.map_or(Ok(()), |library| library.add(clip, &sidecar))
+    });
+    if let Err(e) = result {
+        warn!("clip {}: {e}", clip.display());
+    }
 }
 
 /// The `updates` thread (UX-14, ADR-0011): checks when asked and, if `auto`,
