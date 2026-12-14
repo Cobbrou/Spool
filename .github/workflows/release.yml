@@ -32,6 +32,13 @@ jobs:
         with:
           fetch-depth: 0
 
+      # actions/checkout replaces an annotated tag with a lightweight one; the
+      # tag message opens the release notes.
+      - name: Fetch the annotated tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"
+
       - name: Validate the tag
         id: validate
         env:
