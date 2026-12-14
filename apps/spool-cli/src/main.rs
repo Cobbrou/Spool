@@ -1,6 +1,6 @@
 //! `spool`, the command line of the daemon (UX-10): sends one request to
 //! `spoold` and prints its answer, or organizes a clip of the library
-//! itself (LIB-06, EDT-01).
+//! itself (LIB-06, EDT-01, SHR-01).
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -43,6 +43,9 @@ Commands:
             Add tags to a clip
   untag <clip> <tag>...
             Remove tags from a clip
+  copy <clip>
+            Copy a clip to the clipboard as a file, to paste it into
+            Discord, a chat or a folder
   trim <clip> <start> <end>
             Save the part of a clip between two times, in seconds (12.5),
             as a new clip next to it, without re-encoding: it starts on
@@ -77,6 +80,7 @@ fn run(args: &[&str]) -> anyhow::Result<()> {
             return Ok(());
         }
         ["logs"] => return logs(),
+        ["copy", clip] => return copy(clip),
         ["list", options @ ..] => return list(options),
         ["favorite", clip] => return edit(clip, |s| s.favorite = true),
         ["unfavorite", clip] => return edit(clip, |s| s.favorite = false),
@@ -278,4 +282,21 @@ fn logs() -> anyhow::Result<()> {
     #[cfg(target_os = "windows")]
     spool_platform::open_folder(&dir).with_context(|| format!("cannot open {}", dir.display()))?;
     Ok(())
+}
+
+/// Copies a clip to the clipboard as a file (SHR-01).
+fn copy(clip: &str) -> anyhow::Result<()> {
+    let clip = Path::new(clip);
+    if !clip.is_file() {
+        bail!("{} is not a file", clip.display());
+    }
+    #[cfg(target_os = "windows")]
+    spool_platform::copy_file(clip)?;
+    #[cfg(not(target_os = "windows"))]
+    bail!("copying to the clipboard works on Windows only so far");
+    #[cfg(target_os = "windows")]
+    {
+        println!("Copied: {}", clip.display());
+        Ok(())
+    }
 }

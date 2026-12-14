@@ -1,7 +1,8 @@
 //! spool-app: the Spool window. Lists the clips of the index that spoold
 //! keeps (LIB-01) with their thumbnails (LIB-03), plays them in the webview
-//! (LIB-04) and saves trims of them (EDT-01, ADR-0020). Trims are the only
-//! files it writes, with their sidecar and index row, as `spool trim` does.
+//! (LIB-04), saves trims of them (EDT-01, ADR-0020) and copies them to the
+//! clipboard as files (SHR-01). Trims are the only files it writes, with
+//! their sidecar and index row, as `spool trim` does.
 //!
 //! The webview runs with `--enable-blink-features=AudioVideoTracks`
 //! (`tauri.conf.json`): without it Chromium plays a clip's first audio
@@ -100,6 +101,19 @@ fn trim(path: PathBuf, start_ms: u64, end_ms: u64) -> Result<Item, String> {
         .map_err(|e| e.to_string())
 }
 
+/// Puts the clip or screenshot at `path` on the clipboard as a file
+/// (SHR-01), to paste it into Discord, a chat or a folder.
+#[tauri::command]
+fn copy(path: PathBuf) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    return spool_platform::copy_file(&path).map_err(|e| e.to_string());
+    #[cfg(not(target_os = "windows"))]
+    Err(format!(
+        "cannot copy {}: the clipboard works on Windows only so far",
+        path.display()
+    ))
+}
+
 fn main() {
     let result = tauri::Builder::default()
         .setup(|app| {
@@ -109,7 +123,7 @@ fn main() {
             Ok(())
         })
         .manage(Readable::default())
-        .invoke_handler(tauri::generate_handler![clips, trim])
+        .invoke_handler(tauri::generate_handler![clips, trim, copy])
         .run(tauri::generate_context!());
     if let Err(e) = result {
         eprintln!("spool-app failed: {e}");

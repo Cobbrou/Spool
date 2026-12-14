@@ -34,7 +34,9 @@
   let start = $state(0);
   let end = $state(0);
   let trimming = $state(false);
-  let trimError = $state<string | null>(null);
+  let copied = $state(false);
+  // What went wrong with the last trim or copy, as the page says it.
+  let failure = $state<string | null>(null);
 
   async function load() {
     try {
@@ -58,7 +60,8 @@
     track = 0;
     start = 0;
     end = item.duration_ms / 1000;
-    trimError = null;
+    copied = false;
+    failure = null;
   }
 
   // Saves the marked part as a new clip, then plays it.
@@ -73,9 +76,20 @@
       await load();
       show(trim);
     } catch (e) {
-      trimError = String(e);
+      failure = t('trim-error', { error: String(e) });
     } finally {
       trimming = false;
+    }
+  }
+
+  // Puts the file on the clipboard (SHR-01), to paste into Discord.
+  async function copy(item: Item) {
+    try {
+      await invoke('copy', { path: item.path });
+      copied = true;
+      failure = null;
+    } catch (e) {
+      failure = t('copy-error', { error: String(e) });
     }
   }
 
@@ -97,6 +111,7 @@
     <header>
       <button onclick={() => (open = null)}>← {t('player-back')}</button>
       <span class="title">{open.game.name} · {date(open.created_at)}</span>
+      <button onclick={() => open && copy(open)}>{copied ? t('copy-done') : t('copy')}</button>
       {#if open.kind !== 'screenshot'}
         {@const clip = open}
         <button onclick={() => (start = video?.currentTime ?? 0)}>{t('trim-start')}</button>
@@ -120,7 +135,7 @@
         {/if}
       {/if}
     </header>
-    {#if trimError}<p class="note" role="alert">{t('trim-error', { error: trimError })}</p>{/if}
+    {#if failure}<p class="note" role="alert">{failure}</p>{/if}
     {#if open.kind === 'screenshot'}
       <img src={convertFileSrc(open.path)} alt={t('library-screenshot')} />
     {:else}

@@ -1,4 +1,4 @@
-# The Spool window (spool-app): the clip library, its player and trims.
+# The Spool window (spool-app): the clip library, its player, trims and copies.
 library-empty = No clips yet. Save one with Alt+F10, the default hotkey.
 library-error = Cannot read the library: { $error }
 library-screenshot = Screenshot
@@ -15,6 +15,11 @@ trim-save = Save trim
 trim-saving = Saving…
 trim-hint = The trim starts on the keyframe at or before its start, up to 1 s earlier.
 trim-error = Cannot trim: { $error }
+
+# Copies (SHR-01): the file on the clipboard, to paste into Discord, a chat or a folder.
+copy = Copy
+copy-done = Copied
+copy-error = Cannot copy: { $error }
 
 # Audio tracks, by the label spoold gives them in the sidecar.
 track-system-audio = System audio

@@ -1,6 +1,6 @@
 [package]
 name = "spool-app"
-description = "The Spool window: the clip library, its player and trims."
+description = "The Spool window: the clip library, its player, trims and copies."
 version = "0.1.0-alpha.1"
 edition = "2024"
 rust-version = "1.98"
@@ -21,9 +21,10 @@ spool-core = { path = "../../../crates/spool-core" }
 spool-library = { path = "../../../crates/spool-library" }
 tauri = { version = "2", features = ["protocol-asset"] }
 
-# FFmpeg, for trims (EDT-01): built for Windows only so far (see spool-mux).
+# FFmpeg for trims (EDT-01), the clipboard (SHR-01): Windows only so far.
 [target.'cfg(target_os = "windows")'.dependencies]
 spool-mux = { path = "../../../crates/spool-mux" }
+spool-platform = { path = "../../../crates/spool-platform" }
 
 [lints.rust]
 unsafe_code = "forbid"

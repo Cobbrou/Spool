@@ -1,10 +1,13 @@
 //! Desktop integration: global hotkeys and tray icon (UX-01, UX-02), run on
 //! the platform's message loop, the "clip saved" feedback (UX-03) and the
-//! start with the system (UX-07), what the logs say about the machine and
-//! opening a folder. Windows only for now (ADR-0008).
+//! start with the system (UX-07), what the logs say about the machine,
+//! opening a folder, and a clip copied to the clipboard as a file (SHR-01).
+//! Windows only for now (ADR-0008).
 
 #[cfg(target_os = "windows")]
 mod autostart;
+#[cfg(target_os = "windows")]
+mod clipboard;
 #[cfg(target_os = "windows")]
 mod i18n;
 #[cfg(target_os = "windows")]
@@ -15,6 +18,8 @@ mod system;
 mod windows;
 #[cfg(target_os = "windows")]
 pub use autostart::set_autostart;
+#[cfg(target_os = "windows")]
+pub use clipboard::copy_file;
 #[cfg(target_os = "windows")]
 pub use notify::Notifier;
 #[cfg(target_os = "windows")]
