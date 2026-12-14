@@ -253,11 +253,11 @@ Release checklist (maintainers):
 
 1. Check the phase exit criteria in the [roadmap](./docs/roadmap.md) (phase releases) or that `main` contains nothing unreleasable (other releases).
 2. Bump the version in the workspace `Cargo.toml` (`[workspace.package] version`), and in `tauri.conf.json` / `package.json` once they exist.
-3. Update the changelog: `git cliff --tag v0.1.0 -o CHANGELOG.md`.
+3. Write the tag message in a file: a short summary of the release and its known limitations. It opens the release notes and the changelog entry. Update the changelog with it: `git cliff --tag v0.1.0 --with-tag-message "$(cat tag-message.txt)" -o CHANGELOG.md` (on Windows, run the `git-cliff.exe` binary rather than an `npx` or `.cmd` shim, which cuts the message at its first line).
 4. Commit: `chore(release): v0.1.0`.
 5. Create an annotated, signed tag and push it:
    ```bash
-   git tag -s v0.1.0 -m "Spool v0.1.0"
+   git tag -s v0.1.0 -F tag-message.txt
    git push origin main v0.1.0
    ```
 6. Watch the "Release" workflow; check the published release notes and assets (installer, `.sig`, `latest.json`, `SHA256SUMS`).
