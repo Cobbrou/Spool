@@ -79,8 +79,10 @@
     search.trim().length > 0 || kind !== 'all' || favoritesOnly || selectedGame !== null || selectedTag !== null,
   );
 
-  const formatDate = (at: string) =>
-    new Date(at).toLocaleString(currentLang(), { dateStyle: 'medium', timeStyle: 'short' });
+  const dateFormatter = $derived(
+    new Intl.DateTimeFormat(currentLang(), { dateStyle: 'medium', timeStyle: 'short' }),
+  );
+  const formatDate = (at: string) => dateFormatter.format(new Date(at));
 </script>
 
 <section class="library" aria-label={t('nav-library')}>

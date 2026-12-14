@@ -487,4 +487,85 @@ mod tests {
         drop(library);
         fs::remove_dir_all(&dir).unwrap();
     }
+
+    #[test]
+    fn lists_5000_clips_quickly() {
+        let dir = std::env::temp_dir().join(format!("spool-5000-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut library = Library::open(&dir.join("library.db")).unwrap();
+        let games = [
+            "Valorant",
+            "Counter-Strike 2",
+            "Elden Ring",
+            "Hades II",
+            "Apex Legends",
+        ];
+        let tags = ["clutch", "ace", "funny", "boss", "win"];
+
+        // Bulk-insert 5,000 clips in one transaction (Phase 2 exit criterion).
+        let tx = library.db.transaction().unwrap();
+        {
+            let mut stmt = tx
+                .prepare(
+                    "INSERT INTO clips (id, path, created_at, game, duration_ms, favorite, sidecar)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                )
+                .unwrap();
+            let base_ms: i64 = 1_765_000_000_000;
+            for i in 0..5_000u64 {
+                let mut s = sample(&format!("CLIP{i:05}"));
+                s.game.name = games[(i as usize) % games.len()].to_owned();
+                s.created_at = Timestamp::from_millisecond(base_ms + (i as i64) * 60_000).unwrap();
+                s.duration_ms = 10_000 + (i % 120) * 1_000;
+                s.favorite = i % 10 == 0;
+                s.tags = vec![
+                    tags[(i as usize) % tags.len()].to_owned(),
+                    tags[((i as usize) + 2) % tags.len()].to_owned(),
+                ];
+                let json = serde_json::to_string(&s).unwrap();
+                let path = format!("C:\\Clips\\{}\\clip-{i:05}.mp4", s.game.name);
+                stmt.execute(params![
+                    s.id,
+                    path,
+                    s.created_at.as_millisecond(),
+                    s.game.name,
+                    s.duration_ms as i64,
+                    i64::from(s.favorite),
+                    json,
+                ])
+                .unwrap();
+            }
+        }
+        tx.commit().unwrap();
+
+        let start = std::time::Instant::now();
+        let all = library.list(&Query::default()).unwrap();
+        let list_elapsed = start.elapsed();
+        assert_eq!(all.len(), 5_000);
+        // Must stay smooth even in unoptimized debug builds.
+        assert!(
+            list_elapsed < Duration::from_secs(2),
+            "listing 5,000 clips took {list_elapsed:?}"
+        );
+
+        let filter_start = std::time::Instant::now();
+        let filtered = library
+            .list(&Query {
+                game: Some("Valorant".to_owned()),
+                tags: vec!["clutch".to_owned()],
+                favorites_only: true,
+                sort: Sort::Longest,
+                ..Query::default()
+            })
+            .unwrap();
+        let filter_elapsed = filter_start.elapsed();
+        assert!(!filtered.is_empty());
+        assert!(
+            filter_elapsed < Duration::from_secs(1),
+            "filtering 5,000 clips took {filter_elapsed:?}"
+        );
+
+        drop(library);
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

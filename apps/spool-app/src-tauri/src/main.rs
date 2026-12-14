@@ -12,6 +12,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
@@ -82,7 +83,9 @@ struct UpdateProgress {
 struct Readable(Mutex<HashSet<PathBuf>>);
 
 /// Every clip and screenshot of the index, newest first.
-#[tauri::command]
+// Off the main thread: reading 5,000+ rows and checking thumbnails must never
+// stall the webview (Phase 2 exit criterion).
+#[tauri::command(async)]
 fn clips(app: AppHandle, readable: State<'_, Readable>) -> Result<Vec<Item>, String> {
     let db = paths::library_db().ok_or("cannot find the local application data folder")?;
     // No index yet: spoold has not run, there is nothing to show.
@@ -103,9 +106,25 @@ fn clips(app: AppHandle, readable: State<'_, Readable>) -> Result<Vec<Item>, Str
         }
     }
     let thumbnails = paths::thumbnails_dir();
+    let existing_thumbs: HashSet<OsString> = thumbnails
+        .as_deref()
+        .and_then(|dir| std::fs::read_dir(dir).ok())
+        .map(|entries| entries.flatten().map(|e| e.file_name()).collect())
+        .unwrap_or_default();
     Ok(clips
         .into_iter()
-        .map(|clip| item(clip, thumbnails.as_deref()))
+        .map(|clip| {
+            let thumbnail = thumbnails.as_deref().and_then(|dir| {
+                let path = thumbnail_path(dir, &clip.sidecar.id);
+                let name = path.file_name()?;
+                existing_thumbs.contains(name).then_some(path)
+            });
+            Item {
+                thumbnail,
+                path: clip.path,
+                sidecar: clip.sidecar,
+            }
+        })
         .collect())
 }
 

@@ -27,6 +27,7 @@ ManifestDPIAware true
 
 !include MUI2.nsh
 !include WinMessages.nsh
+!include FileFunc.nsh
 
 Name "Spool"
 OutFile "${BIN}\Spool_${VERSION}_x64-setup.exe"
@@ -96,6 +97,14 @@ Section
   WriteRegStr HKCU "${UNINSTALL_KEY}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoRepair" 1
+
+  ; Relaunch spool-app when invoked by the in-app updater (/R, ADR-0011).
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} $0 "/R" $1
+  IfErrors skip_relaunch
+    Exec "$INSTDIR\spool-app.exe"
+  skip_relaunch:
 SectionEnd
 
 Section "Uninstall"
