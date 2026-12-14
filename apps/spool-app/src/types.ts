@@ -84,7 +84,9 @@ export type Config = {
   };
   audio: {
     system: boolean;
+    system_device: string | null;
     microphone: boolean;
+    microphone_device: string | null;
     bitrate_kbps: number;
   };
   storage: {
@@ -119,6 +121,17 @@ export type ConfigState = {
   first_run: boolean;
   config_path: string;
   default_clips_dir: string | null;
+};
+
+export type AudioDeviceInfo = {
+  id: string;
+  name: string;
+  is_default: boolean;
+};
+
+export type AudioDevices = {
+  outputs: AudioDeviceInfo[];
+  inputs: AudioDeviceInfo[];
 };
 
 export type ToastMessage = {

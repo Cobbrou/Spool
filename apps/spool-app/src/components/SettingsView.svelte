@@ -5,6 +5,7 @@
   import { getLocaleMode, setLocaleMode, t, type LocaleMode } from '../i18n.svelte';
   import { getThemeMode, setThemeMode } from '../theme.svelte';
   import type {
+    AudioDevices,
     Config,
     ConfigState,
     InstallBlocker,
@@ -48,6 +49,7 @@
   }
 
   let displays = $state<ProbedDisplay[]>([]);
+  let audioDevices = $state<AudioDevices>({ outputs: [], inputs: [] });
   let detectedGames = $state<DetectedGame[]>([]);
   let detectedFilter = $state('');
 
@@ -68,6 +70,11 @@
       detectedGames = await invoke<DetectedGame[]>('detected_games');
     } catch {
       // Non-fatal.
+    }
+    try {
+      audioDevices = await invoke<AudioDevices>('list_audio_devices');
+    } catch {
+      // Non-fatal: keep Windows default option.
     }
   });
 
@@ -520,10 +527,48 @@
             <span>{t('field-audio-system')}</span>
           </label>
 
+          {#if draft.audio.system}
+            <div class="field-row">
+              <label for="audio-out-dev">{t('field-audio-output-device')}</label>
+              <select
+                id="audio-out-dev"
+                class="select"
+                value={draft.audio.system_device ?? ''}
+                onchange={(e) => {
+                  if (draft) draft.audio.system_device = e.currentTarget.value || null;
+                }}
+              >
+                <option value="">{t('field-audio-device-default')}</option>
+                {#each audioDevices.outputs as dev (dev.id)}
+                  <option value={dev.id}>{dev.name}{dev.is_default ? ' ★' : ''}</option>
+                {/each}
+              </select>
+            </div>
+          {/if}
+
           <label class="toggle-row">
             <input type="checkbox" bind:checked={draft.audio.microphone} />
             <span>{t('field-audio-mic')}</span>
           </label>
+
+          {#if draft.audio.microphone}
+            <div class="field-row">
+              <label for="audio-in-dev">{t('field-audio-input-device')}</label>
+              <select
+                id="audio-in-dev"
+                class="select"
+                value={draft.audio.microphone_device ?? ''}
+                onchange={(e) => {
+                  if (draft) draft.audio.microphone_device = e.currentTarget.value || null;
+                }}
+              >
+                <option value="">{t('field-audio-device-default')}</option>
+                {#each audioDevices.inputs as dev (dev.id)}
+                  <option value={dev.id}>{dev.name}{dev.is_default ? ' ★' : ''}</option>
+                {/each}
+              </select>
+            </div>
+          {/if}
 
           <div class="field-row">
             <label for="audio-br">{t('field-audio-bitrate')}</label>

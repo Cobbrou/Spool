@@ -561,6 +561,49 @@ fn detected_games() -> Vec<DetectedGame> {
     Vec::new()
 }
 
+/// Active Windows audio device entry returned to Settings (AUD-01, AUD-02).
+#[derive(Serialize)]
+struct AudioDeviceInfo {
+    id: String,
+    name: String,
+    is_default: bool,
+}
+
+/// Active output (system audio) and input (microphone) devices.
+#[derive(Serialize)]
+struct AudioDevices {
+    outputs: Vec<AudioDeviceInfo>,
+    inputs: Vec<AudioDeviceInfo>,
+}
+
+/// Enumerates active WASAPI output and input audio devices (AUD-01, AUD-02).
+#[tauri::command(async)]
+fn list_audio_devices() -> AudioDevices {
+    #[cfg(target_os = "windows")]
+    {
+        let map = |endpoint| {
+            spool_audio::wasapi::list_devices(endpoint)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|d| AudioDeviceInfo {
+                    id: d.id,
+                    name: d.name,
+                    is_default: d.is_default,
+                })
+                .collect()
+        };
+        AudioDevices {
+            outputs: map(spool_audio::wasapi::Endpoint::System),
+            inputs: map(spool_audio::wasapi::Endpoint::Microphone),
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    AudioDevices {
+        outputs: Vec::new(),
+        inputs: Vec::new(),
+    }
+}
+
 /// Opens the local crash reports and minidumps folder (PRV-05).
 #[tauri::command]
 fn open_crashes_folder() -> Result<(), String> {
@@ -688,6 +731,7 @@ fn main() {
             probe_capabilities,
             game_artwork,
             detected_games,
+            list_audio_devices,
             open_crashes_folder
         ])
         .run(tauri::generate_context!());

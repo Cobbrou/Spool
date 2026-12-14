@@ -19,19 +19,20 @@ use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY, AUDCLNT_BUFFERFLAGS_SILENT,
     AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
     AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_LOOPBACK,
-    AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, IAudioCaptureClient, IAudioClient,
-    IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEX, eCapture, eConsole, eRender,
+    AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, DEVICE_STATE_ACTIVE, IAudioCaptureClient,
+    IAudioClient, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEX, eCapture,
+    eConsole, eRender,
 };
 use windows::Win32::Media::Multimedia::WAVE_FORMAT_IEEE_FLOAT;
 use windows::Win32::System::Com::{
-    CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, STGM_READ,
+    CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, STGM_READ,
 };
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::System::Threading::{
     AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW, CreateEventW,
     WaitForSingleObject,
 };
-use windows::core::w;
+use windows::core::{HSTRING, w};
 
 use crate::timeline::Timeline;
 use crate::{CHANNELS, SAMPLE_RATE};
@@ -90,6 +91,91 @@ pub enum Samples<'a> {
     Silence(usize),
 }
 
+/// An active WASAPI audio endpoint.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AudioDevice {
+    /// Stable Windows endpoint ID (passed to `IMMDeviceEnumerator::GetDevice`).
+    pub id: String,
+    /// Human-readable device name from Windows sound settings.
+    pub name: String,
+    /// True when this is currently Windows' default console endpoint.
+    pub is_default: bool,
+}
+
+fn device_id_string(device: &IMMDevice) -> windows::core::Result<String> {
+    // SAFETY: `GetId` returns a COM-allocated UTF-16 string that must be freed
+    // with `CoTaskMemFree`.
+    unsafe {
+        let raw = device.GetId()?;
+        let id = raw.to_string().unwrap_or_default();
+        CoTaskMemFree(Some(raw.0.cast()));
+        Ok(id)
+    }
+}
+
+fn device_friendly_name(device: &IMMDevice) -> String {
+    // SAFETY: plain COM property-store read on a valid `IMMDevice`.
+    unsafe {
+        device
+            .OpenPropertyStore(STGM_READ)
+            .and_then(|store| store.GetValue(&PKEY_Device_FriendlyName))
+            .map(|value| value.to_string())
+            .unwrap_or_default()
+    }
+}
+
+/// Lists all active Windows audio endpoints for `endpoint` (render devices for
+/// [`Endpoint::System`], capture devices for [`Endpoint::Microphone`]).
+pub fn list_devices(endpoint: Endpoint) -> Result<Vec<AudioDevice>, AudioError> {
+    // SAFETY: COM initialization of this thread, harmless if already done.
+    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    let flow = match endpoint {
+        Endpoint::System => eRender,
+        Endpoint::Microphone => eCapture,
+    };
+    // SAFETY: plain COM calls on valid objects; `count` bounds `Item(i)`.
+    let mut out = unsafe {
+        let enumerator: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let default_id = enumerator
+            .GetDefaultAudioEndpoint(flow, eConsole)
+            .ok()
+            .and_then(|dev| device_id_string(&dev).ok());
+        let collection = enumerator.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE)?;
+        let count = collection.GetCount()?;
+        let mut devices = Vec::with_capacity(count as usize);
+        for i in 0..count {
+            let Ok(device) = collection.Item(i) else {
+                continue;
+            };
+            let Ok(id) = device_id_string(&device) else {
+                continue;
+            };
+            if id.is_empty() {
+                continue;
+            }
+            let name = device_friendly_name(&device);
+            let is_default = default_id.as_deref() == Some(id.as_str());
+            devices.push(AudioDevice {
+                id,
+                name: if name.is_empty() {
+                    endpoint.name().to_owned()
+                } else {
+                    name
+                },
+                is_default,
+            });
+        }
+        devices
+    };
+    out.sort_by(|a, b| {
+        b.is_default
+            .cmp(&a.is_default)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    Ok(out)
+}
+
 /// A running WASAPI capture stream.
 pub struct WasapiSource {
     endpoint: Endpoint,
@@ -109,6 +195,17 @@ impl WasapiSource {
     /// Registers the calling thread with MMCSS ("Pro Audio") until the source
     /// is dropped: open, read and drop it on the thread dedicated to it.
     pub fn open(endpoint: Endpoint, origin_100ns: i64) -> Result<Self, AudioError> {
+        Self::open_device(endpoint, None, origin_100ns)
+    }
+
+    /// Opens a specific WASAPI device by `device_id` (or the default device
+    /// when `None`), falling back to the default device if the chosen endpoint
+    /// is no longer present.
+    pub fn open_device(
+        endpoint: Endpoint,
+        device_id: Option<&str>,
+        origin_100ns: i64,
+    ) -> Result<Self, AudioError> {
         // SAFETY: COM initialization of this thread, harmless if already done
         // (S_FALSE or RPC_E_CHANGED_MODE). Never undone: the thread is ours.
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
@@ -121,14 +218,29 @@ impl WasapiSource {
         let (name, client, capture) = unsafe {
             let devices: IMMDeviceEnumerator =
                 CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-            let device = devices
-                .GetDefaultAudioEndpoint(flow, eConsole)
-                .map_err(|_| AudioError::NoDevice(endpoint.name()))?;
-            let name = device
-                .OpenPropertyStore(STGM_READ)
-                .and_then(|store| store.GetValue(&PKEY_Device_FriendlyName))
-                .map(|value| value.to_string())
-                .unwrap_or_default();
+            let selected = device_id
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .and_then(|id| {
+                    let wide = HSTRING::from(id);
+                    match devices.GetDevice(&wide) {
+                        Ok(dev) => Some(dev),
+                        Err(e) => {
+                            warn!(
+                                "{}: configured device not available ({e}), falling back to default",
+                                endpoint.name()
+                            );
+                            None
+                        }
+                    }
+                });
+            let device = match selected {
+                Some(dev) => dev,
+                None => devices
+                    .GetDefaultAudioEndpoint(flow, eConsole)
+                    .map_err(|_| AudioError::NoDevice(endpoint.name()))?,
+            };
+            let name = device_friendly_name(&device);
             // A muted microphone records silence: worth a line in the logs.
             if let Ok(volume) = device.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) {
                 let level = volume.GetMasterVolumeLevelScalar().unwrap_or(-1.0);

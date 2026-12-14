@@ -76,6 +76,14 @@ pub enum PipelineError {
     Thread(String),
 }
 
+/// One audio track to capture: endpoint type and optional WASAPI device ID.
+#[derive(Clone, Debug)]
+pub struct AudioInput {
+    pub endpoint: AudioSource,
+    /// WASAPI endpoint ID; `None` uses Windows' default console device.
+    pub device_id: Option<String>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Config {
     /// Executable name of the game whose window is captured (CAP-02); `None`:
@@ -95,7 +103,7 @@ pub struct Config {
     /// and the frame rate ([`wgc::update_interval`]).
     pub min_update_interval: Option<Duration>,
     /// One AAC track per source, in this order.
-    pub audio: Vec<AudioSource>,
+    pub audio: Vec<AudioInput>,
     /// AAC bitrate of each audio track, in bits per second.
     pub audio_bitrate: i64,
     /// Length of the replay buffer (BUF-01).
@@ -223,7 +231,9 @@ impl Pipeline {
             buffer,
         });
 
-        for (index, &endpoint) in config.audio.iter().enumerate() {
+        for (index, input) in config.audio.iter().enumerate() {
+            let endpoint = input.endpoint;
+            let device_id = input.device_id.clone();
             let samples = rescale(millis(config.buffer), (1, 1000), (1, 48_000));
             // ponytail: no byte cap, 160 kb/s is ~1.2 MB a minute.
             let buffer = Arc::new(Mutex::new(ReplayBuffer::new(samples, usize::MAX)));
@@ -239,6 +249,7 @@ impl Pipeline {
                 move |ready| {
                     run_audio(
                         endpoint,
+                        device_id.as_deref(),
                         origin,
                         bitrate,
                         &buffer,
@@ -629,6 +640,7 @@ fn run_video(
 #[allow(clippy::too_many_arguments)]
 fn run_audio(
     endpoint: Endpoint,
+    device_id: Option<&str>,
     origin: i64,
     bitrate: i64,
     buffer: &Mutex<ReplayBuffer>,
@@ -638,7 +650,7 @@ fn run_audio(
     ready: &Sender<Opened>,
 ) -> Result<(), PipelineError> {
     let mut encoder = AacEncoder::new(bitrate)?;
-    let mut source = Some(WasapiSource::open(endpoint, origin)?);
+    let mut source = Some(WasapiSource::open_device(endpoint, device_id, origin)?);
     if let Some(source) = &source {
         info!("{}: {}", endpoint.name(), source.name());
     }
@@ -655,7 +667,8 @@ fn run_audio(
         let Some(current) = &mut source else {
             // Sample `written` is due at this instant: a new timeline from
             // there continues the old one.
-            match WasapiSource::open(endpoint, origin + rescale(written, tb, HNS)) {
+            match WasapiSource::open_device(endpoint, device_id, origin + rescale(written, tb, HNS))
+            {
                 Ok(reopened) => {
                     info!("{}: reopened on {}", endpoint.name(), reopened.name());
                     source = Some(reopened);
@@ -817,7 +830,10 @@ mod tests {
                 rate: RateControl::Vbr(8_000_000),
             },
             min_update_interval: None,
-            audio: vec![AudioSource::System],
+            audio: vec![AudioInput {
+                endpoint: AudioSource::System,
+                device_id: None,
+            }],
             audio_bitrate: 160_000,
             buffer: Duration::from_secs(10),
             max_buffer_bytes: 64 << 20,

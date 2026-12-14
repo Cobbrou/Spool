@@ -240,4 +240,7 @@ field-games-detected = Detected games ({ $count })
 field-games-detected-hint = Automatically found from your local Steam, Epic, GOG and Battle.net libraries.
 field-games-detected-search = Filter detected games…
 field-games-detected-empty = No installed games detected yet.
+field-audio-output-device = Output device
+field-audio-input-device = Input device (microphone)
+field-audio-device-default = Windows default
 

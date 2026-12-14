@@ -25,7 +25,7 @@ use spool_library::{
     AudioTrack, Game, Kind, Library, SCHEMA, Sidecar, THUMBNAIL_WIDTH, Video, new_id,
 };
 use spool_pipeline::{
-    AudioSource, CaptureBackend, Pipeline, PipelineError, RateControl, VideoSettings,
+    AudioInput, AudioSource, CaptureBackend, Pipeline, PipelineError, RateControl, VideoSettings,
 };
 use spool_platform::{Action, Notifier};
 use tracing::{Level, debug, error, info, warn};
@@ -211,8 +211,20 @@ fn stopping() -> Response {
 fn pipeline_config(config: &Config, pause: Option<Arc<AtomicBool>>) -> spool_pipeline::Config {
     let (video, audio) = (&config.video, &config.audio);
     let sources = [
-        (audio.system, AudioSource::System),
-        (audio.microphone, AudioSource::Microphone),
+        (
+            audio.system,
+            AudioInput {
+                endpoint: AudioSource::System,
+                device_id: audio.system_device.clone(),
+            },
+        ),
+        (
+            audio.microphone,
+            AudioInput {
+                endpoint: AudioSource::Microphone,
+                device_id: audio.microphone_device.clone(),
+            },
+        ),
     ];
     spool_pipeline::Config {
         window: config.capture.window.clone(),
@@ -1036,7 +1048,7 @@ fn clip_sidecar(
             .audio
             .iter()
             .map(|source| AudioTrack {
-                label: source.name().into(),
+                label: source.endpoint.name().into(),
                 codec: "aac".into(),
             })
             .collect(),

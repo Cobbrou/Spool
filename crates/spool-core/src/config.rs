@@ -245,7 +245,13 @@ impl Video {
 #[serde(default, deny_unknown_fields)]
 pub struct Audio {
     pub system: bool,
+    /// WASAPI endpoint ID of the output device to capture; `None` uses Windows'
+    /// default output device.
+    pub system_device: Option<String>,
     pub microphone: bool,
+    /// WASAPI endpoint ID of the input device to capture; `None` uses Windows'
+    /// default input device.
+    pub microphone_device: Option<String>,
     pub bitrate_kbps: u32,
 }
 
@@ -378,7 +384,9 @@ impl Default for Audio {
     fn default() -> Self {
         Self {
             system: true,
+            system_device: None,
             microphone: false,
+            microphone_device: None,
             bitrate_kbps: 160,
         }
     }

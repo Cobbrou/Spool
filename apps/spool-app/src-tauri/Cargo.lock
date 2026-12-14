@@ -3525,6 +3525,7 @@ version = "0.2.1"
 dependencies = [
  "serde",
  "serde_json",
+ "spool-audio",
  "spool-core",
  "spool-encode",
  "spool-games",
@@ -3536,6 +3537,15 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-updater",
+]
+
+[[package]]
+name = "spool-audio"
+version = "0.2.1"
+dependencies = [
+ "thiserror 2.0.21",
+ "tracing",
+ "windows 0.101.0",
 ]
 
 [[package]]
