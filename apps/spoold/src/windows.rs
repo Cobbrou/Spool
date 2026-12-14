@@ -220,6 +220,7 @@ fn pipeline_config(config: &Config, pause: Option<Arc<AtomicBool>>) -> spool_pip
             config::CaptureBackend::Wgc => CaptureBackend::Wgc,
             config::CaptureBackend::Dxgi => CaptureBackend::Dxgi,
         },
+        cursor: config.capture.cursor,
         adapter: video.adapter,
         video: VideoSettings {
             width: video.width,

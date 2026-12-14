@@ -83,18 +83,23 @@ pub trait VideoSource {
 
 /// Starts capturing `target` with `backend` on `device`.
 /// `min_update_interval`: see [`WgcSource::new`] (DXGI ignores it).
+/// `cursor`: include the mouse cursor (CAP-08; DXGI does not draw it).
 pub fn open(
     device: &ID3D11Device,
     target: Target,
     backend: Backend,
     min_update_interval: Option<Duration>,
+    cursor: bool,
 ) -> Result<Box<dyn VideoSource>, CaptureError> {
     let wgc = || {
-        let source = WgcSource::new(device, target, min_update_interval)?;
+        let source = WgcSource::new(device, target, min_update_interval, cursor)?;
         tracing::info!("capture: Windows.Graphics.Capture");
         Ok::<_, CaptureError>(source)
     };
     let dxgi = || {
+        if cursor {
+            tracing::warn!("DXGI Desktop Duplication does not capture the mouse cursor");
+        }
         let source = DxgiSource::new(device)?;
         tracing::info!("capture: DXGI Desktop Duplication");
         Ok::<_, CaptureError>(source)

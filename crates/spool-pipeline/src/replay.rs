@@ -82,6 +82,8 @@ pub struct Config {
     /// the main monitor.
     pub window: Option<String>,
     pub backend: CaptureBackend,
+    /// Include the mouse cursor in the capture (CAP-08).
+    pub cursor: bool,
     /// DXGI adapter index: the GPU that captures and encodes.
     pub adapter: u32,
     pub video: VideoSettings,
@@ -484,6 +486,7 @@ fn run_video(
             Target::PrimaryMonitor,
             config.backend,
             interval(Target::PrimaryMonitor),
+            config.cursor,
         )?),
         // Opened once the game runs: fail now if it never could be.
         Some(_) if config.backend == CaptureBackend::Dxgi => {
@@ -556,7 +559,13 @@ fn run_video(
             searched = Some(Instant::now());
             if let Some(hwnd) = find_window(exe).filter(|&hwnd| Some(hwnd) != refused) {
                 let target = Target::Window(hwnd);
-                match open(&device, target, config.backend, interval(target)) {
+                match open(
+                    &device,
+                    target,
+                    config.backend,
+                    interval(target),
+                    config.cursor,
+                ) {
                     Ok(opened) => {
                         info!("capturing the window of {exe}");
                         source = Some(opened);
@@ -782,6 +791,7 @@ mod tests {
         let config = Config {
             window,
             backend,
+            cursor: false,
             adapter: 0,
             video: VideoSettings {
                 width: 1280,

@@ -37,6 +37,9 @@ only_while_gaming = false
 # it runs, and falls back to the main monitor when no game is running.
 # Ignored when `window` is set or `backend = "dxgi"`.
 follow_game = false
+# Include the mouse cursor in clips and screenshots (Windows.Graphics.Capture;
+# DXGI Desktop Duplication does not draw the cursor).
+cursor = false
 # How: "auto" (Windows.Graphics.Capture; for the monitor, DXGI Desktop
 # Duplication where it is unavailable), "wgc", or "dxgi" (the main monitor
 # only, with `adapter` set to the GPU it is plugged into).

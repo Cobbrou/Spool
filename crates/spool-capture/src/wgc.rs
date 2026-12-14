@@ -63,11 +63,13 @@ impl WgcSource {
     /// Starts capturing `target` on `device`. `min_update_interval` lowers or
     /// raises WGC's frame rate ceiling (default 16 ms, snapped to the refresh
     /// grid); every captured frame costs the game FPS (phase 0), so it should
-    /// follow the encoding rate. Ignored before Windows 11 24H2.
+    /// follow the encoding rate. Ignored before Windows 11 24H2. `cursor`
+    /// controls whether the mouse pointer is included in the capture (CAP-08).
     pub fn new(
         device: &ID3D11Device,
         target: Target,
         min_update_interval: Option<Duration>,
+        cursor: bool,
     ) -> Result<Self, CaptureError> {
         // SAFETY: no preconditions. Fails harmlessly (S_FALSE or
         // RPC_E_CHANGED_MODE) if this thread is already initialized.
@@ -120,8 +122,11 @@ impl WgcSource {
             }),
         )?;
         let session = pool.CreateCaptureSession(&item)?;
-        // Windows 11 only: older builds keep the cursor and the yellow border.
-        let _ = session.SetIsCursorCaptureEnabled(false);
+        // Windows 10 2004+ (cursor, CAP-08) and Windows 11 (border): older
+        // builds keep the cursor and the yellow border.
+        if let Err(e) = session.SetIsCursorCaptureEnabled(cursor) {
+            tracing::warn!("cursor capture option ignored by Windows: {e}");
+        }
         let _ = session.SetIsBorderRequired(false);
         if let Some(interval) = min_update_interval {
             let duration = i64::try_from(interval.as_nanos() / 100).unwrap_or(i64::MAX);
@@ -307,7 +312,7 @@ mod tests {
     #[ignore = "needs a GPU and an interactive desktop session"]
     fn captures_the_primary_monitor() {
         let device = spool_gpu::d3d11::create_device(0).unwrap();
-        let mut source = WgcSource::new(&device, Target::PrimaryMonitor, None).unwrap();
+        let mut source = WgcSource::new(&device, Target::PrimaryMonitor, None, false).unwrap();
         // WGC delivers the current content right after the start.
         let frame = source.next_frame(Duration::from_secs(2)).unwrap().unwrap();
         assert!(frame.width > 0 && frame.height > 0);

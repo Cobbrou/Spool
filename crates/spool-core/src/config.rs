@@ -100,7 +100,7 @@ pub struct Buffer {
     pub only_while_gaming: bool,
 }
 
-/// What and how to capture (CAP-01, CAP-02, CAP-03, CAP-04).
+/// What and how to capture (CAP-01, CAP-02, CAP-03, CAP-04, CAP-08).
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Capture {
@@ -111,6 +111,9 @@ pub struct Capture {
     /// falling back to the main monitor when no game runs (CAP-04). Ignored
     /// when `window` is set or `backend` is `dxgi`.
     pub follow_game: bool,
+    /// Include the mouse cursor in clips and screenshots (CAP-08). Supported
+    /// by Windows.Graphics.Capture; DXGI Desktop Duplication does not draw it.
+    pub cursor: bool,
     pub backend: CaptureBackend,
 }
 
@@ -166,6 +169,7 @@ pub struct GameProfile {
     pub audio_bitrate_kbps: Option<u32>,
     pub folder: Option<PathBuf>,
     pub follow_game: Option<bool>,
+    pub cursor: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -441,6 +445,9 @@ impl Config {
             }
             if let Some(follow_game) = profile.follow_game {
                 config.capture.follow_game = follow_game;
+            }
+            if let Some(cursor) = profile.cursor {
+                config.capture.cursor = cursor;
             }
         }
         if config.capture.follow_game
@@ -776,6 +783,31 @@ mod tests {
                 .capture
                 .window,
             None
+        );
+    }
+
+    #[test]
+    fn cursor_option_defaults_to_hidden_and_can_be_overridden_per_game() {
+        assert!(!Config::default().capture.cursor);
+        let config = parse(
+            "[capture]\n\
+             cursor = true\n\
+             [games.profiles.VALORANT]\n\
+             cursor = false",
+        )
+        .unwrap();
+        assert!(config.capture.cursor);
+        assert!(
+            config
+                .for_game("League of Legends", "League of Legends.exe")
+                .capture
+                .cursor
+        );
+        assert!(
+            !config
+                .for_game("VALORANT", "VALORANT-Win64-Shipping.exe")
+                .capture
+                .cursor
         );
     }
 
