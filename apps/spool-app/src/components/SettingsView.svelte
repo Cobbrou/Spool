@@ -808,16 +808,48 @@
 
           {#if draft.audio.system}
             <div class="field-row">
-              <label for="audio-out-dev">{t('field-audio-output-device')}</label>
+              <label for="audio-sys-mode">{t('field-audio-system-mode')}</label>
               <Dropdown
-                id="audio-out-dev"
-                value={draft.audio.system_device ?? ''}
-                options={deviceOptions(audioDevices.outputs)}
-                onchange={(id) => {
-                  if (draft) draft.audio.system_device = id || null;
+                id="audio-sys-mode"
+                value={draft.audio.system_mode ?? 'all'}
+                options={[
+                  { label: t('field-audio-mode-all'), value: 'all' },
+                  { label: t('field-audio-mode-game'), value: 'game_only' },
+                  { label: t('field-audio-mode-exclude'), value: 'exclude_app' },
+                ]}
+                onchange={(mode) => {
+                  if (draft) draft.audio.system_mode = mode as 'all' | 'game_only' | 'exclude_app';
                 }}
               />
             </div>
+            {#if draft.audio.system_mode === 'exclude_app'}
+              <div class="field-row">
+                <label for="audio-exclude-app">{t('field-audio-exclude-app')}</label>
+                <input
+                  id="audio-exclude-app"
+                  class="input mono"
+                  type="text"
+                  value={draft.audio.exclude_app ?? ''}
+                  placeholder="Discord.exe"
+                  oninput={(e) => {
+                    if (draft) draft.audio.exclude_app = e.currentTarget.value.trim() || null;
+                  }}
+                />
+              </div>
+            {/if}
+            {#if (draft.audio.system_mode ?? 'all') === 'all'}
+              <div class="field-row">
+                <label for="audio-out-dev">{t('field-audio-output-device')}</label>
+                <Dropdown
+                  id="audio-out-dev"
+                  value={draft.audio.system_device ?? ''}
+                  options={deviceOptions(audioDevices.outputs)}
+                  onchange={(id) => {
+                    if (draft) draft.audio.system_device = id || null;
+                  }}
+                />
+              </div>
+            {/if}
             <div class="field-row">
               <label for="audio-sys-vol">{t('field-audio-system-volume')}</label>
               <div class="volume-control">
@@ -833,6 +865,42 @@
                   }}
                 />
                 <span class="mono volume-value">{Math.round((draft.audio.system_volume ?? 1) * 100)}%</span>
+              </div>
+            </div>
+          {/if}
+
+          <div class="field-row">
+            <div>
+              <label for="audio-voice-app">{t('field-audio-voice-app')}</label>
+              <p class="hint">{t('field-audio-voice-app-hint')}</p>
+            </div>
+            <input
+              id="audio-voice-app"
+              class="input mono"
+              type="text"
+              value={draft.audio.voice_app ?? ''}
+              placeholder="Discord.exe"
+              oninput={(e) => {
+                if (draft) draft.audio.voice_app = e.currentTarget.value.trim() || null;
+              }}
+            />
+          </div>
+          {#if draft.audio.voice_app}
+            <div class="field-row">
+              <label for="audio-voice-vol">{t('field-audio-voice-volume')}</label>
+              <div class="volume-control">
+                <input
+                  id="audio-voice-vol"
+                  type="range"
+                  min="0"
+                  max="200"
+                  step="5"
+                  value={Math.round((draft.audio.voice_volume ?? 1) * 100)}
+                  oninput={(e) => {
+                    if (draft) draft.audio.voice_volume = Number(e.currentTarget.value) / 100;
+                  }}
+                />
+                <span class="mono volume-value">{Math.round((draft.audio.voice_volume ?? 1) * 100)}%</span>
               </div>
             </div>
           {/if}

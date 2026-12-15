@@ -10,6 +10,8 @@ pub const CHANNELS: usize = 2;
 
 #[cfg(target_os = "windows")]
 pub mod decode;
+#[cfg(target_os = "windows")]
+pub mod process_loopback;
 pub mod synthetic;
 pub mod timeline;
 #[cfg(target_os = "windows")]

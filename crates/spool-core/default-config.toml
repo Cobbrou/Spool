@@ -120,10 +120,20 @@ adapter = 0
 [audio]
 # One audio track each, in this order.
 system = true
-# Linear gain for system audio and microphone (AUD-06): 1.0 = 100%, 0.0 to 2.0.
+# Per-application audio mode (AUD-04, Windows 10 20348+ / Windows 11):
+# - "all": all desktop audio on the output device;
+# - "game_only": only the active game's process tree;
+# - "exclude_app": all desktop audio except `exclude_app` below.
+system_mode = "all"
+# Executable excluded when system_mode = "exclude_app" (e.g. "Discord.exe").
+# exclude_app = "Discord.exe"
+# Linear gain for system audio, microphone and voice chat (AUD-06): 1.0 = 100%, 0.0 to 2.0.
 system_volume = 1.0
 microphone = false
 microphone_volume = 1.0
+# Optional application captured on its own separate track (AUD-03, AUD-04),
+# e.g. voice_app = "Discord.exe".
+voice_volume = 1.0
 # Bitrate of each track, in kb/s.
 bitrate_kbps = 160
 

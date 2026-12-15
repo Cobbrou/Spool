@@ -180,11 +180,15 @@ export type Config = {
   };
   audio: {
     system: boolean;
+    system_mode: 'all' | 'game_only' | 'exclude_app';
+    exclude_app: string | null;
     system_device: string | null;
     system_volume: number;
     microphone: boolean;
     microphone_device: string | null;
     microphone_volume: number;
+    voice_app: string | null;
+    voice_volume: number;
     bitrate_kbps: number;
   };
   storage: {

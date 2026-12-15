@@ -243,9 +243,13 @@ pub struct GameProfile {
     pub buffer_length_secs: Option<u32>,
     pub buffer_after_secs: Option<u32>,
     pub audio_system: Option<bool>,
+    pub audio_system_mode: Option<SystemAudioMode>,
+    pub audio_exclude_app: Option<String>,
     pub audio_system_volume: Option<f32>,
     pub audio_microphone: Option<bool>,
     pub audio_microphone_volume: Option<f32>,
+    pub audio_voice_app: Option<String>,
+    pub audio_voice_volume: Option<f32>,
     pub audio_bitrate_kbps: Option<u32>,
     pub folder: Option<PathBuf>,
     pub monitor: Option<String>,
@@ -320,10 +324,33 @@ impl Video {
     }
 }
 
+/// How system audio is captured (AUD-01, AUD-04).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SystemAudioMode {
+    /// Capture all desktop audio on the selected/default output device.
+    #[default]
+    All,
+    /// Capture only the detected/captured game's process tree via WASAPI
+    /// Process Loopback (`INCLUDE_TARGET_PROCESS_TREE`), falling back to all
+    /// system audio when no game is running.
+    GameOnly,
+    /// Capture all system audio except `audio.exclude_app` via WASAPI Process
+    /// Loopback (`EXCLUDE_TARGET_PROCESS_TREE`), falling back to all system
+    /// audio when that application is not running.
+    ExcludeApp,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Audio {
     pub system: bool,
+    /// Per-application audio mode (AUD-04): `"all"`, `"game_only"`, or
+    /// `"exclude_app"`.
+    pub system_mode: SystemAudioMode,
+    /// Executable name excluded when `system_mode = "exclude_app"` (AUD-04),
+    /// e.g. `"Discord.exe"`.
+    pub exclude_app: Option<String>,
     /// WASAPI endpoint ID of the output device to capture; `None` uses Windows'
     /// default output device.
     pub system_device: Option<String>,
@@ -335,6 +362,12 @@ pub struct Audio {
     pub microphone_device: Option<String>,
     /// Linear gain for the microphone track (AUD-06): `1.0` = 100%, `0.0`..=`2.0`.
     pub microphone_volume: f32,
+    /// Optional executable name captured on its own separate AAC track via
+    /// WASAPI Process Loopback (AUD-03, AUD-04), e.g. `"Discord.exe"`.
+    pub voice_app: Option<String>,
+    /// Linear gain for the separate voice-chat track (AUD-03, AUD-06):
+    /// `1.0` = 100%, `0.0`..=`2.0`.
+    pub voice_volume: f32,
     pub bitrate_kbps: u32,
 }
 
@@ -690,11 +723,15 @@ impl Default for Audio {
     fn default() -> Self {
         Self {
             system: true,
+            system_mode: SystemAudioMode::All,
+            exclude_app: None,
             system_device: None,
             system_volume: 1.0,
             microphone: false,
             microphone_device: None,
             microphone_volume: 1.0,
+            voice_app: None,
+            voice_volume: 1.0,
             bitrate_kbps: 160,
         }
     }
@@ -782,6 +819,12 @@ impl Config {
             if let Some(system) = profile.audio_system {
                 config.audio.system = system;
             }
+            if let Some(mode) = profile.audio_system_mode {
+                config.audio.system_mode = mode;
+            }
+            if let Some(exclude) = &profile.audio_exclude_app {
+                config.audio.exclude_app = Some(exclude.clone());
+            }
             if let Some(volume) = profile.audio_system_volume {
                 config.audio.system_volume = volume;
             }
@@ -790,6 +833,12 @@ impl Config {
             }
             if let Some(volume) = profile.audio_microphone_volume {
                 config.audio.microphone_volume = volume;
+            }
+            if let Some(voice_app) = &profile.audio_voice_app {
+                config.audio.voice_app = Some(voice_app.clone());
+            }
+            if let Some(volume) = profile.audio_voice_volume {
+                config.audio.voice_volume = volume;
             }
             if let Some(bitrate_kbps) = profile.audio_bitrate_kbps {
                 config.audio.bitrate_kbps = bitrate_kbps;
@@ -924,6 +973,7 @@ impl Config {
         };
         check_volume("audio.system_volume", self.audio.system_volume)?;
         check_volume("audio.microphone_volume", self.audio.microphone_volume)?;
+        check_volume("audio.voice_volume", self.audio.voice_volume)?;
         for profile in self.games.profiles.values() {
             if let Some(length) = profile.buffer_length_secs
                 && !BUFFER_LENGTH.contains(&length)
@@ -946,6 +996,9 @@ impl Config {
             }
             if let Some(volume) = profile.audio_microphone_volume {
                 check_volume("games.profiles.audio_microphone_volume", volume)?;
+            }
+            if let Some(volume) = profile.audio_voice_volume {
+                check_volume("games.profiles.audio_voice_volume", volume)?;
             }
         }
         let mut backend_ids = std::collections::HashSet::new();
@@ -1538,6 +1591,33 @@ type = "gdrive"
             parse("[hotkeys]\ngamepad_mark = \"LB+L1\""),
             Err(ConfigError::InvalidGamepadHotkey {
                 field: "hotkeys.gamepad_mark",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn parses_and_validates_per_app_and_voice_audio() {
+        let cfg = parse(
+            "[audio]\n\
+             system_mode = \"exclude_app\"\n\
+             exclude_app = \"Discord.exe\"\n\
+             voice_app = \"Discord.exe\"\n\
+             voice_volume = 1.25",
+        )
+        .unwrap();
+        assert_eq!(cfg.audio.system_mode, SystemAudioMode::ExcludeApp);
+        assert_eq!(cfg.audio.exclude_app.as_deref(), Some("Discord.exe"));
+        assert_eq!(cfg.audio.voice_app.as_deref(), Some("Discord.exe"));
+        assert!((cfg.audio.voice_volume - 1.25).abs() < 1e-6);
+
+        let game_only = parse("[audio]\nsystem_mode = \"game_only\"").unwrap();
+        assert_eq!(game_only.audio.system_mode, SystemAudioMode::GameOnly);
+
+        assert!(matches!(
+            parse("[audio]\nvoice_volume = 2.5"),
+            Err(ConfigError::InvalidVolume {
+                field: "audio.voice_volume",
                 ..
             })
         ));

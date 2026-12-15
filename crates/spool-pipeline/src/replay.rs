@@ -17,6 +17,9 @@ use rsmpeg::ffi::AVRational;
 use spool_audio::decode::mix_tracks;
 #[cfg(test)]
 use spool_audio::decode::read_tracks;
+use spool_audio::process_loopback::{
+    ProcessLoopback, ProcessLoopbackMode, find_process_id_by_name,
+};
 use spool_audio::wasapi::{AudioError, Endpoint, Samples, WasapiSource, qpc_100ns};
 use spool_buffer::{Packet, ReplayBuffer};
 use spool_capture::{CaptureError, Target, find_window, open, wgc};
@@ -37,6 +40,9 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
+pub use spool_audio::process_loopback::{
+    ProcessLoopback as AudioProcessLoopback, ProcessLoopbackMode as AudioProcessLoopbackMode,
+};
 pub use spool_audio::wasapi::Endpoint as AudioSource;
 pub use spool_capture::Backend as CaptureBackend;
 pub use spool_encode::ffmpeg::{RateControl, Settings as VideoSettings};
@@ -103,15 +109,29 @@ pub enum PipelineError {
     Thread(String),
 }
 
-/// One audio track to capture: endpoint type, optional WASAPI device ID and
-/// linear gain (AUD-06).
-#[derive(Clone, Debug)]
+/// One audio track to capture: endpoint type, optional WASAPI device ID,
+/// optional per-application process loopback (AUD-04), optional sidecar label
+/// (AUD-03) and linear gain (AUD-06).
+#[derive(Clone, Debug, PartialEq)]
 pub struct AudioInput {
     pub endpoint: AudioSource,
     /// WASAPI endpoint ID; `None` uses Windows' default console device.
     pub device_id: Option<String>,
+    /// Optional WASAPI Process Loopback filter (AUD-04).
+    pub process_loopback: Option<ProcessLoopback>,
+    /// Optional sidecar track label override (e.g. `"game audio"`, `"voice chat"`).
+    pub label: Option<String>,
     /// Linear gain applied to this track's samples (`1.0` = 100%, `0.0`..=`2.0`).
     pub volume: f32,
+}
+
+impl AudioInput {
+    /// Human-readable label stored in the clip sidecar.
+    pub fn track_label(&self) -> &str {
+        self.label
+            .as_deref()
+            .unwrap_or_else(|| self.endpoint.name())
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -302,11 +322,12 @@ impl Pipeline {
         for (index, input) in config.audio.iter().enumerate() {
             let endpoint = input.endpoint;
             let device_id = input.device_id.clone();
+            let process_loopback = input.process_loopback.clone();
             let volume = input.volume;
             let samples = rescale(millis(config.buffer), (1, 1000), (1, 48_000));
             // ponytail: no byte cap, 160 kb/s is ~1.2 MB a minute.
             let buffer = Arc::new(Mutex::new(ReplayBuffer::new(samples, usize::MAX)));
-            let name = format!("capture-audio-{}", endpoint.name().replace(' ', "-"));
+            let name = format!("capture-audio-{}", input.track_label().replace(' ', "-"));
             let stream_index = index + 1;
             let opened = pipeline.spawn(name, {
                 let (stop, buffer, tap, gaps) = (
@@ -325,6 +346,7 @@ impl Pipeline {
                     run_audio(
                         endpoint,
                         device_id.as_deref(),
+                        process_loopback.as_ref(),
                         volume,
                         origin,
                         bitrate,
@@ -912,12 +934,54 @@ fn run_video(
 }
 
 /// A `capture-audio-*` thread: WASAPI (MMCSS "Pro Audio") → AAC → buffer.
-/// A lost device (unplugged headset, new default device) is reopened; the
-/// timeline goes on where it stopped, the outage filled with silence.
+fn open_audio_source(
+    endpoint: Endpoint,
+    device_id: Option<&str>,
+    process_loopback: Option<&ProcessLoopback>,
+    origin: i64,
+) -> Result<Option<WasapiSource>, AudioError> {
+    if let Some(target) = process_loopback {
+        if let Some(pid) = find_process_id_by_name(&target.exe) {
+            let verb = match target.mode {
+                ProcessLoopbackMode::Include => "only",
+                ProcessLoopbackMode::Exclude => "excluding",
+            };
+            let label = format!("{verb} {} (pid {pid})", target.exe);
+            match WasapiSource::open_process_loopback(endpoint, pid, target.mode, label, origin) {
+                Ok(source) => return Ok(Some(source)),
+                Err(e) => {
+                    warn!(
+                        "{}: process loopback for {} failed ({e})",
+                        endpoint.name(),
+                        target.exe
+                    );
+                    if endpoint == Endpoint::Voice {
+                        return Ok(None);
+                    }
+                }
+            }
+        } else {
+            if endpoint == Endpoint::Voice {
+                return Ok(None);
+            }
+            info!(
+                "{}: {} is not running, capturing all system audio",
+                endpoint.name(),
+                target.exe
+            );
+        }
+    }
+    WasapiSource::open_device(endpoint, device_id, origin).map(Some)
+}
+
+/// A lost device (unplugged headset, new default device) or a voice-chat app
+/// that has not started yet is reopened; the timeline goes on where it stopped,
+/// the outage filled with silence.
 #[allow(clippy::too_many_arguments)]
 fn run_audio(
     endpoint: Endpoint,
     device_id: Option<&str>,
+    process_loopback: Option<&ProcessLoopback>,
     volume: f32,
     origin: i64,
     bitrate: i64,
@@ -930,9 +994,15 @@ fn run_audio(
     ready: &Sender<Opened>,
 ) -> Result<(), PipelineError> {
     let mut encoder = AacEncoder::new(bitrate)?;
-    let mut source = Some(WasapiSource::open_device(endpoint, device_id, origin)?);
+    let mut source = open_audio_source(endpoint, device_id, process_loopback, origin)?;
     if let Some(source) = &source {
         info!("{}: {}", endpoint.name(), source.name());
+    } else if let Some(target) = process_loopback {
+        info!(
+            "{}: waiting for {} to start (recording silence until then)",
+            endpoint.name(),
+            target.exe
+        );
     }
     let _ = ready.send(Opened {
         parameters: encoder.parameters().clone(),
@@ -948,13 +1018,32 @@ fn run_audio(
     let unity = (volume - 1.0).abs() < 1e-6;
     while !stop.load(Ordering::Relaxed) {
         let Some(current) = &mut source else {
+            // Keep the timeline advancing with silence while waiting for a
+            // voice-chat app or disconnected device to come back.
+            let target_samples = rescale((qpc_100ns() - origin).max(0), HNS, tb);
+            let missing = target_samples.saturating_sub(written);
+            if missing > 0 {
+                let count = usize::try_from(missing).unwrap_or(0);
+                if count > 0 {
+                    let out = &mut |p: EncodedPacket<'_>| push(buffer, tap, stream_index, &p);
+                    encoder.encode_silence(count, out)?;
+                    written += count as i64;
+                }
+            }
             // Sample `written` is due at this instant: a new timeline from
             // there continues the old one.
-            match WasapiSource::open_device(endpoint, device_id, origin + rescale(written, tb, HNS))
-            {
-                Ok(reopened) => {
+            match open_audio_source(
+                endpoint,
+                device_id,
+                process_loopback,
+                origin + rescale(written, tb, HNS),
+            ) {
+                Ok(Some(reopened)) => {
                     info!("{}: reopened on {}", endpoint.name(), reopened.name());
                     source = Some(reopened);
+                }
+                Ok(None) => {
+                    thread::sleep(AUDIO_RETRY);
                 }
                 Err(e) => {
                     warn!("{}: {e}", endpoint.name());
@@ -1367,6 +1456,8 @@ mod tests {
             audio: vec![AudioInput {
                 endpoint: AudioSource::System,
                 device_id: None,
+                process_loopback: None,
+                label: None,
                 volume: 1.0,
             }],
             audio_bitrate: 160_000,

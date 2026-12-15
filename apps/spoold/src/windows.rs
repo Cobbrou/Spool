@@ -27,7 +27,8 @@ use spool_library::{
     AudioTrack, Game, Kind, Library, SCHEMA, Sidecar, THUMBNAIL_WIDTH, Video, new_id,
 };
 use spool_pipeline::{
-    AudioInput, AudioSource, CaptureBackend, Pipeline, PipelineError, RateControl, VideoSettings,
+    AudioInput, AudioProcessLoopback, AudioProcessLoopbackMode, AudioSource, CaptureBackend,
+    Pipeline, PipelineError, RateControl, VideoSettings,
 };
 use spool_platform::{
     Action, AutoPausePolicy, AutoPauseReason, CaptureMode, DiscordPresence, HotkeyBindings,
@@ -383,26 +384,84 @@ static MIC_MUTED: LazyLock<Arc<AtomicBool>> = LazyLock::new(Arc::default);
 /// is currently holding the pipeline paused.
 static AUTO_PAUSED: LazyLock<Arc<AtomicBool>> = LazyLock::new(Arc::default);
 
-fn pipeline_config(config: &Config, pause: Option<Arc<AtomicBool>>) -> spool_pipeline::Config {
+fn pipeline_config(
+    config: &Config,
+    pause: Option<Arc<AtomicBool>>,
+    active_game_exe: Option<&str>,
+) -> spool_pipeline::Config {
     let (video, audio) = (&config.video, &config.audio);
-    let sources = [
-        (
-            audio.system,
-            AudioInput {
-                endpoint: AudioSource::System,
-                device_id: audio.system_device.clone(),
-                volume: audio.system_volume,
-            },
-        ),
-        (
-            audio.microphone,
-            AudioInput {
-                endpoint: AudioSource::Microphone,
-                device_id: audio.microphone_device.clone(),
-                volume: audio.microphone_volume,
-            },
-        ),
-    ];
+    let mut audio_inputs = Vec::new();
+    if audio.system {
+        let (process_loopback, label) = match audio.system_mode {
+            config::SystemAudioMode::All => (None, None),
+            config::SystemAudioMode::GameOnly => {
+                let target = active_game_exe
+                    .or(config.capture.window.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                match target {
+                    Some(exe) => (
+                        Some(AudioProcessLoopback {
+                            exe: exe.to_owned(),
+                            mode: AudioProcessLoopbackMode::Include,
+                        }),
+                        Some("game audio".to_owned()),
+                    ),
+                    None => (None, None),
+                }
+            }
+            config::SystemAudioMode::ExcludeApp => {
+                let target = audio
+                    .exclude_app
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                match target {
+                    Some(exe) => (
+                        Some(AudioProcessLoopback {
+                            exe: exe.to_owned(),
+                            mode: AudioProcessLoopbackMode::Exclude,
+                        }),
+                        None,
+                    ),
+                    None => (None, None),
+                }
+            }
+        };
+        audio_inputs.push(AudioInput {
+            endpoint: AudioSource::System,
+            device_id: audio.system_device.clone(),
+            process_loopback,
+            label,
+            volume: audio.system_volume,
+        });
+    }
+    if let Some(voice_exe) = audio
+        .voice_app
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        audio_inputs.push(AudioInput {
+            endpoint: AudioSource::Voice,
+            device_id: None,
+            process_loopback: Some(AudioProcessLoopback {
+                exe: voice_exe.to_owned(),
+                mode: AudioProcessLoopbackMode::Include,
+            }),
+            label: Some("voice chat".to_owned()),
+            volume: audio.voice_volume,
+        });
+    }
+    if audio.microphone {
+        audio_inputs.push(AudioInput {
+            endpoint: AudioSource::Microphone,
+            device_id: audio.microphone_device.clone(),
+            process_loopback: None,
+            label: None,
+            volume: audio.microphone_volume,
+        });
+    }
     spool_pipeline::Config {
         window: config.capture.window.clone(),
         monitor: config.capture.monitor.clone(),
@@ -426,10 +485,7 @@ fn pipeline_config(config: &Config, pause: Option<Arc<AtomicBool>>) -> spool_pip
         min_update_interval: video
             .min_update_interval_ms
             .map(|ms| Duration::from_millis(ms.into())),
-        audio: sources
-            .into_iter()
-            .filter_map(|(on, source)| on.then_some(source))
-            .collect(),
+        audio: audio_inputs,
         audio_bitrate: i64::from(audio.bitrate_kbps) * 1000,
         // Reserve room for `after_secs` so a "before + after" clip (BUF-04)
         // never evicts the "before" window while waiting for the "after" tail.
@@ -532,7 +588,7 @@ fn control(
         only_while_gaming || !base_config.games.profiles.is_empty() || can_follow;
 
     let mut active = Active {
-        pipeline: pipeline_config(&base_config, pause.clone()),
+        pipeline: pipeline_config(&base_config, pause.clone(), None),
         folder: base_folder.clone(),
         config: base_config.clone(),
         profile_game: None,
@@ -1408,6 +1464,9 @@ fn sync_pipeline(
         .unwrap_or_else(|| base_folder.to_path_buf());
     let should_run = !only_while_gaming || current.is_some();
 
+    let active_game_exe = current.as_ref().map(|game| game.exe.as_str());
+    let desired_pipeline = pipeline_config(&desired_config, pause.clone(), active_game_exe);
+
     if !should_run {
         if let Some(running) = pipeline.take() {
             info!("replay buffer off: no game running");
@@ -1415,7 +1474,7 @@ fn sync_pipeline(
             *last = [0; 4];
         }
         *failed_game = None;
-        active.pipeline = pipeline_config(&desired_config, pause.clone());
+        active.pipeline = desired_pipeline;
         active.config = desired_config;
         active.folder = desired_folder;
         active.profile_game = None;
@@ -1430,7 +1489,6 @@ fn sync_pipeline(
         {
             return;
         }
-        let desired_pipeline = pipeline_config(&desired_config, pause.clone());
         match Pipeline::start(&desired_pipeline) {
             Ok(started) => {
                 let secs = desired_config.buffer.length_secs;
@@ -1458,7 +1516,9 @@ fn sync_pipeline(
         return;
     }
 
-    if !same_pipeline_settings(&active.config, &desired_config) {
+    if !same_pipeline_settings(&active.config, &desired_config)
+        || active.pipeline.audio != desired_pipeline.audio
+    {
         match (&desired_followed, &desired_profile) {
             (Some(game), Some(_)) => {
                 info!("following {game} with its profile: restarting replay buffer");
@@ -1479,7 +1539,6 @@ fn sync_pipeline(
         if let Some(running) = pipeline.take() {
             stop_pipeline(running);
         }
-        let desired_pipeline = pipeline_config(&desired_config, pause.clone());
         match Pipeline::start(&desired_pipeline) {
             Ok(started) => {
                 *pipeline = Some(started);
@@ -1778,7 +1837,7 @@ fn clip_sidecar(
         },
         audio_tracks: mix
             .into_iter()
-            .chain(config.audio.iter().map(|source| source.endpoint.name()))
+            .chain(config.audio.iter().map(|source| source.track_label()))
             .map(|label| AudioTrack {
                 label: label.into(),
                 codec: "aac".into(),

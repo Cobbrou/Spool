@@ -59,10 +59,13 @@ pub enum AudioError {
 /// What to capture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Endpoint {
-    /// Loopback of the default output device: what the user hears.
+    /// Loopback of the default output device (or process-filtered loopback):
+    /// what the user hears.
     System,
     /// The default input device.
     Microphone,
+    /// Dedicated per-application loopback track (e.g. voice chat, AUD-03/AUD-04).
+    Voice,
 }
 
 impl Endpoint {
@@ -70,6 +73,7 @@ impl Endpoint {
         match self {
             Self::System => "system audio",
             Self::Microphone => "microphone",
+            Self::Voice => "voice chat",
         }
     }
 
@@ -131,7 +135,7 @@ pub fn list_devices(endpoint: Endpoint) -> Result<Vec<AudioDevice>, AudioError> 
     // SAFETY: COM initialization of this thread, harmless if already done.
     let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
     let flow = match endpoint {
-        Endpoint::System => eRender,
+        Endpoint::System | Endpoint::Voice => eRender,
         Endpoint::Microphone => eCapture,
     };
     // SAFETY: plain COM calls on valid objects; `count` bounds `Item(i)`.
@@ -213,12 +217,11 @@ impl WasapiSource {
         // (S_FALSE or RPC_E_CHANGED_MODE). Never undone: the thread is ours.
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         let (flow, loopback) = match endpoint {
-            Endpoint::System => (eRender, AUDCLNT_STREAMFLAGS_LOOPBACK),
+            Endpoint::System | Endpoint::Voice => (eRender, AUDCLNT_STREAMFLAGS_LOOPBACK),
             Endpoint::Microphone => (eCapture, 0),
         };
-        // SAFETY: plain COM calls on valid objects; `format` outlives
-        // Initialize, which copies it.
-        let (name, client, capture) = unsafe {
+        // SAFETY: plain COM calls on valid objects.
+        let (name, client) = unsafe {
             let devices: IMMDeviceEnumerator =
                 CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
             let selected = device_id
@@ -253,16 +256,52 @@ impl WasapiSource {
                 }
             }
             let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
-            let block = (CHANNELS * size_of::<f32>()) as u16;
-            let format = WAVEFORMATEX {
-                wFormatTag: WAVE_FORMAT_IEEE_FLOAT as u16,
-                nChannels: CHANNELS as u16,
-                nSamplesPerSec: SAMPLE_RATE,
-                nAvgBytesPerSec: SAMPLE_RATE * u32::from(block),
-                nBlockAlign: block,
-                wBitsPerSample: 32,
-                cbSize: 0,
-            };
+            (name, client)
+        };
+        Self::start_client(endpoint, name, client, loopback, origin_100ns)
+    }
+
+    /// Opens a per-application WASAPI Process Loopback stream (AUD-04,
+    /// Windows 10 20348+ / Windows 11) for the given process ID and mode.
+    pub fn open_process_loopback(
+        endpoint: Endpoint,
+        pid: u32,
+        mode: crate::process_loopback::ProcessLoopbackMode,
+        label: String,
+        origin_100ns: i64,
+    ) -> Result<Self, AudioError> {
+        // SAFETY: COM initialization of this thread, harmless if already done.
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let client = crate::process_loopback::activate_process_loopback(pid, mode)?;
+        Self::start_client(
+            endpoint,
+            label,
+            client,
+            AUDCLNT_STREAMFLAGS_LOOPBACK,
+            origin_100ns,
+        )
+    }
+
+    fn start_client(
+        endpoint: Endpoint,
+        name: String,
+        client: IAudioClient,
+        loopback: u32,
+        origin_100ns: i64,
+    ) -> Result<Self, AudioError> {
+        let block = (CHANNELS * size_of::<f32>()) as u16;
+        let format = WAVEFORMATEX {
+            wFormatTag: WAVE_FORMAT_IEEE_FLOAT as u16,
+            nChannels: CHANNELS as u16,
+            nSamplesPerSec: SAMPLE_RATE,
+            nAvgBytesPerSec: SAMPLE_RATE * u32::from(block),
+            nBlockAlign: block,
+            wBitsPerSample: 32,
+            cbSize: 0,
+        };
+        // SAFETY: `client` is a valid COM object and `format` outlives
+        // `Initialize`, which copies it.
+        let capture: IAudioCaptureClient = unsafe {
             endpoint.check(client.Initialize(
                 AUDCLNT_SHAREMODE_SHARED,
                 AUDCLNT_STREAMFLAGS_EVENTCALLBACK
@@ -274,8 +313,7 @@ impl WasapiSource {
                 &format,
                 None,
             ))?;
-            let capture: IAudioCaptureClient = client.GetService()?;
-            (name, client, capture)
+            client.GetService()?
         };
         // SAFETY: an auto-reset event with no name or security attributes.
         let event = unsafe { CreateEventW(None, false, false, None)? };
