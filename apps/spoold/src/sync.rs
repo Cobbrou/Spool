@@ -56,6 +56,9 @@ impl SyncWorker {
     /// available. Backends whose credentials are missing or invalid are logged
     /// and skipped without preventing `spoold` from starting.
     pub fn start(config: &Config, initially_in_game: bool) -> Option<Self> {
+        if !config.storage.backends.iter().any(|b| b.enabled) {
+            return None;
+        }
         let Some(db_path) = paths::sync_db() else {
             warn!("sync: cannot find local app data folder; external sync disabled");
             return None;

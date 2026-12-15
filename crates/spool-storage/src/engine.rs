@@ -209,19 +209,43 @@ impl SyncEngine {
             if *shutdown.borrow() {
                 break;
             }
-            if !self.is_paused_for_game()
-                && let Err(e) = self.drain_due().await
-            {
-                warn!("sync: error draining due jobs: {e}");
+            if !self.is_paused_for_game() {
+                let drain = tokio::select! {
+                    biased;
+                    _ = shutdown.changed() => {
+                        if *shutdown.borrow() {
+                            break;
+                        }
+                        Ok(0)
+                    }
+                    res = self.drain_due() => res,
+                };
+                if let Err(e) = drain {
+                    warn!("sync: error draining due jobs: {e}");
+                }
             }
 
-            let sleep_dur = match self.queue.next_due_at() {
-                Ok(Some(due_at)) if !self.is_paused_for_game() => {
-                    let now = Timestamp::now().as_second();
-                    let wait = due_at.saturating_sub(now).max(0);
-                    Duration::from_secs(u64::try_from(wait).unwrap_or(5).clamp(1, 60))
+            let sleep_dur = if self.is_paused_for_game() {
+                None
+            } else {
+                match self.queue.next_due_at() {
+                    Ok(Some(due_at)) => {
+                        let now = Timestamp::now().as_second();
+                        let wait = due_at.saturating_sub(now).max(0);
+                        Some(Duration::from_secs(
+                            u64::try_from(wait).unwrap_or(5).clamp(1, 60),
+                        ))
+                    }
+                    Ok(None) => None,
+                    Err(_) => Some(Duration::from_secs(30)),
                 }
-                _ => Duration::from_secs(30),
+            };
+
+            let timer = async {
+                match sleep_dur {
+                    Some(dur) => tokio::time::sleep(dur).await,
+                    None => std::future::pending().await,
+                }
             };
 
             tokio::select! {
@@ -232,7 +256,7 @@ impl SyncEngine {
                 }
                 _ = in_game.changed() => {}
                 _ = self.wakeup.notified() => {}
-                _ = tokio::time::sleep(sleep_dur) => {}
+                _ = timer => {}
             }
         }
     }

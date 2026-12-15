@@ -600,16 +600,22 @@ fn control(
                     current_rules = new_rules;
                     pause_changed = true;
                 }
+                let storage_changed = base_config.storage != config.storage;
                 base_config = *config;
                 base_folder = folder;
                 only_while_gaming = base_config.buffer.only_while_gaming && games.is_some();
                 can_follow = can_follow_game(&base_config, games.is_some());
                 reacts_to_games =
                     only_while_gaming || !base_config.games.profiles.is_empty() || can_follow;
-                sync = SyncWorker::start(
-                    &base_config,
-                    games.as_ref().and_then(Detector::current).is_some(),
-                );
+                if storage_changed {
+                    // Stop the old worker before starting the new one so
+                    // `recover_interrupted()` never races with an active upload.
+                    drop(sync.take());
+                    sync = SyncWorker::start(
+                        &base_config,
+                        games.as_ref().and_then(Detector::current).is_some(),
+                    );
+                }
                 presence.configure(PresenceConfig::from_config(&base_config.discord));
                 retain(
                     library.as_ref(),
