@@ -96,10 +96,12 @@ pub fn recommend(adapters: &[ProbedAdapter]) -> RecommendedSettings {
         .clone()
         .unwrap_or_else(|| "libx264".into());
 
-    // Cap Phase 1/2 recommendations at 1440p60 on strong discrete GPUs and
-    // 1080p60 on smaller/integrated GPUs.
+    // Recommend up to 4K60 on high-VRAM discrete GPUs (>= 8 GiB), 1440p60 on
+    // strong discrete GPUs (>= 4 GiB), and 1080p60 on smaller/integrated GPUs.
     let discrete_strong = adapter.dedicated_mb >= 4096;
+    let discrete_4k = adapter.dedicated_mb >= 8192;
     let (width, height) = match main_display {
+        Some(d) if d.width >= 3840 && d.height >= 2160 && discrete_4k => (3840, 2160),
         Some(d) if d.width >= 2560 && d.height >= 1440 && discrete_strong => (2560, 1440),
         Some(d) if d.width >= 1920 && d.height >= 1080 => (1920, 1080),
         Some(d) if d.width >= 1280 && d.height >= 720 => {
@@ -240,6 +242,31 @@ mod tests {
         assert_eq!(rec.encoder, "h264_qsv");
         assert_eq!((rec.width, rec.height, rec.fps), (1920, 1080, 60));
         assert_eq!(rec.quality, Quality::Medium);
+    }
+
+    #[test]
+    fn recommends_4k_on_high_vram_gpu_with_4k_display() {
+        let adapters = vec![ProbedAdapter {
+            index: 0,
+            name: "NVIDIA GeForce RTX 4080".into(),
+            driver: None,
+            dedicated_mb: 16384,
+            software: false,
+            hardware_encoder: Some("h264_nvenc".into()),
+            displays: vec![display(3840, 2160, 144, true)],
+        }];
+
+        let rec = recommend(&adapters);
+        assert_eq!((rec.width, rec.height, rec.fps), (3840, 2160, 60));
+        assert_eq!(rec.quality, Quality::High);
+
+        // A 4 GiB discrete GPU stays at 1440p on a 4K display.
+        let mid = vec![ProbedAdapter {
+            dedicated_mb: 4096,
+            ..adapters[0].clone()
+        }];
+        let rec = recommend(&mid);
+        assert_eq!((rec.width, rec.height, rec.fps), (2560, 1440, 60));
     }
 
     #[test]

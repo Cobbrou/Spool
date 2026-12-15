@@ -17,6 +17,9 @@ pub const TEMPLATE: &str = include_str!("../default-config.toml");
 /// Length of the replay buffer, in seconds (BUF-01).
 const BUFFER_LENGTH: RangeInclusive<u32> = 15..=600;
 
+/// Linear gain range for per-track audio volume (AUD-06): 0% (mute) to 200% (+6 dB).
+const AUDIO_VOLUME: RangeInclusive<f32> = 0.0..=2.0;
+
 #[derive(Debug, Error)]
 pub enum ConfigError {
     #[error("cannot read {path}: {source}")]
@@ -62,6 +65,16 @@ pub enum ConfigError {
         "{path}: discord.application_id \"{id}\" is invalid (expected a numeric Discord application ID)"
     )]
     InvalidDiscordApplicationId { path: PathBuf, id: String },
+    #[error(
+        "{path}: {field} is {value}, it must be between {} and {}",
+        AUDIO_VOLUME.start(),
+        AUDIO_VOLUME.end()
+    )]
+    InvalidVolume {
+        path: PathBuf,
+        field: &'static str,
+        value: f32,
+    },
     #[error("cannot change {path}: {source}")]
     Edit {
         path: PathBuf,
@@ -189,7 +202,9 @@ pub struct GameProfile {
     pub qp: Option<u8>,
     pub buffer_length_secs: Option<u32>,
     pub audio_system: Option<bool>,
+    pub audio_system_volume: Option<f32>,
     pub audio_microphone: Option<bool>,
+    pub audio_microphone_volume: Option<f32>,
     pub audio_bitrate_kbps: Option<u32>,
     pub folder: Option<PathBuf>,
     pub monitor: Option<String>,
@@ -271,10 +286,14 @@ pub struct Audio {
     /// WASAPI endpoint ID of the output device to capture; `None` uses Windows'
     /// default output device.
     pub system_device: Option<String>,
+    /// Linear gain for the system audio track (AUD-06): `1.0` = 100%, `0.0`..=`2.0`.
+    pub system_volume: f32,
     pub microphone: bool,
     /// WASAPI endpoint ID of the input device to capture; `None` uses Windows'
     /// default input device.
     pub microphone_device: Option<String>,
+    /// Linear gain for the microphone track (AUD-06): `1.0` = 100%, `0.0`..=`2.0`.
+    pub microphone_volume: f32,
     pub bitrate_kbps: u32,
 }
 
@@ -584,8 +603,10 @@ impl Default for Audio {
         Self {
             system: true,
             system_device: None,
+            system_volume: 1.0,
             microphone: false,
             microphone_device: None,
+            microphone_volume: 1.0,
             bitrate_kbps: 160,
         }
     }
@@ -668,8 +689,14 @@ impl Config {
             if let Some(system) = profile.audio_system {
                 config.audio.system = system;
             }
+            if let Some(volume) = profile.audio_system_volume {
+                config.audio.system_volume = volume;
+            }
             if let Some(microphone) = profile.audio_microphone {
                 config.audio.microphone = microphone;
+            }
+            if let Some(volume) = profile.audio_microphone_volume {
+                config.audio.microphone_volume = volume;
             }
             if let Some(bitrate_kbps) = profile.audio_bitrate_kbps {
                 config.audio.bitrate_kbps = bitrate_kbps;
@@ -780,6 +807,18 @@ impl Config {
                 path: path.to_owned(),
             });
         }
+        let check_volume = |field: &'static str, value: f32| -> Result<(), ConfigError> {
+            if !value.is_finite() || !AUDIO_VOLUME.contains(&value) {
+                return Err(ConfigError::InvalidVolume {
+                    path: path.to_owned(),
+                    field,
+                    value,
+                });
+            }
+            Ok(())
+        };
+        check_volume("audio.system_volume", self.audio.system_volume)?;
+        check_volume("audio.microphone_volume", self.audio.microphone_volume)?;
         for profile in self.games.profiles.values() {
             if let Some(length) = profile.buffer_length_secs
                 && !BUFFER_LENGTH.contains(&length)
@@ -788,6 +827,12 @@ impl Config {
                     path: path.to_owned(),
                     value: length,
                 });
+            }
+            if let Some(volume) = profile.audio_system_volume {
+                check_volume("games.profiles.audio_system_volume", volume)?;
+            }
+            if let Some(volume) = profile.audio_microphone_volume {
+                check_volume("games.profiles.audio_microphone_volume", volume)?;
             }
         }
         let mut backend_ids = std::collections::HashSet::new();
@@ -907,6 +952,24 @@ mod tests {
             ..video.clone()
         };
         assert_eq!(ultra_720p30.target_kbps(), 6635);
+        // 4K60 and high-FPS presets (CAP-05).
+        let high_4k60 = Video {
+            width: 3840,
+            height: 2160,
+            fps: 60,
+            ..video.clone()
+        };
+        assert_eq!(high_4k60.target_kbps(), 79_626);
+        let high_1080p120 = Video {
+            fps: 120,
+            ..video.clone()
+        };
+        assert_eq!(high_1080p120.target_kbps(), 39_813);
+        let high_1080p240 = Video {
+            fps: 240,
+            ..video.clone()
+        };
+        assert_eq!(high_1080p240.target_kbps(), 79_626);
         let custom = Video {
             quality: Quality::Custom,
             bitrate_kbps: 7000,
@@ -924,6 +987,37 @@ mod tests {
             parse("[buffer]\nlength_secs = 5"),
             Err(ConfigError::BufferLength { value: 5, .. })
         ));
+        assert!(matches!(
+            parse("[audio]\nsystem_volume = -0.1"),
+            Err(ConfigError::InvalidVolume {
+                field: "audio.system_volume",
+                ..
+            })
+        ));
+        assert!(matches!(
+            parse("[audio]\nmicrophone_volume = 2.5"),
+            Err(ConfigError::InvalidVolume {
+                field: "audio.microphone_volume",
+                ..
+            })
+        ));
+        assert!(matches!(
+            parse("[games.profiles.\"CS2\"]\naudio_microphone_volume = 3.0"),
+            Err(ConfigError::InvalidVolume {
+                field: "games.profiles.audio_microphone_volume",
+                ..
+            })
+        ));
+        let vol_cfg = parse(
+            "[audio]\nsystem_volume = 0.8\nmicrophone_volume = 1.25\n\
+             [games.profiles.\"CS2\"]\naudio_system_volume = 0.6\naudio_microphone_volume = 1.5",
+        )
+        .unwrap();
+        assert_eq!(vol_cfg.audio.system_volume, 0.8);
+        assert_eq!(vol_cfg.audio.microphone_volume, 1.25);
+        let cs2 = vol_cfg.for_game("CS2", "cs2.exe");
+        assert_eq!(cs2.audio.system_volume, 0.6);
+        assert_eq!(cs2.audio.microphone_volume, 1.5);
         // 0 days would delete a clip as soon as it is saved.
         let zero = parse("[retention.local]\ndelete_after_days = 0")
             .unwrap_err()

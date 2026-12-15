@@ -41,8 +41,9 @@
     { label: '1280 × 720 (720p)', value: '1280x720' },
     { label: '1920 × 1080 (1080p)', value: '1920x1080' },
     { label: '2560 × 1440 (1440p)', value: '2560x1440' },
+    { label: '3840 × 2160 (4K)', value: '3840x2160' },
   ];
-  const FPS = [30, 60].map((v) => ({ value: v, label: `${v} FPS` }));
+  const FPS = [30, 60, 120, 144, 240].map((v) => ({ value: v, label: `${v} FPS` }));
   const RATE_CONTROLS = (['vbr', 'cbr', 'cqp'] as const).map((v) => ({ value: v, label: v.toUpperCase() }));
   const LOG_LEVELS = (['error', 'warn', 'info', 'debug', 'trace'] as const).map((v) => ({
     value: v,
@@ -717,6 +718,23 @@
                 }}
               />
             </div>
+            <div class="field-row">
+              <label for="audio-sys-vol">{t('field-audio-system-volume')}</label>
+              <div class="volume-control">
+                <input
+                  id="audio-sys-vol"
+                  type="range"
+                  min="0"
+                  max="200"
+                  step="5"
+                  value={Math.round((draft.audio.system_volume ?? 1) * 100)}
+                  oninput={(e) => {
+                    if (draft) draft.audio.system_volume = Number(e.currentTarget.value) / 100;
+                  }}
+                />
+                <span class="mono volume-value">{Math.round((draft.audio.system_volume ?? 1) * 100)}%</span>
+              </div>
+            </div>
           {/if}
 
           <label class="toggle-row">
@@ -735,6 +753,23 @@
                   if (draft) draft.audio.microphone_device = id || null;
                 }}
               />
+            </div>
+            <div class="field-row">
+              <label for="audio-mic-vol">{t('field-audio-mic-volume')}</label>
+              <div class="volume-control">
+                <input
+                  id="audio-mic-vol"
+                  type="range"
+                  min="0"
+                  max="200"
+                  step="5"
+                  value={Math.round((draft.audio.microphone_volume ?? 1) * 100)}
+                  oninput={(e) => {
+                    if (draft) draft.audio.microphone_volume = Number(e.currentTarget.value) / 100;
+                  }}
+                />
+                <span class="mono volume-value">{Math.round((draft.audio.microphone_volume ?? 1) * 100)}%</span>
+              </div>
             </div>
           {/if}
 
@@ -1295,5 +1330,25 @@
     margin: 0;
     font-size: 12px;
     color: var(--text-primary);
+  }
+
+  .volume-control {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 210px;
+  }
+
+  .volume-control input[type='range'] {
+    flex: 1;
+    accent-color: var(--accent);
+    cursor: pointer;
+  }
+
+  .volume-value {
+    width: 44px;
+    text-align: right;
+    font-size: 12px;
+    color: var(--text-secondary);
   }
 </style>

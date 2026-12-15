@@ -320,6 +320,12 @@ mod tests {
         assert!((ms(144, 30) - 1000.0 * 3.75 / 144.0).abs() < 0.01);
         // A display slower than the clip: every refresh.
         assert!((ms(59, 60) - 1000.0 * 0.75 / 59.0).abs() < 0.01);
+        // High frame rates (CAP-05): 120, 144 and 240 fps.
+        // 240 Hz for 120 fps -> every 2 refreshes; 240 Hz for 240 fps -> every refresh.
+        assert!((ms(240, 120) - 1000.0 * 1.75 / 240.0).abs() < 0.01);
+        assert!((ms(240, 240) - 1000.0 * 0.75 / 240.0).abs() < 0.01);
+        assert!((ms(144, 144) - 1000.0 * 0.75 / 144.0).abs() < 0.01);
+        assert!((ms(360, 120) - 1000.0 * 2.75 / 360.0).abs() < 0.01);
     }
 
     #[test]

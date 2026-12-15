@@ -37,6 +37,7 @@
     { value: 120, label: '2 min' },
     { value: 300, label: '5 min' },
   ];
+  const FPS_OPTIONS = [30, 60, 120, 144, 240].map((v) => ({ value: v, label: `${v} FPS` }));
   const qualityOptions = $derived(
     (['low', 'medium', 'high', 'ultra', 'custom'] as const).map((v) => ({ value: v, label: t(`field-quality-${v}`) })),
   );
@@ -181,6 +182,25 @@
             <strong>1440p</strong>
             <span>2560 × 1440</span>
           </button>
+          <button
+            class="choice-card"
+            class:selected={draft.video.height === 2160}
+            onclick={() => setResolution(3840, 2160)}
+          >
+            <strong>4K</strong>
+            <span>3840 × 2160</span>
+          </button>
+        </div>
+
+        <div class="row">
+          <label for="wiz-fps">{t('field-video-fps')}</label>
+          <Dropdown
+            id="wiz-fps"
+            mono
+            bind:value={draft.video.fps}
+            options={FPS_OPTIONS}
+            onchange={() => (userTouchedVideo = true)}
+          />
         </div>
 
         <div class="row">
@@ -385,7 +405,7 @@
 
   .choice-grid {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(4, 1fr);
     gap: 10px;
   }
 

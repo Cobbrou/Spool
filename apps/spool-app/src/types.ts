@@ -172,8 +172,10 @@ export type Config = {
   audio: {
     system: boolean;
     system_device: string | null;
+    system_volume: number;
     microphone: boolean;
     microphone_device: string | null;
+    microphone_volume: number;
     bitrate_kbps: number;
   };
   storage: {

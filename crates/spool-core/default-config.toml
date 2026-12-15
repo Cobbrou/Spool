@@ -103,7 +103,10 @@ adapter = 0
 [audio]
 # One audio track each, in this order.
 system = true
+# Linear gain for system audio and microphone (AUD-06): 1.0 = 100%, 0.0 to 2.0.
+system_volume = 1.0
 microphone = false
+microphone_volume = 1.0
 # Bitrate of each track, in kb/s.
 bitrate_kbps = 160
 

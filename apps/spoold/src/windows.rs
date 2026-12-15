@@ -298,6 +298,7 @@ fn pipeline_config(config: &Config, pause: Option<Arc<AtomicBool>>) -> spool_pip
             AudioInput {
                 endpoint: AudioSource::System,
                 device_id: audio.system_device.clone(),
+                volume: audio.system_volume,
             },
         ),
         (
@@ -305,6 +306,7 @@ fn pipeline_config(config: &Config, pause: Option<Arc<AtomicBool>>) -> spool_pip
             AudioInput {
                 endpoint: AudioSource::Microphone,
                 device_id: audio.microphone_device.clone(),
+                volume: audio.microphone_volume,
             },
         ),
     ];
@@ -849,14 +851,14 @@ fn control(
             Request::StopRecording => {
                 let result = match (recording.take(), &mut pipeline) {
                     (Some(rec), Some(pipeline)) => match pipeline.stop_recording() {
-                        Ok(length) => Ok((rec, length)),
+                        Ok((length, markers)) => Ok((rec, length, markers)),
                         Err(e) => Err(anyhow::Error::from(e)),
                     },
                     (Some(_), None) => Err(anyhow!("the pipeline is not running")),
                     (None, _) => Err(anyhow!("no recording is in progress")),
                 };
                 match result {
-                    Ok((rec, length)) => {
+                    Ok((rec, length, markers)) => {
                         info!(
                             "manual recording saved: {} ({:.1} s)",
                             rec.path.display(),
@@ -864,7 +866,19 @@ fn control(
                         );
                         if let Some((sidecar, sidecar_path)) =
                             record(library.as_ref(), &rec.path, rec.at, |id| {
-                                clip_sidecar(id, &active.pipeline, rec.at, length, rec.game, false)
+                                let mut sidecar = clip_sidecar(
+                                    id,
+                                    &active.pipeline,
+                                    rec.at,
+                                    length,
+                                    rec.game,
+                                    false,
+                                );
+                                sidecar.markers_ms = markers
+                                    .iter()
+                                    .map(|m| u64::try_from(m.as_millis()).unwrap_or(u64::MAX))
+                                    .collect();
+                                sidecar
                             })
                             && let Some(worker) = &sync
                         {
@@ -956,7 +970,7 @@ fn control(
     }
     if let (Some(rec), Some(pipeline)) = (recording.take(), &mut pipeline) {
         match pipeline.stop_recording() {
-            Ok(length) => {
+            Ok((length, markers)) => {
                 info!(
                     "manual recording saved on shutdown: {} ({:.1} s)",
                     rec.path.display(),
@@ -964,7 +978,13 @@ fn control(
                 );
                 if let Some((sidecar, sidecar_path)) =
                     record(library.as_ref(), &rec.path, rec.at, |id| {
-                        clip_sidecar(id, &active.pipeline, rec.at, length, rec.game, false)
+                        let mut sidecar =
+                            clip_sidecar(id, &active.pipeline, rec.at, length, rec.game, false);
+                        sidecar.markers_ms = markers
+                            .iter()
+                            .map(|m| u64::try_from(m.as_millis()).unwrap_or(u64::MAX))
+                            .collect();
+                        sidecar
                     })
                     && let Some(worker) = &sync
                 {

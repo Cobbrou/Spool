@@ -103,12 +103,15 @@ pub enum PipelineError {
     Thread(String),
 }
 
-/// One audio track to capture: endpoint type and optional WASAPI device ID.
+/// One audio track to capture: endpoint type, optional WASAPI device ID and
+/// linear gain (AUD-06).
 #[derive(Clone, Debug)]
 pub struct AudioInput {
     pub endpoint: AudioSource,
     /// WASAPI endpoint ID; `None` uses Windows' default console device.
     pub device_id: Option<String>,
+    /// Linear gain applied to this track's samples (`1.0` = 100%, `0.0`..=`2.0`).
+    pub volume: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -214,7 +217,7 @@ pub struct Pipeline {
     shots: Sender<ShotReply>,
     /// Manual recording tap and muxing thread (BUF-05).
     tap: Arc<RecorderTap>,
-    recording: Option<JoinHandle<Result<Duration, MuxError>>>,
+    recording: Option<RecordingHandle>,
     /// AAC bitrate of the audio tracks, the mix track's too.
     audio_bitrate: i64,
     /// The shared clock's sample 0, in 100 ns QPC units.
@@ -222,10 +225,18 @@ pub struct Pipeline {
     /// Moments marked with [`Pipeline::mark`] still in the buffer, in 100 ns
     /// since `origin` (BUF-07).
     markers: Mutex<Vec<i64>>,
+    /// Moments marked while a manual recording is active, in 100 ns since
+    /// `origin` (BUF-07): kept for the whole recording, not capped to the
+    /// replay buffer's length.
+    recording_markers: Mutex<Vec<i64>>,
 }
 
 /// Where the `encode-video` thread answers a screenshot request.
 type ShotReply = SyncSender<Result<Snapshot, PipelineError>>;
+
+/// Result of the `record-mux` thread: duration and first video keyframe's
+/// timestamp in 100 ns QPC units since pipeline origin.
+type RecordingHandle = JoinHandle<Result<(Duration, Option<i64>), MuxError>>;
 
 impl Pipeline {
     /// Starts every thread and returns once all encoders are open, or with
@@ -249,6 +260,7 @@ impl Pipeline {
             audio_bitrate: config.audio_bitrate,
             origin,
             markers: Mutex::new(Vec::new()),
+            recording_markers: Mutex::new(Vec::new()),
         };
 
         let ticks = rescale(millis(config.buffer), (1, 1000), (1, fps(&config.video)));
@@ -287,6 +299,7 @@ impl Pipeline {
         for (index, input) in config.audio.iter().enumerate() {
             let endpoint = input.endpoint;
             let device_id = input.device_id.clone();
+            let volume = input.volume;
             let samples = rescale(millis(config.buffer), (1, 1000), (1, 48_000));
             // ponytail: no byte cap, 160 kb/s is ~1.2 MB a minute.
             let buffer = Arc::new(Mutex::new(ReplayBuffer::new(samples, usize::MAX)));
@@ -309,6 +322,7 @@ impl Pipeline {
                     run_audio(
                         endpoint,
                         device_id.as_deref(),
+                        volume,
                         origin,
                         bitrate,
                         &buffer,
@@ -362,6 +376,7 @@ impl Pipeline {
                 source,
             })?;
         *lock(&self.tap.sender) = Some(tx);
+        lock(&self.recording_markers).clear();
         self.tap.dropped.store(0, Ordering::Relaxed);
         self.tap.active.store(true, Ordering::Relaxed);
         self.recording = Some(handle);
@@ -369,8 +384,8 @@ impl Pipeline {
     }
 
     /// Stops the active manual recording, finishes the fragmented MP4 and
-    /// returns its duration (BUF-05).
-    pub fn stop_recording(&mut self) -> Result<Duration, PipelineError> {
+    /// returns its duration and the moments marked in it (BUF-05, BUF-07).
+    pub fn stop_recording(&mut self) -> Result<(Duration, Vec<Duration>), PipelineError> {
         let handle = self.recording.take().ok_or(PipelineError::NotRecording)?;
         self.tap.active.store(false, Ordering::Relaxed);
         *lock(&self.tap.sender) = None;
@@ -379,10 +394,19 @@ impl Pipeline {
         if dropped > 0 {
             warn!("manual recording dropped {dropped} packets (disk could not keep up)");
         }
-        let duration = handle
+        let (duration, origin_hns) = handle
             .join()
             .map_err(|_| PipelineError::Thread("record-mux".into()))??;
-        Ok(duration)
+        let recorded = std::mem::take(&mut *lock(&self.recording_markers));
+        let markers = match origin_hns {
+            Some(start) => {
+                let end = start
+                    .saturating_add(i64::try_from(duration.as_nanos() / 100).unwrap_or(i64::MAX));
+                markers_in(&recorded, start..end)
+            }
+            None => Vec::new(),
+        };
+        Ok((duration, markers))
     }
 
     /// Whether a manual recording is currently in progress.
@@ -463,7 +487,8 @@ impl Pipeline {
     }
 
     /// Marks this moment (BUF-07): a clip saved while it is still in the
-    /// buffer lists it. Markers older than the buffer are forgotten.
+    /// buffer lists it, and an active manual recording keeps every mark placed
+    /// during it. Markers older than the buffer are forgotten from the buffer.
     pub fn mark(&self) {
         let now = qpc_100ns() - self.origin;
         let (kept, _) = self.video_buffer();
@@ -471,6 +496,9 @@ impl Pipeline {
         let mut markers = lock(&self.markers);
         markers.retain(|&m| m >= oldest);
         markers.push(now);
+        if self.tap.active.load(Ordering::Relaxed) {
+            lock(&self.recording_markers).push(now);
+        }
     }
 
     /// Saves the frame being encoded to the PNG at `path` (LIB-09), at the
@@ -883,6 +911,7 @@ fn run_video(
 fn run_audio(
     endpoint: Endpoint,
     device_id: Option<&str>,
+    volume: f32,
     origin: i64,
     bitrate: i64,
     buffer: &Mutex<ReplayBuffer>,
@@ -907,6 +936,9 @@ fn run_audio(
     let tb = (tb.num, tb.den);
     // Samples handed to the encoder: the timeline's position.
     let mut written: i64 = 0;
+    // Reusable scratch buffer for per-track gain (AUD-06): zero steady-state allocations.
+    let mut scaled: Vec<[f32; spool_audio::CHANNELS]> = Vec::new();
+    let unity = (volume - 1.0).abs() < 1e-6;
     while !stop.load(Ordering::Relaxed) {
         let Some(current) = &mut source else {
             // Sample `written` is due at this instant: a new timeline from
@@ -933,10 +965,13 @@ fn run_audio(
             encoded = match samples {
                 Samples::Data(data) => {
                     written += data.len() as i64;
-                    if muted.is_some_and(|m| m.load(Ordering::Relaxed)) {
+                    if muted.is_some_and(|m| m.load(Ordering::Relaxed)) || volume <= 0.0 {
                         encoder.encode_silence(data.len(), out)
-                    } else {
+                    } else if unity {
                         encoder.encode(data, out)
+                    } else {
+                        spool_audio::scale_stereo(data, volume, &mut scaled);
+                        encoder.encode(&scaled, out)
                     }
                 }
                 Samples::Silence(count) => {
@@ -981,9 +1016,10 @@ fn run_recorder(
     mut writer: FragmentedWriter,
     time_bases: Vec<TimeBase>,
     rx: Receiver<(usize, Packet)>,
-) -> Result<Duration, MuxError> {
+) -> Result<(Duration, Option<i64>), MuxError> {
     let _bg = BackgroundPriorityGuard::enter();
     let mut origins: Option<Vec<i64>> = None;
+    let mut origin_hns: Option<i64> = None;
     let mut pending_audio: VecDeque<(usize, Packet)> = VecDeque::with_capacity(128);
     for (stream, packet) in rx {
         if let Some(origins) = &origins {
@@ -993,6 +1029,7 @@ fn run_recorder(
         } else if stream == 0 && packet.keyframe {
             let video_origin = packet.pts;
             let video_tb = time_bases[0];
+            origin_hns = Some(rescale(video_origin, video_tb, HNS));
             let anchored: Vec<i64> = time_bases
                 .iter()
                 .enumerate()
@@ -1018,7 +1055,7 @@ fn run_recorder(
             pending_audio.push_back((stream, packet));
         }
     }
-    writer.finish()
+    Ok((writer.finish()?, origin_hns))
 }
 
 /// RAII guard for MMCSS thread registration (`AvSetMmThreadCharacteristicsW`).
@@ -1323,6 +1360,7 @@ mod tests {
             audio: vec![AudioInput {
                 endpoint: AudioSource::System,
                 device_id: None,
+                volume: 1.0,
             }],
             audio_bitrate: 160_000,
             buffer: Duration::from_secs(10),

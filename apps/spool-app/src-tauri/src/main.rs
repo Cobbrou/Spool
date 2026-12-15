@@ -229,7 +229,7 @@ fn trim(path: PathBuf, start_ms: u64, end_ms: u64) -> Result<Item, String> {
     }
     let library = open_library()?;
     #[cfg(target_os = "windows")]
-    let cut = |to: &Path| spool_mux::mp4::trim(&path, to, start, end).map(|(from, to)| to - from);
+    let cut = |to: &Path| spool_mux::mp4::trim(&path, to, start, end);
     #[cfg(not(target_os = "windows"))]
     let cut = |_: &Path| Err::<Duration, _>("trimming needs FFmpeg, built for Windows only so far");
     trim_clip(library.as_ref(), &path, cut)

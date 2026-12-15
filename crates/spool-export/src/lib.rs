@@ -103,7 +103,7 @@ const MIN_VIDEO_BITRATE: f64 = 200_000.0;
 const MIN_BITS_PER_PIXEL: f64 = 0.04;
 /// Sizes tried, tallest first, when the source's is too large for the
 /// bitrate. The last one is kept whatever the bitrate.
-const HEIGHTS: [u32; 5] = [1440, 1080, 720, 480, 360];
+const HEIGHTS: [u32; 6] = [2160, 1440, 1080, 720, 480, 360];
 
 /// The video bitrate, in bits per second, that fits a clip of `length`
 /// whose audio takes `audio_bytes` into `max_bytes`: at most the source
@@ -224,8 +224,11 @@ mod tests {
 
     #[test]
     fn scales_down_when_bits_run_short() {
-        // Plenty: the source's size.
+        // Plenty: the source's size, including 4K (CAP-05).
         assert_eq!(frame_size(1920, 1080, 60, 50_000_000), (1920, 1080));
+        assert_eq!(frame_size(3840, 2160, 60, 50_000_000), (3840, 2160));
+        // 4K constrained to 10 Mb/s steps down to 1440p.
+        assert_eq!(frame_size(3840, 2160, 60, 10_000_000), (2560, 1440));
         // 2.4 Mb/s at 60 fps: 720p keeps 0.043 bits per pixel.
         assert_eq!(frame_size(1920, 1080, 60, 2_400_000), (1280, 720));
         assert_eq!(frame_size(2560, 1440, 60, 2_400_000), (1280, 720));

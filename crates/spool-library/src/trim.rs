@@ -14,15 +14,18 @@ use crate::index::{Clip, Library};
 use crate::sidecar::{Kind, Sidecar, existing_sidecar_path, new_id, remove_sidecars, sidecar_path};
 
 /// Makes a trim of `clip`: `cut(trim)` writes the part kept to the free
-/// path `trim`, `<name>_trim.mp4` next to it, and returns its length. The
-/// trim gets the clip's sidecar (game, tags, favorite) with its own ID, date
-/// and length, then enters the index if there is one. `clip` is kept.
+/// path `trim`, `<name>_trim.mp4` next to it, and returns the keyframe-aligned
+/// `(start, end)` range actually written. The trim gets the clip's sidecar
+/// (game, tags, favorite, markers shifted into the kept range) with its own
+/// ID, date and length, then enters the index if there is one. `clip` is kept.
 pub fn trim_clip<E: Display>(
     library: Option<&Library>,
     clip: &Path,
-    cut: impl FnOnce(&Path) -> Result<Duration, E>,
+    cut: impl FnOnce(&Path) -> Result<(Duration, Duration), E>,
 ) -> Result<Clip, LibraryError> {
-    derive_clip(library, clip, "trim", "trim", cut)
+    derive_clip(library, clip, "trim", "trim", |path| {
+        cut(path).map(|(from, to)| (to.saturating_sub(from), Some(from)))
+    })
 }
 
 /// Makes an export of `clip` the same way: `make(export)` writes it to
@@ -33,7 +36,9 @@ pub fn export_clip<E: Display>(
     suffix: &str,
     make: impl FnOnce(&Path) -> Result<Duration, E>,
 ) -> Result<Clip, LibraryError> {
-    derive_clip(library, clip, "export", suffix, make)
+    derive_clip(library, clip, "export", suffix, |path| {
+        make(path).map(|length| (length, None))
+    })
 }
 
 fn derive_clip<E: Display>(
@@ -41,7 +46,7 @@ fn derive_clip<E: Display>(
     clip: &Path,
     action: &'static str,
     suffix: &str,
-    make: impl FnOnce(&Path) -> Result<Duration, E>,
+    make: impl FnOnce(&Path) -> Result<(Duration, Option<Duration>), E>,
 ) -> Result<Clip, LibraryError> {
     // The index holds absolute paths, as spoold writes them.
     let clip = std::path::absolute(clip).map_err(|source| LibraryError::Read {
@@ -61,23 +66,31 @@ fn derive_clip<E: Display>(
         return Err(failed(format!("a screenshot has no video to {action}")));
     }
     let path = free_path(&clip, suffix);
-    let length = match make(&path) {
-        Ok(length) => length,
+    let (length, trim_start) = match make(&path) {
+        Ok(result) => result,
         Err(e) => {
             let _ = fs::remove_file(&path);
             return Err(failed(e.to_string()));
         }
     };
     let now = Timestamp::now();
+    let duration_ms = u64::try_from(length.as_millis()).unwrap_or(u64::MAX);
     sidecar.id = new_id(now)?;
     sidecar.created_at = now;
-    sidecar.duration_ms = u64::try_from(length.as_millis()).unwrap_or(u64::MAX);
+    sidecar.duration_ms = duration_ms;
     sidecar.path = Some(path.clone());
     sidecar.sha256 = None;
-    // ponytail: a trim starts on a keyframe its caller does not report, so
-    // its markers cannot be shifted: dropped. Pass the cut's start to keep them.
-    if action == "trim" {
-        sidecar.markers_ms.clear();
+    // BUF-07: keep markers that fall inside the trimmed range, shifted to the
+    // new clip's start.
+    if let Some(start) = trim_start {
+        let start_ms = u64::try_from(start.as_millis()).unwrap_or(u64::MAX);
+        let end_ms = start_ms.saturating_add(duration_ms);
+        sidecar.markers_ms = sidecar
+            .markers_ms
+            .into_iter()
+            .filter(|&m| (start_ms..=end_ms).contains(&m))
+            .map(|m| m - start_ms)
+            .collect();
     }
     let recorded = sidecar
         .write(&path)
@@ -122,15 +135,22 @@ mod tests {
         original.tags = vec!["ace".into()];
         original.favorite = true;
         original.sha256 = Some("deadbeef".into());
+        original.markers_ms = vec![500, 1000, 1800, 2500, 3000];
         original.write(&clip).unwrap();
         let library = Library::open(&dir.join("library.db")).unwrap();
 
-        let cut = |path: &Path| fs::write(path, b"trim").map(|()| Duration::from_millis(1500));
+        let cut = |path: &Path| {
+            fs::write(path, b"trim")
+                .map(|()| (Duration::from_millis(1000), Duration::from_millis(2500)))
+        };
+        let export_make =
+            |path: &Path| fs::write(path, b"export").map(|()| Duration::from_millis(1500));
         let first = trim_clip(Some(&library), &clip, cut).unwrap();
         assert_eq!(first.path, dir.join("a_trim.mp4"));
         assert_ne!(first.sidecar.id, "A");
         assert_eq!(first.sidecar.duration_ms, 1500);
         assert_eq!(first.sidecar.sha256, None);
+        assert_eq!(first.sidecar.markers_ms, vec![0, 800, 1500]);
         assert_eq!(
             (first.sidecar.tags.as_slice(), first.sidecar.favorite),
             (&["ace".to_owned()][..], true)
@@ -143,8 +163,9 @@ mod tests {
 
         let second = trim_clip(None, &clip, cut).unwrap();
         assert_eq!(second.path, dir.join("a_trim_2.mp4"));
-        let export = export_clip(None, &clip, "discord", cut).unwrap();
+        let export = export_clip(None, &clip, "discord", export_make).unwrap();
         assert_eq!(export.path, dir.join("a_discord.mp4"));
+        assert_eq!(export.sidecar.markers_ms, vec![500, 1000, 1800, 2500, 3000]);
 
         // A failed cut leaves no sidecar; a screenshot is refused.
         let error = trim_clip(None, &clip, |_| Err("no frame")).unwrap_err();
