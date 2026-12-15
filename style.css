@@ -1,0 +1,6 @@
+body { font: 16px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; max-width: 44rem; margin: 3rem auto; padding: 0 1.25rem; color: #1d1d1f; background: #fff; }
+h1 { font-size: 2rem; margin-bottom: .25rem; }
+h2 { font-size: 1.2rem; margin-top: 2rem; }
+a { color: #0b63c4; }
+footer { margin-top: 3rem; font-size: .9rem; color: #666; }
+@media (prefers-color-scheme: dark) { body { color: #e8e8ea; background: #161618; } a { color: #6cb2ff; } footer { color: #999; } }
