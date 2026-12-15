@@ -45,6 +45,10 @@ pub struct Sidecar {
     /// Free-form notes the user wrote about the clip (LIB-12).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
+    /// Moments marked with the marker hotkey (BUF-07), in milliseconds from
+    /// the clip's start.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub markers_ms: Vec<u64>,
     /// Absolute path to the media file this sidecar describes (ADR-0022),
     /// allowing `Library::rebuild` to locate clips from appdata sidecars.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -329,6 +333,7 @@ pub(crate) mod tests {
             favorite: false,
             title: None,
             notes: None,
+            markers_ms: Vec::new(),
             path: None,
             sha256: None,
         }

@@ -45,6 +45,8 @@ enum Command {
     ToggleRecording,
     /// The hotkey muted or unmuted the microphone (AUD-05).
     ToggleMicMute,
+    /// The hotkey marked this moment (BUF-07).
+    Mark,
     /// The detected game started, changed or ended (BUF-08).
     GameChanged,
     /// Apply a reloaded `config.toml` without restarting the daemon.
@@ -153,6 +155,9 @@ pub fn run(config: Config, path: PathBuf) -> anyhow::Result<()> {
             Action::ToggleMicMute => {
                 let _ = tray.send(Command::ToggleMicMute);
             }
+            Action::Mark => {
+                let _ = tray.send(Command::Mark);
+            }
             Action::CheckUpdate => {
                 let _ = updates.send(UpdateCommand::Check(None));
             }
@@ -190,6 +195,7 @@ fn hotkey_bindings(config: &Config) -> HotkeyBindings {
         screenshot: config.hotkeys.screenshot.clone(),
         record: config.hotkeys.record.clone(),
         mic_mute: config.hotkeys.mic_mute.clone(),
+        mark: config.hotkeys.mark.clone(),
         short_clips: config
             .hotkeys
             .short_clips
@@ -665,6 +671,14 @@ fn control(
                 let _ = reply.send(Response::ConfigReloaded);
                 continue;
             }
+            Command::Mark => {
+                if let Some(pipeline) = &pipeline {
+                    pipeline.mark();
+                    info!("moment marked");
+                    notifier.marked();
+                }
+                continue;
+            }
             Command::ToggleMicMute => {
                 // fetch_xor returns the old state: muted is its opposite.
                 let muted = !MIC_MUTED.fetch_xor(true, Ordering::Relaxed);
@@ -699,7 +713,7 @@ fn control(
                     None => Err(anyhow!("no game is running")),
                 };
                 match result {
-                    Ok((path, at, length)) => {
+                    Ok((path, at, length, markers)) => {
                         info!(
                             "clip saved: {} ({:.1} s)",
                             path.display(),
@@ -707,7 +721,13 @@ fn control(
                         );
                         if let Some((sidecar, sidecar_path)) =
                             record(library.as_ref(), &path, at, |id| {
-                                clip_sidecar(id, &active.pipeline, at, length, game, true)
+                                let mut sidecar =
+                                    clip_sidecar(id, &active.pipeline, at, length, game, true);
+                                sidecar.markers_ms = markers
+                                    .iter()
+                                    .map(|m| u64::try_from(m.as_millis()).unwrap_or(u64::MAX))
+                                    .collect();
+                                sidecar
                             })
                             && let Some(worker) = &sync
                         {
@@ -1194,11 +1214,11 @@ fn save(
     folder: &Path,
     game: &Game,
     length: Duration,
-) -> anyhow::Result<(PathBuf, Timestamp, Duration)> {
+) -> anyhow::Result<(PathBuf, Timestamp, Duration, Vec<Duration>)> {
     let now = ZonedDateTime::now();
     let path = new_file(folder, game, &now, "mp4")?;
-    let length = pipeline.save(&path, length)?;
-    Ok((path, now.timestamp(), length))
+    let (length, markers) = pipeline.save(&path, length)?;
+    Ok((path, now.timestamp(), length, markers))
 }
 
 /// Saves what the capture shows as a PNG (LIB-09); returns its size.
@@ -1431,6 +1451,7 @@ fn clip_sidecar(
         favorite: false,
         title: None,
         notes: None,
+        markers_ms: Vec::new(),
         path: None,
         sha256: None,
     }
@@ -1461,6 +1482,7 @@ fn screenshot_sidecar(
         favorite: false,
         title: None,
         notes: None,
+        markers_ms: Vec::new(),
         path: None,
         sha256: None,
     }

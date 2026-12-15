@@ -90,6 +90,12 @@ impl Notifier {
         self.notify(w!("Notification.Default"), &title, "");
     }
 
+    /// The marker hotkey was pressed (BUF-07).
+    pub fn marked(&self) {
+        let title = self.strings.get("moment-marked", None);
+        self.notify(w!("Notification.Default"), &title, "");
+    }
+
     /// Clicking the toast opens `notes_url` in the browser.
     pub fn update_available(&self, version: &str, notes_url: &str) {
         let title = self

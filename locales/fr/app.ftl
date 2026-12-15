@@ -75,6 +75,8 @@ details-title = Détails
 details-name = Titre
 details-notes = Notes
 details-error = Impossible de modifier les détails : { $error }
+markers-title = Marqueurs
+markers-seek = Aller au marqueur à { $time }
 favorite-error = Impossible de modifier le favori : { $error }
 
 # Extraits (EDT-01) : la partie d'un clip entre deux repères, enregistrée comme un nouveau clip.
@@ -175,6 +177,7 @@ field-hotkey-clip = Enregistrer un clip
 field-hotkey-screenshot = Prendre une capture d'écran
 field-hotkey-record = Démarrer / arrêter l'enregistrement manuel
 field-hotkey-mic-mute = Couper / activer le micro
+field-hotkey-mark = Marquer ce moment
 field-hotkey-none = Aucun
 field-hotkey-short-clips = Raccourcis de clips courts
 field-hotkey-short-add = Ajouter un raccourci court

@@ -74,6 +74,11 @@ fn derive_clip<E: Display>(
     sidecar.duration_ms = u64::try_from(length.as_millis()).unwrap_or(u64::MAX);
     sidecar.path = Some(path.clone());
     sidecar.sha256 = None;
+    // ponytail: a trim starts on a keyframe its caller does not report, so
+    // its markers cannot be shifted: dropped. Pass the cut's start to keep them.
+    if action == "trim" {
+        sidecar.markers_ms.clear();
+    }
     let recorded = sidecar
         .write(&path)
         .and_then(|_| library.map_or(Ok(()), |library| library.add(&path, &sidecar)));

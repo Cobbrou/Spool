@@ -217,6 +217,11 @@ pub struct Pipeline {
     recording: Option<JoinHandle<Result<Duration, MuxError>>>,
     /// AAC bitrate of the audio tracks, the mix track's too.
     audio_bitrate: i64,
+    /// The shared clock's sample 0, in 100 ns QPC units.
+    origin: i64,
+    /// Moments marked with [`Pipeline::mark`] still in the buffer, in 100 ns
+    /// since `origin` (BUF-07).
+    markers: Mutex<Vec<i64>>,
 }
 
 /// Where the `encode-video` thread answers a screenshot request.
@@ -242,6 +247,8 @@ impl Pipeline {
             tap,
             recording: None,
             audio_bitrate: config.audio_bitrate,
+            origin,
+            markers: Mutex::new(Vec::new()),
         };
 
         let ticks = rescale(millis(config.buffer), (1, 1000), (1, fps(&config.video)));
@@ -387,8 +394,13 @@ impl Pipeline {
     /// on the calling thread; the capture threads are only held for the time
     /// it takes to copy packet references. Returns the clip's length, which
     /// starts on the keyframe at or before the requested start, or on the
-    /// oldest one if the buffer is shorter.
-    pub fn save(&self, path: &Path, length: Duration) -> Result<Duration, PipelineError> {
+    /// oldest one if the buffer is shorter, and the moments marked in it
+    /// (BUF-07), from its start.
+    pub fn save(
+        &self,
+        path: &Path,
+        length: Duration,
+    ) -> Result<(Duration, Vec<Duration>), PipelineError> {
         let video = self.video.as_ref().ok_or(PipelineError::Empty)?;
         let vtb = video.time_base();
         let packets = lock(&video.buffer).clip(rescale(millis(length), (1, 1000), vtb));
@@ -396,6 +408,10 @@ impl Pipeline {
             return Err(PipelineError::Empty);
         };
         let span = first.pts..last.dts + last.duration;
+        let markers = markers_in(
+            &lock(&self.markers),
+            rescale(span.start, vtb, HNS)..rescale(span.end, vtb, HNS),
+        );
 
         let audio: Vec<(Vec<Packet>, i64)> = self
             .audio
@@ -443,7 +459,18 @@ impl Pipeline {
         tracks.extend(sources.iter().map(|t| mp4::Track { ..*t }));
         mp4::write(path, &tracks)?;
         let length = rescale(span.end - span.start, vtb, HNS);
-        Ok(Duration::from_nanos(length.max(0) as u64 * 100))
+        Ok((Duration::from_nanos(length.max(0) as u64 * 100), markers))
+    }
+
+    /// Marks this moment (BUF-07): a clip saved while it is still in the
+    /// buffer lists it. Markers older than the buffer are forgotten.
+    pub fn mark(&self) {
+        let now = qpc_100ns() - self.origin;
+        let (kept, _) = self.video_buffer();
+        let oldest = now - i64::try_from(kept.as_nanos() / 100).unwrap_or(i64::MAX);
+        let mut markers = lock(&self.markers);
+        markers.retain(|&m| m >= oldest);
+        markers.push(now);
     }
 
     /// Saves the frame being encoded to the PNG at `path` (LIB-09), at the
@@ -1115,6 +1142,17 @@ fn fps(settings: &VideoSettings) -> i32 {
     i32::try_from(settings.fps).unwrap_or(i32::MAX)
 }
 
+/// The `markers` (100 ns on the shared clock) within `span`, from its start.
+/// One up to a second past its end, marked as the encoder had yet to deliver
+/// the last frames, lands on its end.
+fn markers_in(markers: &[i64], span: std::ops::Range<i64>) -> Vec<Duration> {
+    markers
+        .iter()
+        .filter(|&&m| m >= span.start && m < span.end + i64::from(HNS.1))
+        .map(|&m| Duration::from_nanos((m.min(span.end) - span.start) as u64 * 100))
+        .collect()
+}
+
 /// Fails with [`PipelineError::DiskFull`] when the volume holding `path` has
 /// less than `needed` bytes free for this user (BUF-10), rather than writing
 /// a truncated file. A volume that cannot be queried passes: the write
@@ -1145,6 +1183,16 @@ mod tests {
     use rsmpeg::ffi;
 
     use super::*;
+
+    #[test]
+    fn keeps_the_markers_within_the_clip() {
+        // 1 s = 10_000_000 units of 100 ns.
+        let s = 10_000_000;
+        assert_eq!(
+            markers_in(&[s, 3 * s, 5 * s, 7 * s], 2 * s..5 * s),
+            [Duration::from_secs(1), Duration::from_secs(3)]
+        );
+    }
 
     #[test]
     fn refuses_to_write_past_the_free_disk_space() {
@@ -1288,7 +1336,10 @@ mod tests {
             std::env::temp_dir().join(format!("spool-pipeline-{}-{backend:?}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("clip.mp4");
-        let length = pipeline.save(&path, Duration::from_secs(2)).unwrap();
+        pipeline.mark();
+        let (length, markers) = pipeline.save(&path, Duration::from_secs(2)).unwrap();
+        // BUF-07: marked at the end of the clip.
+        assert_eq!(markers.len(), 1, "{markers:?}");
         // LIB-09, at the captured size.
         let (width, height) = pipeline.screenshot(&dir.join("shot.png")).unwrap();
         assert!(width > 0 && height > 0);

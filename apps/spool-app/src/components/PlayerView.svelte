@@ -398,7 +398,25 @@
           <div class="timeline-track" aria-hidden="true">
             <div class="timeline-selection" style={`left:${startPct}%;width:${Math.max(0, endPct - startPct)}%`}></div>
             <div class="timeline-playhead" style={`left:${playheadPct}%`}></div>
+            {#each item.markers_ms ?? [] as ms, i (i)}
+              <div class="timeline-marker" style={`left:${Math.min(100, (ms / 1000 / maxSec) * 100)}%`}></div>
+            {/each}
           </div>
+
+          {#if item.markers_ms?.length}
+            <div class="marker-list">
+              <span>{t('markers-title')}</span>
+              {#each item.markers_ms as ms, i (i)}
+                <button
+                  class="btn btn-sm btn-ghost mono"
+                  onclick={() => {
+                    if (video) video.currentTime = ms / 1000;
+                  }}
+                  aria-label={t('markers-seek', { time: clock(ms) })}>{clock(ms)}</button
+                >
+              {/each}
+            </div>
+          {/if}
 
           <div class="range-inputs">
             <label class="range-label">
@@ -764,6 +782,23 @@
     width: 2px;
     background: var(--text-primary);
     transform: translateX(-1px);
+  }
+
+  .timeline-marker {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 2px;
+    background: var(--accent);
+    transform: translateX(-1px);
+  }
+
+  .marker-list {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    color: var(--text-secondary);
   }
 
   .range-inputs {

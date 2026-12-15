@@ -23,6 +23,7 @@ export type Item = {
   favorite: boolean;
   title?: string;
   notes?: string;
+  markers_ms?: number[];
 };
 
 export type SortOption = 'newest' | 'oldest' | 'longest' | 'shortest' | 'game';
@@ -135,6 +136,7 @@ export type Config = {
     screenshot: string;
     record: string;
     mic_mute: string;
+    mark: string;
     short_clips: ShortClip[];
   };
   buffer: {

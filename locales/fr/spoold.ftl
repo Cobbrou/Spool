@@ -22,6 +22,9 @@ recording-failed = Erreur d'enregistrement
 mic-muted = Micro coupé
 mic-unmuted = Micro activé
 
+# Notification quand le raccourci de marqueur est pressé (BUF-07).
+moment-marked = Moment marqué
+
 # Vérification des mises à jour (menu et notifications).
 tray-check-update = Rechercher des mises à jour
 tray-check-automatically = Rechercher les mises à jour automatiquement

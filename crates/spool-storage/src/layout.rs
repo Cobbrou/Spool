@@ -134,6 +134,7 @@ mod tests {
             favorite: false,
             title: None,
             notes: None,
+            markers_ms: Vec::new(),
             path: None,
             sha256: None,
         }

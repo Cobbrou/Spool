@@ -53,6 +53,7 @@ fn make_clip(
         favorite: true,
         title: None,
         notes: None,
+        markers_ms: Vec::new(),
         path: Some(media_path.clone()),
         sha256: None,
     };

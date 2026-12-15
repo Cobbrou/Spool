@@ -22,6 +22,9 @@ recording-failed = Recording error
 mic-muted = Microphone muted
 mic-unmuted = Microphone on
 
+# Notification when the marker hotkey is pressed (BUF-07).
+moment-marked = Moment marked
+
 # Update check (tray menu and notifications).
 tray-check-update = Check for updates
 tray-check-automatically = Check for updates automatically

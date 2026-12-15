@@ -75,6 +75,8 @@ details-title = Details
 details-name = Title
 details-notes = Notes
 details-error = Cannot update the details: { $error }
+markers-title = Markers
+markers-seek = Go to the marker at { $time }
 favorite-error = Cannot update favorite: { $error }
 
 # Trims (EDT-01): the part of a clip between two marks, saved as a new clip.
@@ -175,6 +177,7 @@ field-hotkey-clip = Save replay clip
 field-hotkey-screenshot = Take screenshot
 field-hotkey-record = Start / stop manual recording
 field-hotkey-mic-mute = Mute / unmute microphone
+field-hotkey-mark = Mark this moment
 field-hotkey-none = None
 field-hotkey-short-clips = Short clip hotkeys
 field-hotkey-short-add = Add short clip hotkey
