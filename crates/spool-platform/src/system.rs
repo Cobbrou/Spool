@@ -1,5 +1,5 @@
 //! What the logs need to know about this machine, and opening a folder for
-//! the user (`spool logs`).
+//! the user (`spool logs`), opening a web page in the default browser.
 
 use std::io;
 use std::path::Path;
@@ -8,7 +8,9 @@ use windows::Win32::System::Registry::{
     HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW,
 };
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-use windows::core::HSTRING;
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::core::{HSTRING, w};
 
 const VERSION: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
 const CPU: &str = r"HARDWARE\DESCRIPTION\System\CentralProcessor\0";
@@ -59,6 +61,40 @@ pub fn open_folder(dir: &Path) -> io::Result<()> {
         .arg(dir)
         .spawn()
         .map(drop)
+}
+
+/// Opens the web page `url` in the default browser, without waiting for it.
+/// `explorer.exe <url>` would not do: it opens a folder instead of a long URL
+/// such as an OAuth sign-in page. Anything but `http(s)://` is refused, as
+/// the shell would run a file or a program.
+pub fn open_url(url: &str) -> io::Result<()> {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("not a web address: {url}"),
+        ));
+    }
+    // SAFETY: every string is NUL-terminated and outlives the call; no
+    // window owns it.
+    let result = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            &HSTRING::from(url),
+            None,
+            None,
+            SW_SHOWNORMAL,
+        )
+    };
+    // Above 32 is success; the rest are error codes.
+    if result.0 as isize > 32 {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!(
+            "Windows cannot open {url} (error {})",
+            result.0 as isize
+        )))
+    }
 }
 
 fn text(key: &str, value: &str) -> Option<String> {
@@ -113,5 +149,17 @@ mod tests {
         assert!(line.contains("(build "), "{line}");
         assert!(line.contains(" threads)"), "{line}");
         assert!(line.ends_with(" GB of RAM"), "{line}");
+    }
+
+    #[test]
+    fn opens_web_addresses_only() {
+        for url in [
+            r"C:\Windows\System32\calc.exe",
+            "file:///C:/",
+            "ms-settings:",
+        ] {
+            let error = open_url(url).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{url}");
+        }
     }
 }

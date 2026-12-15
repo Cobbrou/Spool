@@ -29,6 +29,6 @@ pub use keychain::{KeychainError, OsKeychain, SERVICE as KEYCHAIN_SERVICE};
 #[cfg(target_os = "windows")]
 pub use notify::Notifier;
 #[cfg(target_os = "windows")]
-pub use system::{open_folder, system};
+pub use system::{open_folder, open_url, system};
 #[cfg(target_os = "windows")]
 pub use windows::*;

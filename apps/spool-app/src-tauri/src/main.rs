@@ -897,16 +897,11 @@ async fn storage_login(backend: StorageBackendConfig) -> Result<(), String> {
     Ok(())
 }
 
-/// Opens `url` in the default browser. Explorer takes it as one argument,
-/// where `cmd /C start` would split it on its `&`.
+/// Opens `url` in the default browser.
 fn open_in_browser(url: &str) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        std::process::Command::new("explorer.exe")
-            .arg(url)
-            .spawn()
-            .map(drop)
-            .map_err(|e| format!("cannot open the browser: {e}"))
+        spool_platform::open_url(url).map_err(|e| format!("cannot open the browser: {e}"))
     }
     #[cfg(not(target_os = "windows"))]
     {
