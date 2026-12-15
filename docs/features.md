@@ -26,6 +26,7 @@ Identifiers (`CAP-01`, `BUF-02`…) are reused in issues, PRs and commits.
 | CAP-10 | Webcam overlay | Configurable picture-in-picture | AMD, OBS | C | P6 |
 | CAP-11 | Linux capture | PipeWire / portal, KMS, X11 | GSR, OBS | M | P5 |
 | CAP-12 | macOS capture | ScreenCaptureKit | OBS | C | P8 |
+| CAP-13 | Aspect-ratio-preserving scaling | Letterbox/pillarbox in `Nv12Converter` (`VideoProcessorSetStreamDestRect`) when source and target aspect ratios differ | OBS | S | P4 |
 
 ## ENC — Encoding
 
@@ -68,6 +69,8 @@ Identifiers (`CAP-01`, `BUF-02`…) are reused in issues, PRs and commits.
 | BUF-07 | Manual markers | "Mark this moment" hotkey without saving | Steam, Outplayed | S | P4 |
 | BUF-08 | Buffer only while gaming | The pipeline only runs when a game is detected | — | S | P2 |
 | BUF-09 | Automatic pause | Pause on lock screen, minimized game, inactivity | — | C | P4 |
+| BUF-10 | Disk-space guard | Check free space (`GetDiskFreeSpaceExW`) before saving clips or starting manual recordings to warn/abort cleanly instead of writing truncated MP4s | OBS | S | P4 |
+| BUF-11 | Pipeline health & latency counters | Atomic counters for `RecorderTap` drops, audio discontinuities and thread health exposed in `spool status` and debug logs | OBS | C | P4 |
 
 ## GAME — Game detection & profiles
 
@@ -105,6 +108,9 @@ Identifiers (`CAP-01`, `BUF-02`…) are reused in issues, PRs and commits.
 | LIB-08 | Library rebuild | Re-index from a folder or remote storage via sidecars | — | S | P3 |
 | LIB-09 | Screenshots | Image capture with a hotkey, integrated into the library | All | S | P2 |
 | LIB-10 | Deferred compression | Background AV1/HEVC re-encode to save space | — | C | P4 |
+| LIB-11 | Library self-healing & thumbnail skip cache | On `SQLITE_CORRUPT`, rename `library.db` to `.corrupt` and rebuild from sidecars automatically; track undecodable thumbnails by `(clip_id, mtime)` to avoid repeated failures | — | S | P4 |
+| LIB-12 | Custom clip titles & notes | Inline custom titles and notes stored in the sidecar JSON | Medal | C | P4 |
+| LIB-13 | Library power views & batch actions | Multi-select (`Shift+Click`, `Ctrl+Click`, `Ctrl+A`) for bulk delete/favorite/tag, date-grouped headers, compact list/table view, per-game disk usage breakdown in sidebar, right-click card context menu, inline tag editing with autocomplete in Inspector | Medal, Outplayed | S | P4 |
 
 ## EDT — Editing & export
 
@@ -121,6 +127,7 @@ Identifiers (`CAP-01`, `BUF-02`…) are reused in issues, PRs and commits.
 | EDT-09 | Audio mixing | Per-track volume, mute, background music | Medal | S | P6 |
 | EDT-10 | GIF / animated WebP export | Short reaction clips | AMD, Medal | C | P6 |
 | EDT-11 | Smart 9:16 reframing | Automatic point-of-interest tracking | — | C | P7 |
+| EDT-12 | Interactive trim timeline & NLE playback | Clickable/draggable In/Out handles, frame-by-frame stepping (`,` / `.`), loop-selection playback, `M`/`J`/`K`/`L` shuttle keys, persisted volume/mute, Prev/Next clip stepping (`[`/`]` or `PageUp`/`PageDown`) and grid keyboard navigation | LosslessCut, Medal | S | P4 |
 
 ## STO — Storage
 
@@ -151,6 +158,7 @@ Identifiers (`CAP-01`, `BUF-02`…) are reused in issues, PRs and commits.
 | SHR-06 | Self-hosted share server | `spool-share`: player page + OpenGraph for embeds | — | C | P8 |
 | SHR-07 | QR code to mobile | Get a clip on your phone | Steam | C | P8 |
 | SHR-08 | Discord Rich Presence | Opt-in Discord status (detected game, buffer/recording state, clips saved this session, a button to Spool's GitHub repository) through the local Discord client IPC only: no account link, no network call from Spool | Medal | C | P3 |
+| SHR-09 | Resilient clipboard copy | Retry loop (5 × 20 ms) on transient `OpenClipboard` contention | — | C | P4 |
 
 ## UX — User experience
 
@@ -174,6 +182,7 @@ Identifiers (`CAP-01`, `BUF-02`…) are reused in issues, PRs and commits.
 | UX-16 | Logs for bug reports | Daily logs opening with the machine, its GPUs, the display each one drives and the configuration; a `debug` level (`[logs] level` in `config.toml`) adds the capture's frame counters every 10 s; the home folder shows as `%USERPROFILE%`; `spool logs` opens the folder. Nothing is sent: the user attaches the file to a bug report | OBS | S | P1 |
 | UX-17 | UI rework | `spool-app` redesigned as one consistent interface: navigation, library, player and settings, with storage, sync, sharing and exports built in; superseded by UX-18 | — | S | P3 |
 | UX-18 | Final UI rework for 1.0 | A second pass on `spool-app` before 1.0: the UX-17 layout still reads as generic, so its look and interactions are redesigned to the quality of a hand-made desktop tool | — | S | P4 |
+| UX-19 | CLI ergonomics & diagnostics | `spool doctor` (daemon, config, GPU/encoder, disk space, SQLite `quick_check`, sync DB, keychain), `spool reload`, `spool library rebuild`/`prune`, `spool delete <clip>`, `--json` output on read commands, secret input via `--stdin` or masked prompt | — | S | P4 |
 
 ## PLT — Platforms & ecosystem
 
