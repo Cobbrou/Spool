@@ -83,6 +83,17 @@ trim-hint = Starts on the keyframe at or before the start mark (up to 1 s earlie
 trim-error = Cannot trim: { $error }
 trim-range = Selection: { $start } – { $end } ({ $length })
 
+# Exports (EDT-03, EDT-04): the clip re-encoded on the GPU to fit Discord's upload limits.
+export-title = Export
+export-preset-discord = Discord (10 MB)
+export-preset-discord-nitro-basic = Discord Nitro Basic (50 MB)
+export-preset-discord-nitro = Discord Nitro (500 MB)
+export-save = Export
+export-saving = Exporting…
+export-saved = Export saved as a new clip
+export-hint = Re-encoded on the GPU to fit the size, scaled down if needed. Original clip is kept untouched.
+export-error = Cannot export: { $error }
+
 # Copies (SHR-01): the file on the clipboard, to paste into Discord, a chat or a folder.
 copy = Copy file
 copy-done = Copied to clipboard

@@ -1,5 +1,5 @@
-//! Trims (EDT-01): a new clip next to the one it is cut from, with a
-//! sidecar of its own, made from that clip's
+//! Trims (EDT-01) and exports (EDT-03): a new clip next to the one it is
+//! made from, with a sidecar of its own, made from that clip's
 //! ([ADR-0020](../../docs/adr/0020-lossless-trim.md)).
 
 use std::fmt::Display;
@@ -22,6 +22,27 @@ pub fn trim_clip<E: Display>(
     clip: &Path,
     cut: impl FnOnce(&Path) -> Result<Duration, E>,
 ) -> Result<Clip, LibraryError> {
+    derive_clip(library, clip, "trim", "trim", cut)
+}
+
+/// Makes an export of `clip` the same way: `make(export)` writes it to
+/// `<name>_<suffix>.mp4` next to it, such as `_discord`.
+pub fn export_clip<E: Display>(
+    library: Option<&Library>,
+    clip: &Path,
+    suffix: &str,
+    make: impl FnOnce(&Path) -> Result<Duration, E>,
+) -> Result<Clip, LibraryError> {
+    derive_clip(library, clip, "export", suffix, make)
+}
+
+fn derive_clip<E: Display>(
+    library: Option<&Library>,
+    clip: &Path,
+    action: &'static str,
+    suffix: &str,
+    make: impl FnOnce(&Path) -> Result<Duration, E>,
+) -> Result<Clip, LibraryError> {
     // The index holds absolute paths, as spoold writes them.
     let clip = std::path::absolute(clip).map_err(|source| LibraryError::Read {
         path: clip.to_owned(),
@@ -31,15 +52,16 @@ pub fn trim_clip<E: Display>(
         return Err(LibraryError::NoSidecar { clip });
     };
     let mut sidecar = Sidecar::read(&sidecar_file)?;
-    let failed = |message: String| LibraryError::Trim {
+    let failed = |message: String| LibraryError::Derive {
+        action,
         clip: clip.clone(),
         message,
     };
     if sidecar.kind != Kind::Clip {
-        return Err(failed("a screenshot has nothing to trim".into()));
+        return Err(failed(format!("a screenshot has no video to {action}")));
     }
-    let path = free_path(&clip);
-    let length = cut(&path).map_err(|e| failed(e.to_string()))?;
+    let path = free_path(&clip, suffix);
+    let length = make(&path).map_err(|e| failed(e.to_string()))?;
     let now = Timestamp::now();
     sidecar.id = new_id(now)?;
     sidecar.created_at = now;
@@ -49,8 +71,8 @@ pub fn trim_clip<E: Display>(
         .write(&path)
         .and_then(|_| library.map_or(Ok(()), |library| library.add(&path, &sidecar)));
     if let Err(e) = recorded {
-        // A trim without its sidecar would be outside the library: the clip
-        // it comes from is still there to cut again.
+        // A trim or export without its sidecar would be outside the library:
+        // the clip it comes from is still there to make it again.
         remove_sidecars(&path);
         let _ = fs::remove_file(&path);
         return Err(e);
@@ -58,15 +80,15 @@ pub fn trim_clip<E: Display>(
     Ok(Clip { path, sidecar })
 }
 
-/// `<name>_trim.mp4` next to `clip`, or `_trim_2`, `_trim_3`… if taken by a
-/// file or a sidecar.
-fn free_path(clip: &Path) -> PathBuf {
+/// `<name>_<suffix>.mp4` next to `clip`, or `_<suffix>_2`, `_<suffix>_3`…
+/// if taken by a file or a sidecar.
+fn free_path(clip: &Path, suffix: &str) -> PathBuf {
     let stem = clip.file_stem().unwrap_or_default().to_string_lossy();
-    let mut path = clip.with_file_name(format!("{stem}_trim.mp4"));
+    let mut path = clip.with_file_name(format!("{stem}_{suffix}.mp4"));
     let mut n = 1;
     while path.exists() || sidecar_path(&path).exists() {
         n += 1;
-        path = clip.with_file_name(format!("{stem}_trim_{n}.mp4"));
+        path = clip.with_file_name(format!("{stem}_{suffix}_{n}.mp4"));
     }
     path
 }
@@ -107,6 +129,8 @@ mod tests {
 
         let second = trim_clip(None, &clip, cut).unwrap();
         assert_eq!(second.path, dir.join("a_trim_2.mp4"));
+        let export = export_clip(None, &clip, "discord", cut).unwrap();
+        assert_eq!(export.path, dir.join("a_discord.mp4"));
 
         // A failed cut leaves no sidecar; a screenshot is refused.
         let error = trim_clip(None, &clip, |_| Err("no frame")).unwrap_err();

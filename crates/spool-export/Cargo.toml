@@ -1,0 +1,28 @@
+[package]
+name = "spool-export"
+description = "Exports: a clip re-encoded on the GPU to fit a target size, with Discord presets."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+thiserror = "2"
+
+# Decoding (Media Foundation) and FFmpeg: Windows only so far (see spool-mux).
+[target.'cfg(target_os = "windows")'.dependencies]
+spool-buffer = { path = "../spool-buffer" }
+spool-encode = { path = "../spool-encode" }
+spool-gpu = { path = "../spool-gpu" }
+spool-mux = { path = "../spool-mux" }
+tracing = "0.1"
+windows = { version = "0.101", features = ["Win32_Graphics_Direct3D11"] }
+
+[target.'cfg(target_os = "windows")'.dev-dependencies]
+spool-audio = { path = "../spool-audio" }
+windows = { version = "0.101", features = ["Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi_Common"] }
+
+[lints]
+workspace = true

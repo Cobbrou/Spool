@@ -18,6 +18,7 @@ path = "src/main.rs"
 anyhow = "1"
 jiff = "1.1.1"
 spool-core = { path = "../../crates/spool-core" }
+spool-export = { path = "../../crates/spool-export" }
 spool-ipc = { path = "../../crates/spool-ipc" }
 spool-library = { path = "../../crates/spool-library" }
 spool-platform = { path = "../../crates/spool-platform" }

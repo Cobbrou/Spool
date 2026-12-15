@@ -8,6 +8,8 @@
   type Tracks = { length: number; [i: number]: { enabled: boolean } };
 
   const SPEEDS = [0.25, 0.5, 1, 1.5, 2];
+  // spool_export::Preset names (EDT-04).
+  const EXPORT_PRESETS = ['discord', 'discord-nitro-basic', 'discord-nitro'];
 
   let {
     item,
@@ -33,6 +35,8 @@
   let trimStart = $state(0);
   let trimEnd = $state(0);
   let trimming = $state(false);
+  let exportPreset = $state(EXPORT_PRESETS[0]);
+  let exporting = $state(false);
   let copied = $state(false);
   let confirmDelete = $state(false);
   let deleting = $state(false);
@@ -134,6 +138,19 @@
       onToast(t('trim-error', { error: String(e) }), 'error');
     } finally {
       trimming = false;
+    }
+  }
+
+  async function handleExport() {
+    exporting = true;
+    try {
+      const exported = await invoke<Item>('export', { path: item.path, preset: exportPreset });
+      onToast(t('export-saved'), 'success');
+      onTrimCreated(exported);
+    } catch (e) {
+      onToast(t('export-error', { error: String(e) }), 'error');
+    } finally {
+      exporting = false;
     }
   }
 
@@ -414,6 +431,23 @@
         {/if}
       </div>
 
+      {#if item.kind !== 'screenshot'}
+        <div class="inspector-section">
+          <h2>{t('export-title')}</h2>
+          <div class="export-row">
+            <select class="select" bind:value={exportPreset} disabled={exporting}>
+              {#each EXPORT_PRESETS as preset (preset)}
+                <option value={preset}>{t(`export-preset-${preset}`)}</option>
+              {/each}
+            </select>
+            <button class="btn btn-sm btn-primary" disabled={exporting} onclick={handleExport}>
+              {exporting ? t('export-saving') : t('export-save')}
+            </button>
+          </div>
+          <p class="muted">{t('export-hint')}</p>
+        </div>
+      {/if}
+
       <div class="inspector-section">
         <h2>{t('player-details')}</h2>
         <dl class="details-list">
@@ -683,6 +717,17 @@
     display: flex;
     flex-direction: column;
     gap: 20px;
+  }
+
+  .export-row {
+    display: flex;
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+
+  .export-row .select {
+    flex: 1;
+    min-width: 0;
   }
 
   .inspector-section h2 {

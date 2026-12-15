@@ -83,6 +83,17 @@ trim-hint = Commence sur l'image clé au début ou juste avant (jusqu'à 1 s plu
 trim-error = Impossible de couper : { $error }
 trim-range = Sélection : { $start } – { $end } ({ $length })
 
+# Exports (EDT-03, EDT-04) : le clip réencodé sur le GPU pour tenir dans les limites d'envoi de Discord.
+export-title = Export
+export-preset-discord = Discord (10 Mo)
+export-preset-discord-nitro-basic = Discord Nitro Basic (50 Mo)
+export-preset-discord-nitro = Discord Nitro (500 Mo)
+export-save = Exporter
+export-saving = Export…
+export-saved = Export enregistré comme nouveau clip
+export-hint = Réencodé sur le GPU pour tenir dans la taille, réduit si besoin. Le clip d'origine est conservé.
+export-error = Impossible d'exporter : { $error }
+
 # Copies (SHR-01) : le fichier dans le presse-papiers, à coller dans Discord, une discussion ou un dossier.
 copy = Copier le fichier
 copy-done = Copié dans le presse-papiers

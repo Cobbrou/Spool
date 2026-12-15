@@ -37,7 +37,7 @@ impl SecretStore for KeychainSecrets {
     }
 }
 
-fn load_config() -> anyhow::Result<Config> {
+pub(crate) fn load_config() -> anyhow::Result<Config> {
     let path = paths::config_file().context("cannot find the configuration folder")?;
     Ok(Config::load(&path)?)
 }

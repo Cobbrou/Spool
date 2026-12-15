@@ -5613,6 +5613,7 @@ dependencies = [
  "spool-audio",
  "spool-core",
  "spool-encode",
+ "spool-export",
  "spool-games",
  "spool-ipc",
  "spool-library",
@@ -5658,6 +5659,19 @@ dependencies = [
  "serde",
  "spool-core",
  "spool-gpu",
+ "thiserror 2.0.21",
+ "tracing",
+ "windows 0.101.0",
+]
+
+[[package]]
+name = "spool-export"
+version = "0.2.2"
+dependencies = [
+ "spool-buffer",
+ "spool-encode",
+ "spool-gpu",
+ "spool-mux",
  "thiserror 2.0.21",
  "tracing",
  "windows 0.101.0",

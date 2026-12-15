@@ -198,7 +198,7 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 - [ ] Backends: Google Drive, S3-compatible (R2, B2, MinIO…), WebDAV/Nextcloud, OneDrive, Dropbox, SFTP
 - [ ] Sharing: SHR-02 (link), SHR-03 (Discord webhook)
 - [x] SHR-08 — Discord Rich Presence (opt-in): local Discord client IPC only (`\\.\pipe\discord-ipc-{0..9}`), no account link and no network calls; reports detected game, buffer/recording state and clips saved this session, live-reloaded from `[discord]` in `config.toml` and `spool-app` Settings
-- [ ] Export: EDT-03 (target size, Discord presets), EDT-04 (basic presets)
+- [x] Export: EDT-03 (target size, Discord presets), EDT-04 (basic presets): `spool-export` re-encodes on the GPU (Media Foundation decode, the capture's encoder, audio copied) to fit 10, 50 or 500 MB or a size in MB, at most 3 passes, as a new clip next to the source ([ADR-0023](./adr/0023-export-decoding.md)); `spool export` and the player's Export panel
 
 ### Exit criteria
 - [ ] Upload of 100 clips randomly interrupted (network drops, restarts): zero loss, zero duplicates.

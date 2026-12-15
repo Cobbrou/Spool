@@ -1,9 +1,9 @@
 //! spool-app: the Spool window. Lists the clips of the index that spoold
 //! keeps (LIB-01) with their thumbnails (LIB-03), plays them in the webview
-//! (LIB-04), manages tags and favorites (LIB-06), saves trims of them
-//! (EDT-01, ADR-0020), copies them to the clipboard as files (SHR-01),
-//! edits `config.toml` (settings and first-run wizard, UX-06) and talks to
-//! `spoold` over IPC when it is running.
+//! (LIB-04), manages tags and favorites (LIB-06), saves trims and exports
+//! of them (EDT-01, EDT-03, EDT-04), copies them to the clipboard as files
+//! (SHR-01), edits `config.toml` (settings and first-run wizard, UX-06) and
+//! talks to `spoold` over IPC when it is running.
 //!
 //! The webview runs with `--enable-blink-features=AudioVideoTracks`
 //! (`tauri.conf.json`): without it Chromium plays a clip's first audio
@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use spool_core::config::Config;
 use spool_core::paths;
 use spool_ipc::{Client, IpcError, Request, Response, Status};
-use spool_library::{Clip, Library, Query, Sidecar, thumbnail_path, trim_clip};
+use spool_library::{Clip, Library, Query, Sidecar, export_clip, thumbnail_path, trim_clip};
 use spool_platform::OsKeychain;
 use spool_storage::{
     QueueSummary, S3Credentials, SecretStore, StorageError, SyncQueue, SyncState,
@@ -198,12 +198,7 @@ fn trim(path: PathBuf, start_ms: u64, end_ms: u64) -> Result<Item, String> {
     if start >= end {
         return Err("the end must come after the start".into());
     }
-    let db = paths::library_db().ok_or("cannot find the local application data folder")?;
-    let library = if db.exists() {
-        Some(Library::open(&db).map_err(|e| e.to_string())?)
-    } else {
-        None
-    };
+    let library = open_library()?;
     #[cfg(target_os = "windows")]
     let cut = |to: &Path| spool_mux::mp4::trim(&path, to, start, end).map(|(from, to)| to - from);
     #[cfg(not(target_os = "windows"))]
@@ -211,6 +206,39 @@ fn trim(path: PathBuf, start_ms: u64, end_ms: u64) -> Result<Item, String> {
     trim_clip(library.as_ref(), &path, cut)
         .map(|clip| item(clip, paths::thumbnails_dir().as_deref()))
         .map_err(|e| e.to_string())
+}
+
+/// Saves `path` re-encoded on the GPU to fit `preset`'s size (EDT-03,
+/// EDT-04) as a new clip next to it, and indexes it if spoold has made the
+/// index.
+#[tauri::command(async)]
+fn export(path: PathBuf, preset: String) -> Result<Item, String> {
+    let preset: spool_export::Preset = preset.parse().map_err(|e| format!("{e}"))?;
+    let library = open_library()?;
+    #[cfg(target_os = "windows")]
+    let make = |to: &Path| {
+        let adapter = paths::config_file()
+            .and_then(|p| Config::load(&p).ok())
+            .map_or(0, |c| c.video.adapter);
+        spool_export::export(&path, to, preset.max_bytes(), adapter)
+    };
+    #[cfg(not(target_os = "windows"))]
+    let make = |_: &Path| {
+        Err::<Duration, _>("exporting needs FFmpeg and Media Foundation: Windows only so far")
+    };
+    let suffix = preset.name().replace('-', "_");
+    export_clip(library.as_ref(), &path, &suffix, make)
+        .map(|clip| item(clip, paths::thumbnails_dir().as_deref()))
+        .map_err(|e| e.to_string())
+}
+
+/// The index spoold keeps, or `None` before spoold has made it.
+fn open_library() -> Result<Option<Library>, String> {
+    let db = paths::library_db().ok_or("cannot find the local application data folder")?;
+    if !db.exists() {
+        return Ok(None);
+    }
+    Library::open(&db).map(Some).map_err(|e| e.to_string())
 }
 
 /// Deletes a clip or screenshot from disk (media file, sidecar, thumbnail) and
@@ -901,6 +929,7 @@ fn main() {
             toggle_favorite,
             set_tags,
             trim,
+            export,
             delete_clip,
             copy,
             open_folder,

@@ -142,7 +142,7 @@ spool/
 │   ├── spool-core/            # shared types, config, errors, clock, IDs
 │   ├── spool-capture/         # VideoSource trait + backends (wgc, dxgi, pipewire…)
 │   ├── spool-audio/           # AudioSource trait + backends (wasapi, pipewire…)
-│   ├── spool-gpu/             # GPU color conversion / scaling (D3D11, Vulkan), screenshots, thumbnails
+│   ├── spool-gpu/             # GPU color conversion / scaling (D3D11, Vulkan), screenshots, thumbnails, decoding for exports
 │   ├── spool-encode/          # VideoEncoder/AudioEncoder traits + backends (ffmpeg, native)
 │   ├── spool-buffer/          # replay buffer (RAM and disk), keyframe index
 │   ├── spool-mux/             # MP4/MKV writing, remux, lossless trim
@@ -150,7 +150,7 @@ spool/
 │   ├── spool-games/           # game detection, games database, profiles, integrations
 │   ├── spool-library/         # SQLite index, sidecars, thumbnails, retention
 │   ├── spool-storage/         # backends (OpenDAL), sync engine, rules
-│   ├── spool-export/          # target-size export, presets, (later) editor
+│   ├── spool-export/          # target-size export (ADR-0023), presets, (later) editor
 │   ├── spool-ipc/             # daemon ↔ UI/CLI protocol (types + transport)
 │   ├── spool-update/          # update check: release manifest, versions, channels, install policy
 │   └── spool-platform/        # hotkeys, tray, notifications, autostart, keychain

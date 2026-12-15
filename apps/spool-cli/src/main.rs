@@ -1,6 +1,6 @@
 //! `spool`, the command line of the daemon (UX-10): sends one request to
 //! `spoold` and prints its answer, or organizes a clip of the library
-//! itself (LIB-06, EDT-01, SHR-01).
+//! itself (LIB-06, EDT-01, EDT-03, SHR-01).
 
 mod storage;
 
@@ -13,7 +13,7 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use spool_ipc::{Client, Request, Response};
-use spool_library::{Kind, Library, Query, Sidecar, Sort, edit_sidecar, trim_clip};
+use spool_library::{Kind, Library, Query, Sidecar, Sort, edit_sidecar, export_clip, trim_clip};
 
 const USAGE: &str = "\
 Usage: spool <command>
@@ -56,6 +56,10 @@ Commands:
             Save the part of a clip between two times, in seconds (12.5),
             as a new clip next to it, without re-encoding: it starts on
             the keyframe at or before <start>, up to 1 s earlier
+  export <clip> [<preset> | <MB>]
+            Save a clip re-encoded on the GPU to fit a size, as a new clip
+            next to it: discord (10 MB, the default), discord-nitro-basic
+            (50 MB), discord-nitro (500 MB), or a size in MB (25)
   update check
             Ask GitHub whether a newer Spool is out
   sync status | retry [<clip-id>] | run | rebuild <backend-id>
@@ -123,6 +127,8 @@ fn run(args: &[&str]) -> anyhow::Result<()> {
             return edit(clip, |s| s.remove_tags(tags.iter().copied()));
         }
         ["trim", clip, start, end] => return trim(clip, start, end),
+        ["export", clip] => return export(clip, "discord"),
+        ["export", clip, size] => return export(clip, size),
         ["clip"] => Request::SaveClip {
             duration_secs: None,
         },
@@ -324,6 +330,46 @@ fn trim(clip: &str, start: &str, end: &str) -> anyhow::Result<()> {
         "Trim saved: {} ({:.1} s)",
         trimmed.path.display(),
         trimmed.sidecar.duration_ms as f64 / 1000.0
+    );
+    Ok(())
+}
+
+/// Saves an export of a clip (EDT-03, EDT-04) without spoold, and indexes
+/// it unless spoold has not created the index yet.
+fn export(clip: &str, size: &str) -> anyhow::Result<()> {
+    let (suffix, max_bytes) = match size.parse::<spool_export::Preset>() {
+        Ok(preset) => (preset.name().replace('-', "_"), preset.max_bytes()),
+        Err(e) => {
+            let mb: f64 = size.parse().map_err(|_| e)?;
+            if !(mb > 0.0 && mb.is_finite()) {
+                bail!("`{size}` is not a size in MB");
+            }
+            (format!("{size}mb"), (mb * 1_000_000.0) as u64)
+        }
+    };
+    let db = spool_core::paths::library_db().context("cannot find the user's local data folder")?;
+    let library = if db.exists() {
+        Some(Library::open(&db)?)
+    } else {
+        None
+    };
+    #[cfg(target_os = "windows")]
+    let make = |path: &Path| {
+        let adapter = storage::load_config().map_or(0, |c| c.video.adapter);
+        spool_export::export(Path::new(clip), path, max_bytes, adapter)
+    };
+    #[cfg(not(target_os = "windows"))]
+    let make = |_: &Path| {
+        let _ = max_bytes;
+        Err::<Duration, _>("exporting needs FFmpeg and Media Foundation: Windows only so far")
+    };
+    println!("Exporting {clip} to {:.1} MB…", max_bytes as f64 / 1e6);
+    let exported = export_clip(library.as_ref(), Path::new(clip), &suffix, make)?;
+    let bytes = std::fs::metadata(&exported.path).map_or(0, |m| m.len());
+    println!(
+        "Export saved: {} ({:.1} MB)",
+        exported.path.display(),
+        bytes as f64 / 1e6
     );
     Ok(())
 }

@@ -144,12 +144,12 @@ impl From<windows::core::Error> for DecodeError {
 }
 
 /// COM and Media Foundation, started on this thread until dropped.
-struct Media {
+pub(crate) struct Media {
     com: bool,
 }
 
 impl Media {
-    fn start() -> Result<Self, GpuError> {
+    pub(crate) fn start() -> Result<Self, GpuError> {
         // SAFETY: COM on this thread, released in `drop` if this call took it.
         let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
         let media = Self { com };
@@ -202,11 +202,11 @@ fn fit(width: u32, height: u32, max: u32) -> (u32, u32) {
 }
 
 /// Media Foundation's frame size attribute: width high, height low.
-fn pack(width: u32, height: u32) -> u64 {
+pub(crate) fn pack(width: u32, height: u32) -> u64 {
     (u64::from(width) << 32) | u64::from(height)
 }
 
-fn unpack(size: u64) -> (u32, u32) {
+pub(crate) fn unpack(size: u64) -> (u32, u32) {
     ((size >> 32) as u32, size as u32)
 }
 

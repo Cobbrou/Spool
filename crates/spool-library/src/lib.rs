@@ -21,7 +21,7 @@ pub use sidecar::{
     AudioTrack, Game, Kind, SCHEMA, Sidecar, Video, edit_sidecar, new_id, sidecar_path,
 };
 pub use thumbnails::{THUMBNAIL_WIDTH, thumbnail_path};
-pub use trim::trim_clip;
+pub use trim::{export_clip, trim_clip};
 
 #[derive(Debug, Error)]
 pub enum LibraryError {
@@ -58,6 +58,10 @@ pub enum LibraryError {
     Index(#[from] rusqlite::Error),
     #[error("no random source to name the clip: {0}")]
     Random(getrandom::Error),
-    #[error("cannot trim {clip}: {message}")]
-    Trim { clip: PathBuf, message: String },
+    #[error("cannot {action} {clip}: {message}")]
+    Derive {
+        action: &'static str,
+        clip: PathBuf,
+        message: String,
+    },
 }

@@ -112,8 +112,8 @@ Identifiers (`CAP-01`, `BUF-02`…) are reused in issues, PRs and commits.
 |---|---|---|---|---|---|
 | EDT-01 | Lossless trim | Cut on keyframes, no re-encoding | All | M | P2 |
 | EDT-02 | Frame-accurate trim ("smart render") | Re-encode only the first GOP | — | S | P6 |
-| EDT-03 | Target-size export | Two-pass encode to stay under X MB (Discord presets) | — | M | P3 |
-| EDT-04 | Export presets | Discord, YouTube, Shorts/TikTok, X, "Original" | Medal | S | P3 (basic) / P6 |
+| EDT-03 | Target-size export | Re-encode on the GPU to stay under X MB (Discord presets), a second pass at a corrected bitrate when needed | — | M | P3 |
+| EDT-04 | Export presets | Discord, YouTube, Shorts/TikTok, X, "Original"; phase 3: Discord (10 MB), Nitro Basic (50 MB), Nitro (500 MB) | Medal | S | P3 (basic) / P6 |
 | EDT-05 | 9:16 crop | Vertical format, animatable frame position | Medal | S | P6 |
 | EDT-06 | Text, titles, stickers | Simple overlays | Medal | C | P6 |
 | EDT-07 | Speed, slow motion, zoom | Basic effects | Medal | C | P6 |

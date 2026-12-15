@@ -134,19 +134,7 @@ pub fn trim(
             packets[video].clear();
             origin = Some(p.pts);
         }
-        let data: Arc<[u8]> = if p.data.is_null() {
-            Arc::new([])
-        } else {
-            // SAFETY: a packet read by av_read_frame owns `size` bytes at `data`.
-            unsafe { std::slice::from_raw_parts(p.data, p.size as usize) }.into()
-        };
-        packets[index].push(Packet {
-            pts: p.pts,
-            dts: p.dts,
-            duration: p.duration,
-            keyframe,
-            data,
-        });
+        packets[index].push(owned(&p));
     }
     drop(input);
     let origin = origin.ok_or_else(|| MuxError::Empty(clip.to_owned()))?;
@@ -176,6 +164,75 @@ pub fn trim(
         .collect();
     write(path, &tracks)?;
     Ok(kept)
+}
+
+/// One stream read back from a clip, packets and all.
+pub struct Stream {
+    pub parameters: AVCodecParameters,
+    pub time_base: ffi::AVRational,
+    pub packets: Vec<Packet>,
+}
+
+/// Every stream of the clip at `clip` but its video, and the video's
+/// length (EDT-03): what an export keeps as it is beside the video it
+/// re-encodes.
+pub fn read_audio(clip: &Path) -> Result<(Vec<Stream>, Duration), MuxError> {
+    let read = |source| MuxError::Read {
+        path: clip.to_owned(),
+        source,
+    };
+    let name = clip
+        .to_str()
+        .and_then(|s| CString::new(s).ok())
+        .ok_or_else(|| MuxError::Path(clip.to_owned()))?;
+    let mut input = AVFormatContextInput::open(&name).map_err(read)?;
+    let mut streams: Vec<Option<Stream>> = input
+        .streams()
+        .iter()
+        .map(|s| {
+            let parameters = AVCodecParameters::clone(&s.codecpar());
+            (parameters.codec_type != ffi::AVMEDIA_TYPE_VIDEO).then(|| Stream {
+                parameters,
+                time_base: s.time_base,
+                packets: Vec::new(),
+            })
+        })
+        .collect();
+    let video = streams
+        .iter()
+        .position(Option::is_none)
+        .ok_or_else(|| MuxError::Empty(clip.to_owned()))?;
+    let video_tb = input.streams()[video].time_base;
+    let mut end = 0;
+    while let Some(p) = input.read_packet().map_err(read)? {
+        let index = p.stream_index as usize;
+        if index == video {
+            end = end.max(p.pts + p.duration);
+            continue;
+        }
+        let Some(Some(stream)) = streams.get_mut(index) else {
+            continue;
+        };
+        stream.packets.push(owned(&p));
+    }
+    Ok((streams.into_iter().flatten().collect(), at(end, video_tb)))
+}
+
+/// A packet read by av_read_frame, copied out of FFmpeg.
+fn owned(p: &AVPacket) -> Packet {
+    let data: Arc<[u8]> = if p.data.is_null() {
+        Arc::new([])
+    } else {
+        // SAFETY: a packet read by av_read_frame owns `size` bytes at `data`.
+        unsafe { std::slice::from_raw_parts(p.data, p.size as usize) }.into()
+    };
+    Packet {
+        pts: p.pts,
+        dts: p.dts,
+        duration: p.duration,
+        keyframe: p.flags & ffi::AV_PKT_FLAG_KEY as i32 != 0,
+        data,
+    }
 }
 
 /// `at` in units of `time_base`, rounded down.
@@ -644,6 +701,13 @@ mod tests {
         ];
         write(&clip, &tracks).unwrap();
         let size = fs::metadata(&clip).unwrap().len();
+
+        // What an export keeps beside the video: every audio packet.
+        let (streams, length) = read_audio(&clip).unwrap();
+        assert_eq!(length, Duration::from_secs(SECONDS as u64));
+        assert_eq!(streams.len(), 1);
+        assert_eq!(streams[0].packets.len(), sound.len());
+        assert_eq!(streams[0].parameters.codec_id, audio.parameters.codec_id);
 
         let ms = Duration::from_millis;
         let kept = trim(&clip, &trimmed, ms(1500), ms(2500)).unwrap();
