@@ -103,7 +103,11 @@
       ),
   );
 
+  let lastClipsLoadedAt = 0;
+  let lastArtworkKey = '';
+
   async function loadClips() {
+    lastClipsLoadedAt = Date.now();
     try {
       items = await invoke<Item[]>('clips');
       error = null;
@@ -126,10 +130,17 @@
       }
     }
     if (byName.size === 0) return;
+    const key = [...byName.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([name, id]) => `${name}:${id ?? ''}`)
+      .join('|');
+    if (key === lastArtworkKey) return;
+    lastArtworkKey = key;
     try {
       const query = [...byName.entries()].map(([name, steam_app_id]) => ({ name, steam_app_id }));
       gameArtwork = await invoke<Record<string, GameArtworkInfo>>('game_artwork', { games: query });
     } catch {
+      lastArtworkKey = '';
       // Non-fatal: UI falls back to initials badges.
     }
   }
@@ -274,13 +285,18 @@
       if (!daemon) void pollDaemon();
     }, 2000);
 
+    const FOCUS_RELOAD_COOLDOWN_MS = 15_000;
     const onFocus = () => {
-      void loadClips();
+      if (Date.now() - lastClipsLoadedAt >= FOCUS_RELOAD_COOLDOWN_MS) {
+        void loadClips();
+      }
       void pollDaemon();
       void loadSyncSummary();
     };
     addEventListener('focus', onFocus);
-    const timer = setInterval(pollDaemon, 5000);
+    const timer = setInterval(() => {
+      if (!document.hidden) void pollDaemon();
+    }, 5000);
     return () => {
       stopTheme();
       clearTimeout(t1);
