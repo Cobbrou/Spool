@@ -53,6 +53,7 @@ pub struct WgcSource {
     session: GraphicsCaptureSession,
     pool_size: SizeInt32,
     closed_token: i64,
+    arrived_token: i64,
     closed: Arc<AtomicBool>,
     /// Woken by FrameArrived and by Closed; one pending signal is enough.
     arrived: Receiver<()>,
@@ -117,12 +118,13 @@ impl WgcSource {
             POOL_BUFFERS,
             pool_size,
         )?;
-        pool.FrameArrived(
-            &TypedEventHandler::<Direct3D11CaptureFramePool, IInspectable>::new(move |_, _| {
-                wake(&signal);
-                Ok(())
-            }),
-        )?;
+        let arrived_token = pool.FrameArrived(&TypedEventHandler::<
+            Direct3D11CaptureFramePool,
+            IInspectable,
+        >::new(move |_, _| {
+            wake(&signal);
+            Ok(())
+        }))?;
         let session = pool.CreateCaptureSession(&item)?;
         // Windows 10 2004+ (cursor, CAP-08) and Windows 11 (border): older
         // builds keep the cursor and the yellow border.
@@ -148,6 +150,7 @@ impl WgcSource {
             session,
             pool_size,
             closed_token,
+            arrived_token,
             closed,
             arrived,
             frame: None,
@@ -164,28 +167,40 @@ impl WgcSource {
         }
     }
 
-    /// Copies `frame` into our texture; false if it was dropped because the
-    /// captured size changed (the pool is recreated at the new size).
-    fn copy(&mut self, frame: &Direct3D11CaptureFrame) -> Result<bool, CaptureError> {
+    /// Copies `frame` into our texture and closes `frame`. Returns `false` if
+    /// the frame was dropped because the window is minimized (`0×0`) or resized
+    /// (in which case `frame` is closed before the pool is recreated at the new
+    /// size).
+    fn copy(&mut self, frame: Direct3D11CaptureFrame) -> Result<bool, CaptureError> {
         let size = frame.ContentSize()?;
+        if size.Width <= 0 || size.Height <= 0 {
+            frame.Close()?;
+            return Ok(false);
+        }
         if size != self.pool_size {
+            frame.Close()?;
             self.pool
                 .Recreate(&self.rt_device, FORMAT, POOL_BUFFERS, size)?;
             self.pool_size = size;
             return Ok(false);
         }
-        let access: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
-        // SAFETY: the surface of a D3D11 frame pool is an ID3D11Texture2D.
-        let surface: ID3D11Texture2D = unsafe { access.GetInterface()? };
-        let time = frame.SystemRelativeTime()?.duration;
-        copy_into(&self.device, &self.context, &mut self.frame, &surface, time)?;
+        let copied = (|| -> Result<(), CaptureError> {
+            let access: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
+            // SAFETY: the surface of a D3D11 frame pool is an ID3D11Texture2D.
+            let surface: ID3D11Texture2D = unsafe { access.GetInterface()? };
+            let time = frame.SystemRelativeTime()?.duration;
+            copy_into(&self.device, &self.context, &mut self.frame, &surface, time)?;
+            Ok(())
+        })();
+        frame.Close()?;
+        copied?;
         Ok(true)
     }
 }
 
 impl VideoSource for WgcSource {
     fn next_frame(&mut self, timeout: Duration) -> Result<Option<&Frame>, CaptureError> {
-        let deadline = Instant::now() + timeout;
+        let deadline = (!timeout.is_zero()).then(|| Instant::now() + timeout);
         loop {
             if self.closed.load(Ordering::Acquire) {
                 return Err(CaptureError::Closed);
@@ -196,13 +211,14 @@ impl VideoSource for WgcSource {
                     older.Close()?;
                 }
             }
-            if let Some(frame) = newest {
-                let copied = self.copy(&frame);
-                frame.Close()?;
-                if copied? {
-                    return Ok(self.frame.as_ref());
-                }
+            if let Some(frame) = newest
+                && self.copy(frame)?
+            {
+                return Ok(self.frame.as_ref());
             }
+            let Some(deadline) = deadline else {
+                return Ok(None);
+            };
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() || self.arrived.recv_timeout(left).is_err() {
                 return Ok(None);
@@ -214,6 +230,7 @@ impl VideoSource for WgcSource {
 impl Drop for WgcSource {
     fn drop(&mut self) {
         let _ = self.item.RemoveClosed(self.closed_token);
+        let _ = self.pool.RemoveFrameArrived(self.arrived_token);
         let _ = self.session.Close();
         let _ = self.pool.Close();
     }
