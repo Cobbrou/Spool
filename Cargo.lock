@@ -344,7 +344,7 @@ dependencies = [
 
 [[package]]
 name = "bench-game"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "windows 0.101.0",
@@ -4612,7 +4612,7 @@ dependencies = [
 
 [[package]]
 name = "spike-wgc"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "rsmpeg",
@@ -4644,7 +4644,7 @@ checksum = "3a0219bd7d979d58245a4f41f695e1ac9f8befdffadd7f61f1bae9e39abc6620"
 
 [[package]]
 name = "spool-audio"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "thiserror 2.0.21",
  "tracing",
@@ -4653,11 +4653,11 @@ dependencies = [
 
 [[package]]
 name = "spool-buffer"
-version = "0.3.0"
+version = "0.3.1"
 
 [[package]]
 name = "spool-capture"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "spool-gpu",
  "thiserror 2.0.21",
@@ -4667,7 +4667,7 @@ dependencies = [
 
 [[package]]
 name = "spool-cli"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "embed-resource",
@@ -4685,7 +4685,7 @@ dependencies = [
 
 [[package]]
 name = "spool-core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "directories",
  "jiff",
@@ -4697,7 +4697,7 @@ dependencies = [
 
 [[package]]
 name = "spool-encode"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "rsmpeg",
  "serde",
@@ -4710,7 +4710,7 @@ dependencies = [
 
 [[package]]
 name = "spool-export"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "spool-audio",
  "spool-buffer",
@@ -4724,7 +4724,7 @@ dependencies = [
 
 [[package]]
 name = "spool-games"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "keyvalues-parser",
  "serde",
@@ -4735,7 +4735,7 @@ dependencies = [
 
 [[package]]
 name = "spool-gpu"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "thiserror 2.0.21",
  "windows 0.101.0",
@@ -4743,7 +4743,7 @@ dependencies = [
 
 [[package]]
 name = "spool-ipc"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "interprocess",
  "serde",
@@ -4755,7 +4755,7 @@ dependencies = [
 
 [[package]]
 name = "spool-library"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "getrandom 0.4.4",
  "jiff",
@@ -4770,7 +4770,7 @@ dependencies = [
 
 [[package]]
 name = "spool-mux"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "rsmpeg",
  "spool-audio",
@@ -4782,7 +4782,7 @@ dependencies = [
 
 [[package]]
 name = "spool-pipeline"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "rsmpeg",
  "spool-audio",
@@ -4798,7 +4798,7 @@ dependencies = [
 
 [[package]]
 name = "spool-platform"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "fluent-bundle",
  "global-hotkey",
@@ -4815,7 +4815,7 @@ dependencies = [
 
 [[package]]
 name = "spool-storage"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "async-trait",
  "bytes",
@@ -4841,7 +4841,7 @@ dependencies = [
 
 [[package]]
 name = "spool-update"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "reqwest 0.12.28",
  "semver",
@@ -4852,7 +4852,7 @@ dependencies = [
 
 [[package]]
 name = "spoold"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "embed-resource",

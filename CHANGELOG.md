@@ -4,6 +4,10 @@ All notable changes to Spool are documented in this file. It is generated
 from commit messages by [git-cliff](https://git-cliff.org/); versions follow
 [Semantic Versioning](https://semver.org/) and the [roadmap](docs/roadmap.md).
 
+## [0.3.1] — 2026-12-15
+
+Patch release from the full `0.3.0` performance, reliability and security audit: ring-slab replay buffer, high-resolution frame pacing and MMCSS for `encode-video`, streaming trims and downloads, k-way MP4 merge, fat LTO release builds, D3D11 device-lost recovery, OAuth loopback and Windows Credential Manager chunking for large tokens, `only_if_synced` retention quota and thumbnail cleanup fixes, UWP game detection, zero-alloc minidump handler, and UI/accessibility/i18n fixes (including share-link copy in Player & Inspector).
+
 ## [0.3.0] — 2026-12-15
 
 Phase 3: external storage and sharing. Clips sync to your own storage (Google Drive, S3-compatible such as R2, B2 or MinIO, WebDAV/Nextcloud, OneDrive, Dropbox, SFTP) through a persistent queue that survives restarts and network drops, pauses while a game runs and verifies every upload; local retention only deletes clips with a verified remote copy. Clips can be shared by link or posted to a Discord webhook, exported to a target size (Discord 10, 50 or 500 MB presets) re-encoded on the GPU, and Discord Rich Presence is available as an opt-in. The window gets a new native desktop layout.
