@@ -32,6 +32,8 @@ spool-storage = { path = "../../../crates/spool-storage" }
 spool-update = { path = "../../../crates/spool-update" }
 tauri = { version = "2", features = ["protocol-asset"] }
 tauri-plugin-updater = "2"
+# The time limit of an OAuth sign-in.
+tokio = { version = "1", features = ["time"] }
 
 # FFmpeg for trims (EDT-01), encoder probing (ENC-09), clipboard (SHR-01), WASAPI devices (AUD-01/02): Windows only so far.
 [target.'cfg(target_os = "windows")'.dependencies]

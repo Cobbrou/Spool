@@ -3,6 +3,7 @@
   import { convertFileSrc, invoke } from '@tauri-apps/api/core';
   import Dropdown from './Dropdown.svelte';
   import HotkeyRecorder from './HotkeyRecorder.svelte';
+  import StorageBackends from './StorageBackends.svelte';
   import { getLocaleMode, setLocaleMode, t, type LocaleMode } from '../i18n.svelte';
   import { getThemeMode, setThemeMode } from '../theme.svelte';
   import type {
@@ -63,7 +64,6 @@
   let detectedGames = $state<DetectedGame[]>([]);
   let detectedFilter = $state('');
   let syncSummary = $state<QueueSummary | null>(null);
-  let testingBackend = $state<string | null>(null);
   let webhookSet = $state(false);
   let webhookUrl = $state('');
 
@@ -121,18 +121,6 @@
       onToast(t(webhookSet ? 'field-discord-webhook-saved' : 'field-discord-webhook-removed'), 'success');
     } catch (e) {
       onToast(String(e), 'error');
-    }
-  }
-
-  async function testBackend(backendId: string) {
-    testingBackend = backendId;
-    try {
-      const count = await invoke<number>('storage_test', { backendId });
-      onToast(t('field-storage-test-ok', { count }), 'success');
-    } catch (e) {
-      onToast(t('field-storage-test-error', { error: String(e) }), 'error');
-    } finally {
-      testingBackend = null;
     }
   }
 
@@ -294,6 +282,11 @@
         payload.discord.application_id = trimmed === '' ? null : trimmed;
       }
       await invoke('save_config', { config: payload });
+      // Removed storage: its credentials leave the OS keychain too (PRV-03).
+      const kept = new Set(payload.storage.backends.map((b) => b.id));
+      for (const backend of configState?.config.storage.backends ?? []) {
+        if (!kept.has(backend.id)) invoke('storage_logout', { backendId: backend.id }).catch(() => {});
+      }
       onSaved(payload);
       onToast(t('settings-saved'), 'success');
     } catch (e) {
@@ -931,29 +924,7 @@
             />
           </div>
 
-          <div class="field-stack">
-            <span class="section-label">{t('field-storage-backends')}</span>
-            {#if draft.storage.backends.length === 0}
-              <p class="hint">{t('field-storage-backends-empty')}</p>
-            {:else}
-              {#each draft.storage.backends as backend (backend.id)}
-                <div class="field-row">
-                  <label class="toggle-row">
-                    <input type="checkbox" bind:checked={backend.enabled} />
-                    <span>{backend.name} ({backend.type} · {backend.id})</span>
-                  </label>
-                  <button
-                    class="btn btn-sm"
-                    type="button"
-                    disabled={testingBackend === backend.id}
-                    onclick={() => testBackend(backend.id)}
-                  >
-                    {t('field-storage-test')}
-                  </button>
-                </div>
-              {/each}
-            {/if}
-          </div>
+          <StorageBackends bind:storage={draft.storage} {onToast} />
         </div>
       {/if}
     </div>

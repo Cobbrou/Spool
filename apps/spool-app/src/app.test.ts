@@ -4,8 +4,9 @@ import { expect, test } from 'vitest';
 import { clock } from './format';
 import { countGames, countTags, filterAndSort } from './lib/filter';
 import { formatHotkeyEvent } from './lib/hotkey';
+import { backendId, uploadOf, withoutBackend, withUpload } from './lib/storage';
 import { typeahead } from './lib/typeahead';
-import type { Item } from './types';
+import type { Item, SyncRule } from './types';
 
 function makeItem(overrides: Partial<Item> & { id: string }): Item {
   return {
@@ -199,4 +200,28 @@ test('formatHotkeyEvent formats key combinations for global_hotkey', () => {
   expect(
     formatHotkeyEvent({ key: 'Control', code: 'ControlLeft', ctrlKey: true, altKey: false, shiftKey: false, metaKey: false }),
   ).toBeNull();
+});
+
+test('the upload menu edits its own rules and leaves the others alone', () => {
+  const custom: SyncRule = { name: 'ranked', enabled: true, when: { game: 'Valorant' }, upload_to: ['r2'] };
+  let rules: SyncRule[] = [custom];
+  expect(uploadOf(rules, 'r2')).toBe('off');
+
+  rules = withUpload(rules, 'r2', 'R2', 'all');
+  expect(uploadOf(rules, 'r2')).toBe('all');
+  rules = withUpload(rules, 'r2', 'R2', 'favorites');
+  expect(uploadOf(rules, 'r2')).toBe('favorites');
+  expect(rules).toHaveLength(2);
+  expect(rules[0]).toBe(custom);
+  rules = withUpload(rules, 'r2', 'R2', 'off');
+  expect(rules).toEqual([custom]);
+
+  const shared: SyncRule = { name: 'both', enabled: true, when: {}, upload_to: ['r2', 'gdrive'] };
+  expect(withoutBackend([custom, shared], 'r2')).toEqual([{ ...shared, upload_to: ['gdrive'] }]);
+});
+
+test('backend IDs are slugs, unique among the others', () => {
+  expect(backendId('Mon NAS à la maison', 'sftp', [])).toBe('mon-nas-a-la-maison');
+  expect(backendId('Google Drive', 'gdrive', ['google-drive'])).toBe('google-drive-2');
+  expect(backendId('!!!', 'local', ['local'])).toBe('local-2');
 });

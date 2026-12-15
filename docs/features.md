@@ -127,7 +127,7 @@ Identifiers (`CAP-01`, `BUF-02`…) are reused in issues, PRs and commits.
 | ID | Feature | Description | Inspired by | Prio | Phase |
 |---|---|---|---|---|---|
 | STO-01 | Local storage | Configurable folder, `Game/YYYY-MM/` layout | All | M | P1 |
-| STO-02 | Storage abstraction | `StorageBackend` trait (via OpenDAL) | — | M | P3 |
+| STO-02 | Storage abstraction | `StorageBackend` trait (via OpenDAL); backends added, signed in, tested and given an upload rule from the window's settings | — | M | P3 |
 | STO-03 | Google Drive | OAuth PKCE, `drive.file` scope, resumable upload | — | M | P3 |
 | STO-04 | S3-compatible | AWS S3, Cloudflare R2, Backblaze B2, MinIO, Wasabi | — | M | P3 |
 | STO-05 | WebDAV / Nextcloud | Self-hosted | — | S | P3 |

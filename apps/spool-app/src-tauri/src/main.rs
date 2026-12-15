@@ -18,14 +18,15 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use spool_core::config::Config;
+use spool_core::config::{Config, StorageBackendConfig, StorageBackendKind};
 use spool_core::paths;
 use spool_ipc::{Client, IpcError, Request, Response, Status};
 use spool_library::{Clip, Library, Query, Sidecar, export_clip, thumbnail_path, trim_clip};
 use spool_platform::OsKeychain;
 use spool_storage::{
-    QueueSummary, S3Credentials, SecretStore, StorageError, SyncQueue, WebDavCredentials,
-    build_backend, clip_share_link, delete_credentials, discord, store_credentials,
+    OAuthProvider, PendingAuth, QueueSummary, S3Credentials, SecretStore, SftpCredentials,
+    StorageError, SyncQueue, WebDavCredentials, build_backend, clip_share_link, delete_credentials,
+    discord, store_credentials,
 };
 use spool_update::{InstallBlocker, InstallContext, InstallSource, check_install_safety};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -843,24 +844,89 @@ fn sync_retry(clip_id: Option<String>) -> Result<usize, String> {
         .map_err(|e| e.to_string())
 }
 
-/// Tests credentials and connectivity to a configured backend (STO-02).
+/// Tests the credentials of `backend`, as the settings show it, saved or
+/// not, and the connection to it (STO-02).
 #[tauri::command]
-async fn storage_test(backend_id: String) -> Result<usize, String> {
-    let cfg_path = paths::config_file().ok_or("cannot find the configuration folder")?;
-    let config = Config::load(&cfg_path).map_err(|e| e.to_string())?;
-    let backend_cfg = config
-        .storage
-        .backends
-        .iter()
-        .find(|b| b.id == backend_id)
-        .ok_or_else(|| format!("unknown storage backend `{backend_id}`"))?;
+async fn storage_test(backend: StorageBackendConfig) -> Result<usize, String> {
     let secrets: Arc<dyn SecretStore> = Arc::new(KeychainSecrets::default());
-    let backend = build_backend(backend_cfg, &secrets).map_err(|e| e.to_string())?;
+    let backend = build_backend(&backend, &secrets).map_err(|e| e.to_string())?;
     let entries = backend
         .list(backend.root())
         .await
         .map_err(|e| e.to_string())?;
     Ok(entries.len())
+}
+
+/// How long the browser has to bring an OAuth sign-in back.
+const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Signs `backend` in to its provider (STO-03, STO-06, PRV-04): opens the
+/// provider's page in the browser, waits for it to call back on the
+/// loopback port, and saves the tokens in the OS keychain.
+#[tauri::command]
+async fn storage_login(backend: StorageBackendConfig) -> Result<(), String> {
+    let (provider, client_id) = match &backend.kind {
+        StorageBackendKind::GDrive { client_id } => (OAuthProvider::GDRIVE, client_id),
+        StorageBackendKind::OneDrive { client_id } => (OAuthProvider::ONEDRIVE, client_id),
+        StorageBackendKind::Dropbox { client_id } => (OAuthProvider::DROPBOX, client_id),
+        _ => {
+            return Err(format!(
+                "{} does not sign in through a browser",
+                backend.name
+            ));
+        }
+    };
+    let secrets = KeychainSecrets::default();
+    let client = provider
+        .client(client_id.as_deref(), &backend.id, &secrets)
+        .map_err(|e| e.to_string())?;
+    let pending = PendingAuth::start(provider, client)
+        .await
+        .map_err(|e| e.to_string())?;
+    open_in_browser(pending.authorize_url.as_str())?;
+    tokio::time::timeout(SIGN_IN_TIMEOUT, pending.finish(&backend.id, &secrets))
+        .await
+        .map_err(|_| "the sign-in took longer than 5 minutes: try again".to_owned())?
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Opens `url` in the default browser. Explorer takes it as one argument,
+/// where `cmd /C start` would split it on its `&`.
+fn open_in_browser(url: &str) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer.exe")
+            .arg(url)
+            .spawn()
+            .map(drop)
+            .map_err(|e| format!("cannot open the browser: {e}"))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = url;
+        Err("signing in works on Windows only so far".into())
+    }
+}
+
+/// Stores an SFTP password or key passphrase in the OS keychain (STO-07,
+/// PRV-03).
+#[tauri::command(async)]
+fn storage_set_sftp(
+    backend_id: String,
+    password: Option<String>,
+    key_passphrase: Option<String>,
+) -> Result<(), String> {
+    let secrets = KeychainSecrets::default();
+    store_credentials(
+        &secrets,
+        &backend_id,
+        &SftpCredentials {
+            password,
+            key_passphrase,
+        },
+    )
+    .map_err(|e| e.to_string())
 }
 
 /// Stores S3 access keys in the OS keychain (STO-04, PRV-03).
@@ -1008,6 +1074,8 @@ fn main() {
             storage_test,
             storage_set_s3,
             storage_set_webdav,
+            storage_set_sftp,
+            storage_login,
             storage_logout,
             storage_share_link,
             discord_webhook_set,
