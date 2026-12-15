@@ -146,6 +146,14 @@ pub(crate) struct Activity {
     pub timestamps: Option<Timestamps>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub assets: Option<Assets>,
+    /// Shown to the other users who look at the profile, not to its owner.
+    pub buttons: Vec<Button>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct Button {
+    pub label: String,
+    pub url: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -193,12 +201,12 @@ pub(crate) fn build_activity(
         CaptureMode::Buffering => {
             let details = match game {
                 Some(name) => format!("Playing {name}"),
-                None => "Replay buffer active".into(),
+                None => "Ready to clip".into(),
             };
             let base = if state.buffer_secs > 0 {
-                format!("Replay buffer ({}s)", state.buffer_secs)
+                format!("Clipping the last {} s", state.buffer_secs)
             } else {
-                "Replay buffer".into()
+                "Ready to clip".into()
             };
             let status = match clips_suffix {
                 Some(clips) => format!("{base} · {clips}"),
@@ -210,7 +218,7 @@ pub(crate) fn build_activity(
             let details = "Waiting for a game".into();
             let status = match clips_suffix {
                 Some(clips) => format!("Standby · {clips}"),
-                None => "Replay buffer on standby".into(),
+                None => "Standby".into(),
             };
             (details, status)
         }
@@ -224,6 +232,10 @@ pub(crate) fn build_activity(
             large_image: "spool".into(),
             large_text: "Spool".into(),
         }),
+        buttons: vec![Button {
+            label: "Spool on GitHub".into(),
+            url: env!("CARGO_PKG_REPOSITORY").into(),
+        }],
     }
 }
 
@@ -694,7 +706,11 @@ mod tests {
         );
         assert_eq!(
             sent[1].1["args"]["activity"]["state"],
-            "Replay buffer (30s) · 2 clips saved"
+            "Clipping the last 30 s · 2 clips saved"
+        );
+        assert_eq!(
+            sent[1].1["args"]["activity"]["buttons"][0]["url"],
+            "https://github.com/Cobbrou/Spool"
         );
         assert_eq!(
             sent[1].1["args"]["activity"]["timestamps"]["start"],
@@ -758,8 +774,8 @@ mod tests {
             &private_cfg,
             100,
         );
-        assert_eq!(hidden.details, "Replay buffer active");
-        assert_eq!(hidden.state, "Replay buffer (30s)");
+        assert_eq!(hidden.details, "Ready to clip");
+        assert_eq!(hidden.state, "Clipping the last 30 s");
 
         let idle = build_activity(
             &PresenceState {
@@ -772,7 +788,7 @@ mod tests {
             100,
         );
         assert_eq!(idle.details, "Waiting for a game");
-        assert_eq!(idle.state, "Replay buffer on standby");
+        assert_eq!(idle.state, "Standby");
     }
 
     #[test]

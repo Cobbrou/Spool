@@ -150,7 +150,7 @@ Identifiers (`CAP-01`, `BUF-02`…) are reused in issues, PRs and commits.
 | SHR-05 | TikTok / X sharing | Via their APIs where available, otherwise export + open the site | Medal | C | P6 |
 | SHR-06 | Self-hosted share server | `spool-share`: player page + OpenGraph for embeds | — | C | P8 |
 | SHR-07 | QR code to mobile | Get a clip on your phone | Steam | C | P8 |
-| SHR-08 | Discord Rich Presence | Opt-in Discord status (detected game, buffer/recording state, clips saved this session) through the local Discord client IPC only: no account link, no network call from Spool | Medal | C | P3 |
+| SHR-08 | Discord Rich Presence | Opt-in Discord status (detected game, buffer/recording state, clips saved this session, a button to Spool's GitHub repository) through the local Discord client IPC only: no account link, no network call from Spool | Medal | C | P3 |
 
 ## UX — User experience
 
