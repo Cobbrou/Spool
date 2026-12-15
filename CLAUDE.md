@@ -97,6 +97,40 @@ Every change must pass `fmt`, `clippy -D warnings` and the tests before it is co
 - **File writes** (clips, sidecars, config): always atomic (temporary file + `fsync` + rename).
 - **Tests**: use the synthetic sources (video test pattern, audio sine) to test the pipeline without a GPU or a game.
 
+## Design system & UI rules (`spool-app`: Svelte 5 + Tauri 2)
+
+### Art direction
+A native Windows desktop utility: sober, dense, fast and technical (in the spirit of Linear, Raycast, LosslessCut). No "SaaS dashboard" look, no Tailwind `slate` / `blue-500` palette.
+
+### Color tokens
+CSS variables in `:root`, neutral grays only. These are the dark theme's; the light theme (UX-09) defines the same tokens with its own values, so components only ever use the tokens, never a raw color.
+
+| Token | Value | Use |
+|---|---|---|
+| `--bg-canvas` | `#09090B` | Main background |
+| `--bg-surface` | `#111113` | Sidebar, top bar, inspector panel |
+| `--bg-elevated` | `#18181B` (hover `#1F1F23`) | Cards, dropdowns, inputs |
+| `--border-subtle` | `rgba(255, 255, 255, 0.08)` (focus/active `0.16`) | Borders, separators |
+| `--text-primary` | `#FAFAFA` | Body text |
+| `--text-secondary` | `#A1A1AA` | Secondary text |
+| `--text-muted` | `#71717A` | Hints and placeholders only: under 4.5:1 on `--bg-canvas`, never for text the user needs |
+| `--accent` | `#F97316` (hover `#EA580C`) | Selection, timeline, key actions; text on it is `--bg-canvas`, not white (white fails contrast) |
+| `--status-live` | `#10B981` | Buffer running, sync OK |
+| `--status-danger` | `#EF4444` | Deletion, errors |
+
+### Typography
+- UI: `Inter`, `Geist` or `system-ui, sans-serif`; `13px` body, `11px` uppercase labels with `letter-spacing: 0.06em`.
+- Technical values (durations, resolution, FPS, memory, hotkeys, timecodes): `JetBrains Mono`, `Consolas`, `monospace`, with `font-variant-numeric: tabular-nums`.
+- Fonts are bundled with the app (OFL), never loaded from a CDN: the UI makes no network calls.
+
+### Svelte 5, Tauri 2 and pnpm conventions
+- **Svelte 5 runes only**: `$state`, `$derived`, `$effect`, `$props` and snippets (`{#snippet}`). Never the legacy syntax (`export let`, `$:`, `createEventDispatcher`).
+- **Package manager**: `pnpm` only, never `npm` or `yarn`.
+- **Icons**: `@lucide/svelte` (Lucide's Svelte 5 package), `16px`, `strokeWidth={1.5}` by default. No emoji or Unicode symbols as icons (`★`, `📁`…). An icon-only button has an `aria-label`.
+- **No native `<select>`**: a `Dropdown.svelte` component styled on `--bg-elevated`, keyboard- and screen-reader-accessible like the control it replaces (UX-13): `listbox` / `option` roles, arrow keys, Enter, Escape, type-ahead, focus returned to the trigger.
+- **Title bar**: the window uses `decorations: false`, a `data-tauri-drag-region` bar and controls through `getCurrentWindow()` from `@tauri-apps/api/window`. Declare the permissions it needs in `src-tauri/capabilities/default.json`: `core:window:allow-start-dragging`, `core:window:allow-minimize`, `core:window:allow-toggle-maximize`, `core:window:allow-close`, `core:window:allow-is-maximized`.
+- **Display quality**: no truncated text; plurals through Fluent's plural selectors in both languages (`1 clip` / `2 clips`, `1 élément` / `2 éléments`); no heavy drop shadows or flashy gradients.
+
 ## Non-negotiable rules
 
 1. **Never inject code into a third-party process or read a game's memory** ([ADR-0006](./docs/adr/0006-no-injection.md)). Game integrations only use official APIs (e.g. Valve's Game State Integration, Riot's Live Client Data API).
