@@ -83,8 +83,6 @@ pub fn copy_file(path: &Path) -> io::Result<()> {
 
 /// Allocates `size` bytes of global memory, has `fill` write them, then
 /// hands them to the clipboard as `CF_HDROP`.
-// ponytail: one attempt; another program holding the clipboard makes the
-// copy fail with an error to retry. Retry a few times if users hit it.
 fn put(owner: HWND, size: usize, fill: impl FnOnce(*mut u8)) -> io::Result<()> {
     // SAFETY: plain allocation; freed below unless the clipboard takes it.
     let memory = unsafe { GlobalAlloc(GMEM_MOVEABLE, size) }?;
@@ -104,7 +102,17 @@ fn put(owner: HWND, size: usize, fill: impl FnOnce(*mut u8)) -> io::Result<()> {
     // SAFETY: `owner` is a live window of this thread; the clipboard is
     // closed again on every path once opened.
     let result = unsafe {
-        OpenClipboard(Some(owner)).and_then(|()| {
+        // Another program (a clipboard manager, Discord) may hold the
+        // clipboard for a moment: retry for up to 100 ms (SHR-09).
+        let mut opened = OpenClipboard(Some(owner));
+        for _ in 0..5 {
+            if opened.is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            opened = OpenClipboard(Some(owner));
+        }
+        opened.and_then(|()| {
             let set = EmptyClipboard()
                 .and_then(|()| SetClipboardData(CF_HDROP, Some(HANDLE(memory.0))).map(drop));
             let _ = CloseClipboard();
