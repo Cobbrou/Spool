@@ -4,6 +4,12 @@ All notable changes to Spool are documented in this file. It is generated
 from commit messages by [git-cliff](https://git-cliff.org/); versions follow
 [Semantic Versioning](https://semver.org/) and the [roadmap](docs/roadmap.md).
 
+## [0.3.0] — 2026-12-15
+
+Phase 3: external storage and sharing. Clips sync to your own storage (Google Drive, S3-compatible such as R2, B2 or MinIO, WebDAV/Nextcloud, OneDrive, Dropbox, SFTP) through a persistent queue that survives restarts and network drops, pauses while a game runs and verifies every upload; local retention only deletes clips with a verified remote copy. Clips can be shared by link or posted to a Discord webhook, exported to a target size (Discord 10, 50 or 500 MB presets) re-encoded on the GPU, and Discord Rich Presence is available as an opt-in. The window gets a new native desktop layout.
+
+Known limitations: only Google Drive has been checked against the real service; the Google OAuth app is not published yet, so sign-in works for listed testers or with your own client ID. OneDrive and Dropbox need a client ID of your own. AMF encoding is still untested on an AMD GPU.
+
 ## [0.2.2] — 2026-12-15
 
 Patch release adding interactive keybind recording, audio device selection, detected games in Settings, clip deletion & external-delete pruning, AppData sidecar storage, live hotkey/config reload over IPC, and closing the Spool window when quitting from the system tray.
