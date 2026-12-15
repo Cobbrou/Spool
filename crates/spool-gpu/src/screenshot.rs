@@ -8,7 +8,7 @@
 use std::fs::{self, OpenOptions};
 use std::path::Path;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::GENERIC_WRITE;
 use windows::Win32::Graphics::Direct3D11::{
@@ -74,11 +74,13 @@ pub fn snapshot(device: &ID3D11Device, texture: &ID3D11Texture2D) -> Result<Snap
         device.CreateTexture2D(&staging_desc, None, Some(&mut staging))?;
     }
     let staging = staging.ok_or_else(windows::core::Error::empty)?;
-    // SAFETY: same size and format, both on `device`.
+    // SAFETY: same size and format, both on `device`. Flush submits the copy
+    // so `Snapshot::read` (which maps with DO_NOT_WAIT) cannot stall if the
+    // capture thread pauses or exits right after.
     unsafe {
-        device
-            .GetImmediateContext()?
-            .CopyResource(&staging, texture)
+        let context = device.GetImmediateContext()?;
+        context.CopyResource(&staging, texture);
+        context.Flush();
     };
     Ok(Snapshot {
         device: device.clone(),
@@ -95,6 +97,7 @@ impl Snapshot {
         // SAFETY: the device is alive; its context is multithread protected.
         let context = unsafe { self.device.GetImmediateContext()? };
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             // SAFETY: a staging texture of `device`, readable by the CPU.
             let map = unsafe {
@@ -107,7 +110,7 @@ impl Snapshot {
                 )
             };
             match map {
-                Err(e) if e.code() == DXGI_ERROR_WAS_STILL_DRAWING => {
+                Err(e) if e.code() == DXGI_ERROR_WAS_STILL_DRAWING && Instant::now() < deadline => {
                     thread::sleep(Duration::from_millis(1));
                 }
                 result => break result?,
