@@ -223,6 +223,10 @@
       if (payload.storage.folder !== null && payload.storage.folder.trim() === '') {
         payload.storage.folder = null;
       }
+      if (payload.discord.application_id !== null) {
+        const trimmed = payload.discord.application_id.trim();
+        payload.discord.application_id = trimmed === '' ? null : trimmed;
+      }
       await invoke('save_config', { config: payload });
       onSaved(payload);
       onToast(t('settings-saved'), 'success');
@@ -319,6 +323,43 @@
             <input type="checkbox" bind:checked={draft.feedback.notification} />
             <span>{t('field-feedback-notification')}</span>
           </label>
+
+          <label class="toggle-row">
+            <input type="checkbox" bind:checked={draft.discord.rich_presence} />
+            <div>
+              <span>{t('field-discord-rpc')}</span>
+              <p class="hint">{t('field-discord-rpc-hint')}</p>
+            </div>
+          </label>
+
+          {#if draft.discord.rich_presence}
+            <label class="toggle-row">
+              <input type="checkbox" bind:checked={draft.discord.show_game} />
+              <span>{t('field-discord-show-game')}</span>
+            </label>
+
+            <label class="toggle-row">
+              <input type="checkbox" bind:checked={draft.discord.show_clip_count} />
+              <span>{t('field-discord-show-clips')}</span>
+            </label>
+
+            <div class="field-row">
+              <label for="discord-app-id">{t('field-discord-app-id')}</label>
+              <input
+                id="discord-app-id"
+                type="text"
+                inputmode="numeric"
+                class="input"
+                placeholder={t('field-discord-app-id-placeholder')}
+                value={draft.discord.application_id ?? ''}
+                oninput={(e) => {
+                  if (!draft) return;
+                  const val = e.currentTarget.value.trim();
+                  draft.discord.application_id = val === '' ? null : val;
+                }}
+              />
+            </div>
+          {/if}
 
           <label class="toggle-row">
             <input type="checkbox" bind:checked={draft.updates.check_automatically} />

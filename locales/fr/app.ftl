@@ -263,3 +263,12 @@ field-storage-test = Tester
 field-storage-test-ok = Connexion OK ({ $count } objets distants)
 field-storage-test-error = Échec de connexion : { $error }
 
+# Discord Rich Presence (SHR-08)
+field-discord-rpc = Discord Rich Presence
+field-discord-rpc-hint = Partage le jeu détecté, l'état du tampon/enregistrement et les clips de la session uniquement via le client Discord local — sans lien de compte ni appel réseau.
+field-discord-show-game = Afficher le jeu détecté dans le statut Discord
+field-discord-show-clips = Afficher le nombre de clips de la session dans le statut Discord
+field-discord-app-id = ID d'application Discord (optionnel)
+field-discord-app-id-placeholder = ID numérique (ou SPOOL_DISCORD_APP_ID)
+
+

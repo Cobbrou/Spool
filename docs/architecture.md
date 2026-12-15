@@ -125,6 +125,7 @@ The critical path uses **no** async runtime: dedicated threads communicate throu
 | `updates` | Checks for a newer Spool when asked, and daily if the user opted in (a blocking `reqwest` request: nothing else needs `tokio` yet) | Normal |
 | `thumbnails` | Makes the missing clip thumbnails (LIB-03) at start and after each clip: Media Foundation decodes on the GPU, WIC writes a JPEG | Normal |
 | `games` | Follows the foreground window and names the game being played (GAME-01, [ADR-0021](./adr/0021-game-detection.md)): a `SetWinEventHook` on its own message loop | Normal |
+| `discord-rpc` | Opt-in Discord Rich Presence (SHR-08): publishes detected game, buffer/recording state and session clip count over the local Discord client IPC only (sleeps when disabled) | Low |
 | `tokio` runtime | Sync | Normal / low |
 
 Principles:

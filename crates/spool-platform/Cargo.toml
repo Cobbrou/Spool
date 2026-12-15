@@ -10,13 +10,15 @@ publish.workspace = true
 
 [dependencies]
 keyring = "4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 spool-core = { path = "../spool-core" }
 thiserror = "2"
+tracing = "0.1"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 fluent-bundle = "0.16"
 global-hotkey = "0.11"
-tracing = "0.1"
 tray-icon = "0.28"
 unic-langid = "0.9"
 windows = { version = "0.101", features = [

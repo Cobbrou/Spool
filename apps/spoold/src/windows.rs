@@ -27,7 +27,9 @@ use spool_library::{
 use spool_pipeline::{
     AudioInput, AudioSource, CaptureBackend, Pipeline, PipelineError, RateControl, VideoSettings,
 };
-use spool_platform::{Action, HotkeyBindings, Notifier};
+use spool_platform::{
+    Action, CaptureMode, DiscordPresence, HotkeyBindings, Notifier, PresenceConfig, PresenceState,
+};
 use tracing::{Level, debug, error, info, warn};
 
 use crate::sync::SyncWorker;
@@ -460,6 +462,8 @@ fn control(
         }
     }
     let library = open_library(&base_folder);
+    let presence = DiscordPresence::start(PresenceConfig::from_config(&base_config.discord));
+    let mut clips_saved_session: u32 = 0;
     let mut sync = SyncWorker::start(
         &base_config,
         games.as_ref().and_then(Detector::current).is_some(),
@@ -483,10 +487,19 @@ fn control(
     let mut next_counters = Instant::now() + COUNTERS_EVERY;
     let mut recording: Option<ActiveRecording> = None;
     let mut reload_pending = false;
+    update_presence(
+        &presence,
+        games.as_ref(),
+        &pipeline,
+        &recording,
+        active.config.buffer.length_secs,
+        clips_saved_session,
+    );
     loop {
         let poll_game = (only_while_gaming && pipeline.is_some())
             || active.profile_game.is_some()
-            || active.followed_game.is_some();
+            || active.followed_game.is_some()
+            || (base_config.discord.rich_presence && games.is_some());
         let timeout = loop_timeout(counters && pipeline.is_some(), poll_game, next_counters);
         let command = match timeout {
             Some(wait) => inbox.recv_timeout(wait),
@@ -512,6 +525,14 @@ fn control(
                         &mut last,
                     );
                 }
+                update_presence(
+                    &presence,
+                    games.as_ref(),
+                    &pipeline,
+                    &recording,
+                    active.config.buffer.length_secs,
+                    clips_saved_session,
+                );
                 if counters && Instant::now() >= next_counters {
                     next_counters = Instant::now() + COUNTERS_EVERY;
                     if let Some(p) = &pipeline {
@@ -543,6 +564,14 @@ fn control(
                         &mut last,
                     );
                 }
+                update_presence(
+                    &presence,
+                    games.as_ref(),
+                    &pipeline,
+                    &recording,
+                    active.config.buffer.length_secs,
+                    clips_saved_session,
+                );
                 continue;
             }
             Command::Reload {
@@ -575,6 +604,7 @@ fn control(
                     &base_config,
                     games.as_ref().and_then(Detector::current).is_some(),
                 );
+                presence.configure(PresenceConfig::from_config(&base_config.discord));
                 retain(
                     library.as_ref(),
                     &base_config.retention.local,
@@ -600,6 +630,14 @@ fn control(
                 } else {
                     reload_pending = true;
                 }
+                update_presence(
+                    &presence,
+                    games.as_ref(),
+                    &pipeline,
+                    &recording,
+                    active.config.buffer.length_secs,
+                    clips_saved_session,
+                );
                 let _ = reply.send(Response::ConfigReloaded);
                 continue;
             }
@@ -652,6 +690,15 @@ fn control(
                         );
                         // Full: a pass is already due, which sees this clip.
                         let _ = thumbnails.try_send(());
+                        clips_saved_session = clips_saved_session.saturating_add(1);
+                        update_presence(
+                            &presence,
+                            games.as_ref(),
+                            &pipeline,
+                            &recording,
+                            active.config.buffer.length_secs,
+                            clips_saved_session,
+                        );
                         Response::ClipSaved {
                             path,
                             duration_ms: u64::try_from(length.as_millis()).unwrap_or(u64::MAX),
@@ -729,6 +776,14 @@ fn control(
                     Ok(path) => {
                         info!("manual recording started: {}", path.display());
                         notifier.recording_started(&path);
+                        update_presence(
+                            &presence,
+                            games.as_ref(),
+                            &pipeline,
+                            &recording,
+                            active.config.buffer.length_secs,
+                            clips_saved_session,
+                        );
                         Response::RecordingStarted { path }
                     }
                     Err(e) => {
@@ -770,6 +825,15 @@ fn control(
                             sync.as_ref(),
                         );
                         let _ = thumbnails.try_send(());
+                        clips_saved_session = clips_saved_session.saturating_add(1);
+                        update_presence(
+                            &presence,
+                            games.as_ref(),
+                            &pipeline,
+                            &recording,
+                            active.config.buffer.length_secs,
+                            clips_saved_session,
+                        );
                         Response::RecordingStopped {
                             path: rec.path,
                             duration_ms: u64::try_from(length.as_millis()).unwrap_or(u64::MAX),
@@ -819,6 +883,14 @@ fn control(
                 games.as_ref(),
                 &mut last,
             );
+            update_presence(
+                &presence,
+                games.as_ref(),
+                &pipeline,
+                &recording,
+                active.config.buffer.length_secs,
+                clips_saved_session,
+            );
         }
     }
     if let (Some(rec), Some(pipeline)) = (recording.take(), &mut pipeline) {
@@ -839,6 +911,30 @@ fn control(
     if let Some(pipeline) = pipeline {
         stop_pipeline(pipeline);
     }
+}
+
+fn update_presence(
+    presence: &DiscordPresence,
+    games: Option<&Detector>,
+    pipeline: &Option<Pipeline>,
+    recording: &Option<ActiveRecording>,
+    buffer_secs: u32,
+    clips_saved: u32,
+) {
+    let mode = if recording.is_some() {
+        CaptureMode::Recording
+    } else if pipeline.is_some() {
+        CaptureMode::Buffering
+    } else {
+        CaptureMode::Idle
+    };
+    let game = games.and_then(Detector::current).map(|g| g.name);
+    presence.update(PresenceState {
+        game,
+        mode,
+        buffer_secs,
+        clips_saved,
+    });
 }
 
 fn stop_pipeline(pipeline: Pipeline) {

@@ -183,6 +183,12 @@ export type Config = {
     sound: boolean;
     notification: boolean;
   };
+  discord: {
+    rich_presence: boolean;
+    show_game: boolean;
+    show_clip_count: boolean;
+    application_id: string | null;
+  };
   startup: {
     at_login: boolean;
   };

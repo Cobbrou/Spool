@@ -5725,6 +5725,8 @@ dependencies = [
  "fluent-bundle",
  "global-hotkey",
  "keyring",
+ "serde",
+ "serde_json",
  "spool-core",
  "thiserror 2.0.21",
  "tracing",

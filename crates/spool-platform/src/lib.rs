@@ -9,6 +9,7 @@ mod autostart;
 #[cfg(target_os = "windows")]
 mod clipboard;
 mod crash;
+pub mod discord;
 #[cfg(target_os = "windows")]
 mod i18n;
 mod keychain;
@@ -23,6 +24,7 @@ pub use autostart::set_autostart;
 #[cfg(target_os = "windows")]
 pub use clipboard::copy_file;
 pub use crash::install_crash_handlers;
+pub use discord::{CaptureMode, DiscordPresence, PresenceConfig, PresenceState};
 pub use keychain::{KeychainError, OsKeychain, SERVICE as KEYCHAIN_SERVICE};
 #[cfg(target_os = "windows")]
 pub use notify::Notifier;

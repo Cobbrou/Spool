@@ -196,7 +196,8 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 ### Scope
 - [ ] Storage: STO-02 → STO-10, LIB-08, PRV-03, PRV-04
 - [ ] Backends: Google Drive, S3-compatible (R2, B2, MinIO…), WebDAV/Nextcloud, OneDrive, Dropbox, SFTP
-- [ ] Sharing: SHR-02 (link), SHR-03 (Discord webhook), SHR-08 (Discord Rich Presence, opt-in)
+- [ ] Sharing: SHR-02 (link), SHR-03 (Discord webhook)
+- [x] SHR-08 — Discord Rich Presence (opt-in): local Discord client IPC only (`\\.\pipe\discord-ipc-{0..9}`), no account link and no network calls; reports detected game, buffer/recording state and clips saved this session, live-reloaded from `[discord]` in `config.toml` and `spool-app` Settings
 - [ ] Export: EDT-03 (target size, Discord presets), EDT-04 (basic presets)
 
 ### Exit criteria

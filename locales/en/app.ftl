@@ -263,3 +263,12 @@ field-storage-test = Test
 field-storage-test-ok = Connection OK ({ $count } remote objects)
 field-storage-test-error = Connection failed: { $error }
 
+# Discord Rich Presence (SHR-08)
+field-discord-rpc = Discord Rich Presence
+field-discord-rpc-hint = Shares detected game, buffer/recording state and session clip count with your local Discord client only — no account link, no network calls.
+field-discord-show-game = Show detected game in Discord status
+field-discord-show-clips = Show clips saved this session in Discord status
+field-discord-app-id = Discord Application ID (optional)
+field-discord-app-id-placeholder = Numeric ID (or SPOOL_DISCORD_APP_ID)
+
+

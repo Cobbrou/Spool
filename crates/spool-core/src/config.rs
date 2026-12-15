@@ -58,6 +58,10 @@ pub enum ConfigError {
         rule: String,
         backend: String,
     },
+    #[error(
+        "{path}: discord.application_id \"{id}\" is invalid (expected a numeric Discord application ID)"
+    )]
+    InvalidDiscordApplicationId { path: PathBuf, id: String },
     #[error("cannot change {path}: {source}")]
     Edit {
         path: PathBuf,
@@ -77,6 +81,7 @@ pub struct Config {
     pub storage: Storage,
     pub retention: Retention,
     pub feedback: Feedback,
+    pub discord: Discord,
     pub startup: Startup,
     pub updates: Updates,
     pub logs: Logs,
@@ -461,6 +466,22 @@ pub struct Feedback {
     pub notification: bool,
 }
 
+/// Discord Rich Presence (SHR-08): opt-in local Discord client IPC only, no
+/// account link and no network calls from Spool.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Discord {
+    /// Publish Spool's status to the local Discord client. Off by default.
+    pub rich_presence: bool,
+    /// Include the detected game name in the status.
+    pub show_game: bool,
+    /// Include how many clips have been saved in this session.
+    pub show_clip_count: bool,
+    /// Optional Discord application ID override. Unset uses `SPOOL_DISCORD_APP_ID`
+    /// when provided.
+    pub application_id: Option<String>,
+}
+
 /// Start with the system (UX-07).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -580,6 +601,17 @@ impl Default for Feedback {
         Self {
             sound: true,
             notification: true,
+        }
+    }
+}
+
+impl Default for Discord {
+    fn default() -> Self {
+        Self {
+            rich_presence: false,
+            show_game: true,
+            show_clip_count: true,
+            application_id: None,
         }
     }
 }
@@ -781,6 +813,15 @@ impl Config {
                         backend: target.clone(),
                     });
                 }
+            }
+        }
+        if let Some(id) = &self.discord.application_id {
+            let trimmed = id.trim();
+            if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(ConfigError::InvalidDiscordApplicationId {
+                    path: path.to_owned(),
+                    id: id.clone(),
+                });
             }
         }
         Ok(())
@@ -1187,6 +1228,34 @@ type = "gdrive"
         assert!(matches!(
             parse(invalid_id),
             Err(ConfigError::InvalidStorageBackend { .. })
+        ));
+    }
+
+    #[test]
+    fn parses_and_validates_discord_rich_presence() {
+        let cfg = parse(
+            "[discord]\n\
+             rich_presence = true\n\
+             show_game = false\n\
+             show_clip_count = true\n\
+             application_id = \"123456789012345678\"",
+        )
+        .unwrap();
+        assert!(cfg.discord.rich_presence);
+        assert!(!cfg.discord.show_game);
+        assert!(cfg.discord.show_clip_count);
+        assert_eq!(
+            cfg.discord.application_id.as_deref(),
+            Some("123456789012345678")
+        );
+
+        assert!(matches!(
+            parse("[discord]\napplication_id = \"not-a-snowflake\""),
+            Err(ConfigError::InvalidDiscordApplicationId { .. })
+        ));
+        assert!(matches!(
+            parse("[discord]\napplication_id = \"\""),
+            Err(ConfigError::InvalidDiscordApplicationId { .. })
         ));
     }
 }

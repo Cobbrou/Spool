@@ -153,6 +153,19 @@ only_if_synced = true
 sound = true
 notification = true
 
+[discord]
+# Opt-in Discord Rich Presence (SHR-08): shows Spool's status (detected game,
+# buffer/recording state, clips saved this session) via the local Discord client
+# IPC only — no account link and no network calls from Spool.
+rich_presence = false
+# Include the detected game name in your Discord status.
+show_game = true
+# Include the number of clips saved during this session.
+show_clip_count = true
+# Optional Discord Application ID override (numeric). Unset uses the built-in
+# or SPOOL_DISCORD_APP_ID environment variable when set.
+# application_id = "123456789012345678"
+
 [startup]
 # Start Spool when you log in to Windows. Debug builds never do.
 at_login = true
