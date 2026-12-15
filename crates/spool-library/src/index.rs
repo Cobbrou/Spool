@@ -99,13 +99,9 @@ impl Library {
     // next start; recover on SQLITE_CORRUPT from any query if it turns up.
     pub fn open_checked(path: &Path) -> Result<Self, LibraryError> {
         let library = Self::open(path)?;
-        let check = library
-            .db
-            .query_row("PRAGMA quick_check(1)", [], |row| row.get::<_, String>(0))
-            .map_err(LibraryError::from);
-        match check {
-            Ok(report) if report == "ok" => return Ok(library),
-            Ok(report) => warn!("library index {} is corrupt: {report}", path.display()),
+        match library.quick_check() {
+            Ok(None) => return Ok(library),
+            Ok(Some(report)) => warn!("library index {} is corrupt: {report}", path.display()),
             Err(e) if e.is_corrupt() => warn!("{e}"),
             Err(e) => return Err(e),
         }
@@ -114,6 +110,15 @@ impl Library {
         drop(library);
         set_aside(path)?;
         Self::connect(path)
+    }
+
+    /// `PRAGMA quick_check` over every page, without repairing: `None` when
+    /// the index is sound, else SQLite's first finding (`spool doctor`).
+    pub fn quick_check(&self) -> Result<Option<String>, LibraryError> {
+        let report: String = self
+            .db
+            .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
+        Ok((report != "ok").then_some(report))
     }
 
     fn connect(path: &Path) -> Result<Self, LibraryError> {
@@ -699,8 +704,13 @@ mod tests {
         assert!(bytes.len() > 3 * page);
         bytes[2 * page..3 * page].fill(0xA5);
         fs::write(&db, bytes).unwrap();
-        drop(Library::open(&db).unwrap());
-        assert_eq!(fs::read(&corrupt).unwrap()[0], b'x', "open does not see it");
+        let report = Library::open(&db).unwrap().quick_check();
+        assert!(!matches!(report, Ok(None)), "quick_check reports it");
+        assert_eq!(
+            fs::read(&corrupt).unwrap()[0],
+            b'x',
+            "neither open nor quick_check sets it aside"
+        );
         let library = Library::open_checked(&db).unwrap();
         assert_eq!(library.count().unwrap(), 0);
         assert!(

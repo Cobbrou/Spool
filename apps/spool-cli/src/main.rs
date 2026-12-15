@@ -1,9 +1,12 @@
 //! `spool`, the command line of the daemon (UX-10): sends one request to
 //! `spoold` and prints its answer, or organizes a clip of the library
-//! itself (LIB-06, EDT-01, EDT-03, SHR-01, SHR-03).
+//! itself (LIB-06, EDT-01, EDT-03, SHR-01, SHR-03), or checks the
+//! installation (UX-19).
 
+mod doctor;
 mod storage;
 
+use std::io::IsTerminal;
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -13,10 +16,17 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use spool_ipc::{Client, Request, Response};
-use spool_library::{Kind, Library, Query, Sidecar, Sort, edit_sidecar, export_clip, trim_clip};
+use spool_library::{
+    Kind, Library, Query, Sidecar, Sort, edit_sidecar, existing_sidecar_path, export_clip,
+    trim_clip,
+};
 
 const USAGE: &str = "\
-Usage: spool <command>
+Usage: spool <command> [--json]
+
+--json prints `status`, `list`, `sync status` and `doctor` as JSON.
+A secret left off the command line is read from a hidden prompt, or from
+standard input when it is piped, and stays out of the shell's history.
 
 Commands:
   clip [<seconds>]
@@ -26,6 +36,9 @@ Commands:
   record start | stop
             Start or stop a manual recording (crash-safe fragmented MP4)
   status    Show what spoold is doing
+  reload    Make spoold read config.toml again
+  doctor    Check spoold, the configuration, the disk, the library, the
+            sync queue, the keychain and the encoder
   logs      Open the folder of spoold's logs, to attach to a bug report
   crashes   Open the folder of local crash reports and minidumps
   list [<option>...]
@@ -49,6 +62,12 @@ Commands:
             Add tags to a clip
   untag <clip> <tag>...
             Remove tags from a clip
+  delete <clip> [--yes]
+            Delete a clip or screenshot, its sidecar and thumbnail, after
+            asking; --yes does not ask. Remote copies are kept
+  library rebuild | prune
+            Rebuild the library index from the sidecars, or forget the
+            items whose file was deleted outside Spool
   copy <clip>
             Copy a clip to the clipboard as a file, to paste it into
             Discord, a chat or a folder
@@ -64,12 +83,12 @@ Commands:
             Ask GitHub whether a newer Spool is out
   sync status | retry [<clip-id>] | run | rebuild <backend-id>
             Inspect, retry, run or rebuild external storage sync
-  storage list | test <id> | login <id> | logout <id> | set-s3 <id> <key> <secret> | set-webdav <id> <password> | set-client-secret <id> <secret>
+  storage list | test <id> | login <id> | logout <id> | set-s3 <id> <key> [<secret>] | set-webdav <id> [<password>] | set-client-secret <id> [<secret>]
             Manage external storage backends and OS keychain credentials;
             set-client-secret is for a backend's own Google client
   share <clip-id> [<backend-id>]
             Generate a shareable link for a synced clip
-  discord webhook <url> | --remove
+  discord webhook [<url>] | --remove
             Save the Discord webhook of a channel in the OS keychain, or
             forget it
   discord post <clip> [<message>...]
@@ -92,7 +111,9 @@ fn main() -> ExitCode {
 }
 
 fn run(args: &[&str]) -> anyhow::Result<()> {
-    let request = match args {
+    let json = args.contains(&"--json");
+    let args: Vec<&str> = args.iter().copied().filter(|&a| a != "--json").collect();
+    let request = match args.as_slice() {
         [] | ["help" | "--help" | "-h"] => {
             println!("{USAGE}");
             return Ok(());
@@ -106,7 +127,12 @@ fn run(args: &[&str]) -> anyhow::Result<()> {
         ["logs"] => return logs(),
         ["crashes"] => return crashes(),
         ["probe"] => return probe(),
-        ["sync", "status"] => return storage::sync_status(),
+        ["doctor"] => return doctor::doctor(json),
+        ["delete", clip] => return delete(clip, false),
+        ["delete", clip, "--yes"] | ["delete", "--yes", clip] => return delete(clip, true),
+        ["library", "rebuild"] => return library_rebuild(),
+        ["library", "prune"] => return library_prune(),
+        ["sync", "status"] => return storage::sync_status(json),
         ["sync", "retry"] => return storage::sync_retry(None),
         ["sync", "retry", clip_id] => return storage::sync_retry(Some(clip_id)),
         ["sync", "run"] => return storage::sync_run(),
@@ -115,11 +141,20 @@ fn run(args: &[&str]) -> anyhow::Result<()> {
         ["storage", "test", backend_id] => return storage::storage_test(backend_id),
         ["storage", "login", backend_id] => return storage::storage_login(backend_id),
         ["storage", "logout", backend_id] => return storage::storage_logout(backend_id),
+        ["storage", "set-s3", backend_id, key] => {
+            return storage::storage_set_s3(backend_id, key, &secret("Secret access key")?);
+        }
         ["storage", "set-s3", backend_id, key, secret] => {
             return storage::storage_set_s3(backend_id, key, secret);
         }
+        ["storage", "set-client-secret", backend_id] => {
+            return storage::storage_set_client_secret(backend_id, &secret("Client secret")?);
+        }
         ["storage", "set-client-secret", backend_id, secret] => {
             return storage::storage_set_client_secret(backend_id, secret);
+        }
+        ["storage", "set-webdav", backend_id] => {
+            return storage::storage_set_webdav(backend_id, &secret("Password")?);
         }
         ["storage", "set-webdav", backend_id, password] => {
             return storage::storage_set_webdav(backend_id, password);
@@ -127,12 +162,13 @@ fn run(args: &[&str]) -> anyhow::Result<()> {
         ["share", clip_id] => return storage::share_clip(clip_id, None),
         ["share", clip_id, backend_id] => return storage::share_clip(clip_id, Some(backend_id)),
         ["discord", "webhook", "--remove"] => return storage::discord_forget(),
+        ["discord", "webhook"] => return storage::discord_webhook(&secret("Webhook URL")?),
         ["discord", "webhook", url] => return storage::discord_webhook(url),
         ["discord", "post", clip, message @ ..] => {
             return storage::discord_post(clip, &message.join(" "));
         }
         ["copy", clip] => return copy(clip),
-        ["list", options @ ..] => return list(options),
+        ["list", options @ ..] => return list(options, json),
         ["favorite", clip] => return edit(clip, |s| s.favorite = true),
         ["unfavorite", clip] => return edit(clip, |s| s.favorite = false),
         ["tag", clip, tags @ ..] if !tags.is_empty() => {
@@ -159,6 +195,7 @@ fn run(args: &[&str]) -> anyhow::Result<()> {
         ["record", "start"] => Request::StartRecording,
         ["record", "stop"] => Request::StopRecording,
         ["status"] => Request::GetStatus,
+        ["reload"] => Request::ReloadConfig,
         ["update", "check"] => Request::CheckUpdate,
         _ => bail!("unknown command `{}`\n\n{USAGE}", args.join(" ")),
     };
@@ -178,6 +215,9 @@ fn run(args: &[&str]) -> anyhow::Result<()> {
                 path.display(),
                 duration_ms as f64 / 1000.0
             );
+        }
+        Response::Status(status) if json => {
+            println!("{}", serde_json::to_string_pretty(&status)?);
         }
         Response::Status(status) => {
             let up = status.uptime_secs;
@@ -224,7 +264,7 @@ fn run(args: &[&str]) -> anyhow::Result<()> {
 
 /// Lists the clips of the library, sorted and filtered (LIB-05), without
 /// spoold. Never creates the index: spoold builds it whole.
-fn list(options: &[&str]) -> anyhow::Result<()> {
+fn list(options: &[&str], json: bool) -> anyhow::Result<()> {
     let mut query = Query::default();
     let mut options = options.iter().copied();
     while let Some(option) = options.next() {
@@ -270,6 +310,14 @@ fn list(options: &[&str]) -> anyhow::Result<()> {
         bail!("no library yet: start spoold, which builds it from your clips");
     }
     let clips = Library::open(&db)?.list(&query)?;
+    if json {
+        let clips: Vec<_> = clips
+            .iter()
+            .map(|c| serde_json::json!({ "path": c.path, "sidecar": c.sidecar }))
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&clips)?);
+        return Ok(());
+    }
     let tz = TimeZone::system();
     for clip in &clips {
         let s = &clip.sidecar;
@@ -329,6 +377,90 @@ fn edit(clip: &str, change: impl FnOnce(&mut Sidecar)) -> anyhow::Result<()> {
         tags => println!("Tags: {}", tags.join(", ")),
     }
     Ok(())
+}
+
+/// Deletes a clip or screenshot of the library (UX-19) like the app does:
+/// its file, sidecar, thumbnail and index row. Only an item with a sidecar,
+/// never any file, and only once the user confirms; its remote copies stay.
+fn delete(clip: &str, yes: bool) -> anyhow::Result<()> {
+    let clip = std::path::absolute(clip).with_context(|| format!("`{clip}` is not a path"))?;
+    if existing_sidecar_path(&clip).is_none() {
+        bail!(
+            "{} is not in the Spool library: it has no sidecar",
+            clip.display()
+        );
+    }
+    if !yes {
+        if !std::io::stdin().is_terminal() {
+            bail!("add --yes to delete {} without being asked", clip.display());
+        }
+        eprint!("Delete {}? It cannot be undone. [y/N] ", clip.display());
+        let mut answer = String::new();
+        std::io::stdin().read_line(&mut answer)?;
+        if !matches!(answer.trim(), "y" | "Y" | "yes") {
+            println!("Nothing deleted");
+            return Ok(());
+        }
+    }
+    let db = spool_core::paths::library_db().context("cannot find the user's local data folder")?;
+    Library::open(&db)?.delete(&clip, spool_core::paths::thumbnails_dir().as_deref())?;
+    println!("Deleted: {}", clip.display());
+    Ok(())
+}
+
+/// Replaces the index with what the sidecars say (LIB-01), as spoold does
+/// when it finds the index empty.
+fn library_rebuild() -> anyhow::Result<()> {
+    let config = storage::load_config()?;
+    let folder = config
+        .storage
+        .folder
+        .or_else(spool_core::paths::default_clips_dir)
+        .context("cannot find the Videos folder: set storage.folder in config.toml")?;
+    let db = spool_core::paths::library_db().context("cannot find the user's local data folder")?;
+    let count = Library::open(&db)?.rebuild(&folder)?;
+    println!(
+        "Library index rebuilt from {}: {count} items",
+        folder.display()
+    );
+    Ok(())
+}
+
+/// Forgets the items whose file was deleted outside Spool.
+fn library_prune() -> anyhow::Result<()> {
+    let db = spool_core::paths::library_db().context("cannot find the user's local data folder")?;
+    if !db.exists() {
+        bail!("no library yet: start spoold, which builds it from your clips");
+    }
+    let pruned =
+        Library::open(&db)?.prune_missing(spool_core::paths::thumbnails_dir().as_deref())?;
+    println!("Forgot {pruned} items whose file is gone");
+    Ok(())
+}
+
+/// A secret left off the command line, so that it stays out of the shell's
+/// history (UX-19): typed at a prompt that does not echo it, or read from
+/// standard input when it is piped.
+fn secret(name: &str) -> anyhow::Result<String> {
+    let value = if std::io::stdin().is_terminal() {
+        eprint!("{name}: ");
+        #[cfg(target_os = "windows")]
+        let typed = spool_platform::read_hidden_line();
+        #[cfg(not(target_os = "windows"))]
+        let typed: std::io::Result<String> = Err(std::io::Error::other(
+            "hidden prompts work on Windows only so far: pipe the secret",
+        ));
+        eprintln!();
+        typed?
+    } else {
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line)?;
+        line.trim_end_matches(['\r', '\n']).to_owned()
+    };
+    if value.trim().is_empty() {
+        bail!("no {} given", name.to_lowercase());
+    }
+    Ok(value)
 }
 
 /// Saves a trim of a clip (EDT-01) without spoold, and indexes it unless

@@ -4672,6 +4672,7 @@ dependencies = [
  "anyhow",
  "embed-resource",
  "jiff",
+ "serde_json",
  "spool-core",
  "spool-encode",
  "spool-export",

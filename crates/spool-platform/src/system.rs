@@ -1,9 +1,14 @@
 //! What the logs need to know about this machine, and opening a folder for
-//! the user (`spool logs`), opening a web page in the default browser.
+//! the user (`spool logs`), opening a web page in the default browser, and
+//! what `spool` needs from the console and the disk.
 
 use std::io;
 use std::path::Path;
 
+use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+use windows::Win32::System::Console::{
+    CONSOLE_MODE, ENABLE_ECHO_INPUT, GetConsoleMode, GetStdHandle, STD_INPUT_HANDLE, SetConsoleMode,
+};
 use windows::Win32::System::Registry::{
     HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW,
 };
@@ -95,6 +100,37 @@ pub fn open_url(url: &str) -> io::Result<()> {
             result.0 as isize
         )))
     }
+}
+
+/// Bytes free for this user on the volume holding `dir` (`spool doctor`).
+pub fn free_disk_space(dir: &Path) -> io::Result<u64> {
+    let mut free = 0;
+    // SAFETY: `free` outlives the call; the name is a NUL-terminated HSTRING.
+    unsafe { GetDiskFreeSpaceExW(&HSTRING::from(dir), Some(&mut free), None, None) }?;
+    Ok(free)
+}
+
+/// Reads one line from the console without echoing it, for a secret typed
+/// at a prompt (UX-19); the caller prints the line break the user does not
+/// see. Fails when standard input is not a console.
+// ponytail: Ctrl+C during the prompt leaves echo off until the shell resets
+// the console; add a console control handler if it bothers anyone.
+pub fn read_hidden_line() -> io::Result<String> {
+    // SAFETY: plain calls on the process's own standard input handle; `mode`
+    // outlives the call that fills it.
+    let (input, mode) = unsafe {
+        let input = GetStdHandle(STD_INPUT_HANDLE)?;
+        let mut mode = CONSOLE_MODE::default();
+        GetConsoleMode(input, &mut mode)?;
+        SetConsoleMode(input, mode & !ENABLE_ECHO_INPUT)?;
+        (input, mode)
+    };
+    let mut line = String::new();
+    let read = io::stdin().read_line(&mut line);
+    // SAFETY: same handle, the mode it had before.
+    let _ = unsafe { SetConsoleMode(input, mode) };
+    read?;
+    Ok(line.trim_end_matches(['\r', '\n']).to_owned())
 }
 
 fn text(key: &str, value: &str) -> Option<String> {

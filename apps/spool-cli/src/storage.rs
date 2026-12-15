@@ -64,9 +64,25 @@ fn runtime() -> anyhow::Result<tokio::runtime::Runtime> {
         .build()?)
 }
 
-pub fn sync_status() -> anyhow::Result<()> {
+pub fn sync_status(json: bool) -> anyhow::Result<()> {
     let queue = open_queue()?;
     let s = queue.summary()?;
+    if json {
+        let failed: Vec<_> = queue
+            .list(Some(SyncState::Failed))?
+            .into_iter()
+            .map(|job| {
+                serde_json::json!({
+                    "clip_id": job.clip_id,
+                    "backend_id": job.backend_id,
+                    "error": job.last_error,
+                })
+            })
+            .collect();
+        let report = serde_json::json!({ "summary": s, "failed": failed });
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
     println!(
         "queued: {} | uploading: {} | synced: {} | failed: {} | remote_only: {}",
         s.queued, s.uploading, s.synced, s.failed, s.remote_only
