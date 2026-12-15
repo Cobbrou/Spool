@@ -550,7 +550,9 @@ fn trim(clip: &str, start: &str, end: &str) -> anyhow::Result<()> {
     #[cfg(target_os = "windows")]
     let cut = |path: &Path| spool_mux::mp4::trim(Path::new(clip), path, start, end);
     #[cfg(not(target_os = "windows"))]
-    let cut = |_: &Path| Err::<Duration, _>("trimming needs FFmpeg, built for Windows only so far");
+    let cut = |_: &Path| {
+        Err::<(Duration, Duration), _>("trimming needs FFmpeg, built for Windows only so far")
+    };
     let trimmed = trim_clip(library.as_ref(), Path::new(clip), cut)?;
     println!(
         "Trim saved: {} ({:.1} s)",
