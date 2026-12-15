@@ -88,8 +88,14 @@ impl OAuthProvider {
                 secret: secrets.get(&client_secret_key(backend_id))?,
             });
         }
-        // Empty when the release workflow has no such secret.
-        let builtin = |value: Option<&str>| value.filter(|v| !v.is_empty()).map(str::to_owned);
+        // Empty when the release workflow has no such secret; trimmed of
+        // the newline a secret may be stored with.
+        let builtin = |value: Option<&str>| {
+            value
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_owned)
+        };
         match builtin(self.builtin_client_id) {
             Some(id) => Ok(OAuthClient {
                 id,
@@ -176,9 +182,12 @@ impl PendingAuth {
         for scope in provider.scopes {
             req = req.add_scope(Scope::new((*scope).to_owned()));
         }
-        // Google requires `access_type=offline` to issue a refresh token.
+        // Google issues a refresh token with `access_type=offline`, and on
+        // a sign-in after the first only with `prompt=consent`.
         if provider.name == OAuthProvider::GDRIVE.name {
-            req = req.add_extra_param("access_type", "offline");
+            req = req
+                .add_extra_param("access_type", "offline")
+                .add_extra_param("prompt", "consent");
         }
         let (authorize_url, csrf_state) = req.url();
 
@@ -379,8 +388,8 @@ mod tests {
             .unwrap();
         let url = pending.authorize_url.as_str();
         assert!(
-            url.contains("drive.file"),
-            "expected drive.file scope: {url}"
+            url.contains("drive.file") && url.contains("prompt=consent"),
+            "expected drive.file scope and consent: {url}"
         );
         assert!(
             url.contains("code_challenge_method=S256"),
