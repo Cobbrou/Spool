@@ -676,7 +676,7 @@ fn control(
                         );
                         if let Some((sidecar, sidecar_path)) =
                             record(library.as_ref(), &path, at, |id| {
-                                clip_sidecar(id, &active.pipeline, at, length, game)
+                                clip_sidecar(id, &active.pipeline, at, length, game, true)
                             })
                             && let Some(worker) = &sync
                         {
@@ -812,7 +812,7 @@ fn control(
                         );
                         if let Some((sidecar, sidecar_path)) =
                             record(library.as_ref(), &rec.path, rec.at, |id| {
-                                clip_sidecar(id, &active.pipeline, rec.at, length, rec.game)
+                                clip_sidecar(id, &active.pipeline, rec.at, length, rec.game, false)
                             })
                             && let Some(worker) = &sync
                         {
@@ -902,7 +902,7 @@ fn control(
                     length.as_secs_f64()
                 );
                 record(library.as_ref(), &rec.path, rec.at, |id| {
-                    clip_sidecar(id, &active.pipeline, rec.at, length, rec.game)
+                    clip_sidecar(id, &active.pipeline, rec.at, length, rec.game, false)
                 });
             }
             Err(e) => warn!("cannot finish recording on shutdown: {e}"),
@@ -1305,13 +1305,17 @@ fn record(
     }
 }
 
+/// `mixed`: a clip saved from the replay buffer, whose several audio sources
+/// come after their mix (ADR-0024); a recording has no mix.
 fn clip_sidecar(
     id: String,
     config: &spool_pipeline::Config,
     at: Timestamp,
     length: Duration,
     game: Game,
+    mixed: bool,
 ) -> Sidecar {
+    let mix = (mixed && config.audio.len() > 1).then_some("mix");
     Sidecar {
         schema: SCHEMA,
         id,
@@ -1325,11 +1329,11 @@ fn clip_sidecar(
             height: config.video.height,
             fps: config.video.fps,
         },
-        audio_tracks: config
-            .audio
-            .iter()
-            .map(|source| AudioTrack {
-                label: source.endpoint.name().into(),
+        audio_tracks: mix
+            .into_iter()
+            .chain(config.audio.iter().map(|source| source.endpoint.name()))
+            .map(|label| AudioTrack {
+                label: label.into(),
                 codec: "aac".into(),
             })
             .collect(),

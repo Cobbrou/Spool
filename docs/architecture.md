@@ -67,7 +67,7 @@ flowchart LR
     E --> RB[(Ring buffer)]
 ```
 
-- Each audio source is a distinct **track** in the buffer; any mixing happens at export (or at capture if the user wants a single track).
+- Each audio source is a distinct **track** in the buffer. A clip saved with several sources gets their mix as its first audio track, made when it is saved ([ADR-0024](./adr/0024-mix-track.md)).
 - Audio threads register with MMCSS ("Pro Audio") to avoid dropouts.
 
 ### 2.3 Replay buffer
@@ -245,6 +245,7 @@ Spool/
   "duration_ms": 30000,
   "video": { "codec": "h264", "width": 1920, "height": 1080, "fps": 60 },
   "audio_tracks": [
+    { "label": "mix", "codec": "aac" },
     { "label": "system audio", "codec": "aac" },
     { "label": "microphone", "codec": "aac" }
   ],
@@ -253,7 +254,7 @@ Spool/
 }
 ```
 
-`id` is a ULID, `created_at` is UTC, and `audio_tracks` follows the clip's track order. `kind` is `clip` (the default, absent from older sidecars) or `screenshot` (LIB-09). `game` is the game being played when the clip was saved ([ADR-0021](./adr/0021-game-detection.md)), `steam_app_id` when Steam installed it, or `Desktop` without a game. Fields arrive with their feature, without a new schema: `sha256` with phase 3 sync, `markers` with game events, `hdr` with HDR capture.
+`id` is a ULID, `created_at` is UTC, and `audio_tracks` follows the clip's track order: a clip saved with several sources starts with their `mix` ([ADR-0024](./adr/0024-mix-track.md)). `kind` is `clip` (the default, absent from older sidecars) or `screenshot` (LIB-09). `game` is the game being played when the clip was saved ([ADR-0021](./adr/0021-game-detection.md)), `steam_app_id` when Steam installed it, or `Desktop` without a game. Fields arrive with their feature, without a new schema: `sha256` with phase 3 sync, `markers` with game events, `hdr` with HDR capture.
 
 The SQLite database (`library.db`) is a **cache/index**: one row per clip, plus the whole sidecar. The daemon rebuilds it from the sidecars whenever it is empty (LIB-01); rebuilding from remote storage is LIB-08. Tags and favorites (LIB-06) change the sidecar first, then the index: `spool tag`, `untag`, `favorite` and `unfavorite` do it without the daemon, and only touch an index the daemon has created. Several processes write the index, each waiting up to 5 s for another's write. `Library::list` sorts and filters it (LIB-05) with SQL, comparing game names and tags case-insensitively through a `fold()` function registered on each connection; `spool list` prints the result. Screenshots (LIB-09) are PNG files with the same sidecar, `"kind": "screenshot"` ([ADR-0017](./adr/0017-screenshots.md)). Retention (LIB-07) deletes clips through the index: the clip, its sidecar, then its row. `spool-app` reads the index too, and never writes it: it lists the clips and plays them in its webview (LIB-04, [ADR-0019](./adr/0019-player.md)). Thumbnails (LIB-03) are not next to the clip but in the local cache, one JPEG per clip ID, made and pruned against the index by `Library::update_thumbnails` ([ADR-0018](./adr/0018-thumbnails.md)).
 

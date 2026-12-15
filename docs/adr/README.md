@@ -33,6 +33,7 @@ Every structural decision is recorded in a short ADR: context, decision, consequ
 | [0021](./0021-game-detection.md) | Game detection: the last known game in the foreground, from the launchers' own lists | Accepted |
 | [0022](./0022-appdata-sidecars.md) | Store local clip sidecars in local app data | Accepted |
 | [0023](./0023-export-decoding.md) | Exports: Media Foundation decodes, the capture's encoder re-encodes | Accepted |
+| [0024](./0024-mix-track.md) | Clips with several audio sources carry their mix, first | Accepted |
 
 ## Writing an ADR
 

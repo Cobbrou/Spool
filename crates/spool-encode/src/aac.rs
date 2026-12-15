@@ -103,6 +103,16 @@ impl AacEncoder {
         self.push(None, count, out)
     }
 
+    /// Pads the frame being filled with silence and hands `out` every packet
+    /// the encoder still holds. The encoder takes nothing after this.
+    pub fn finish(&mut self, out: &mut dyn FnMut(EncodedPacket<'_>)) -> Result<(), EncodeError> {
+        if self.filled > 0 {
+            self.push(None, self.frame_size - self.filled, out)?;
+        }
+        self.codec.send_frame(None)?;
+        drain(&mut self.codec, &mut self.packet, out)
+    }
+
     fn push(
         &mut self,
         samples: Option<&[[f32; CHANNELS]]>,

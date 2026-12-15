@@ -110,6 +110,7 @@ copy-done = Copié dans le presse-papiers
 copy-error = Impossible de copier : { $error }
 
 # Pistes audio, d'après le libellé que spoold leur donne dans le sidecar.
+track-mix = Son du système + micro
 track-system-audio = Son du système
 track-microphone = Microphone
 

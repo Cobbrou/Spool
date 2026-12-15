@@ -47,7 +47,7 @@ Identifiers (`CAP-01`, `BUF-02`…) are reused in issues, PRs and commits.
 | ID | Feature | Description | Inspired by | Prio | Phase |
 |---|---|---|---|---|---|
 | AUD-01 | System audio (loopback) | WASAPI loopback of the default device | All | M | P1 |
-| AUD-02 | Microphone | Capture of the selected microphone | All | M | P1 |
+| AUD-02 | Microphone | Capture of the selected microphone; a clip's first audio track mixes it with system audio (ADR-0024) | All | M | P1 |
 | AUD-03 | Separate tracks | Game / mic / voice chat on distinct tracks | NVIDIA, OBS | S | P4 |
 | AUD-04 | Per-application audio | Process loopback: game only, exclude Discord, etc. | Xbox GB, OBS, Steam | S | P4 |
 | AUD-05 | Push-to-talk / mic mute | Hotkey to mute or enable the microphone | Medal, NVIDIA | S | P4 |

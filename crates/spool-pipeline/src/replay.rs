@@ -4,7 +4,7 @@
 //! own replay buffer. [`Pipeline::save`] cuts the buffers under short locks
 //! and remuxes the clip on the calling thread.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use rsmpeg::avcodec::AVCodecParameters;
 use rsmpeg::ffi::AVRational;
+use spool_audio::decode::read_tracks;
 use spool_audio::wasapi::{AudioError, Endpoint, Samples, WasapiSource, qpc_100ns};
 use spool_buffer::{Packet, ReplayBuffer};
 use spool_capture::{CaptureError, Target, find_window, open, wgc};
@@ -173,6 +174,8 @@ pub struct Pipeline {
     /// Manual recording tap and muxing thread (BUF-05).
     tap: Arc<RecorderTap>,
     recording: Option<JoinHandle<Result<Duration, MuxError>>>,
+    /// AAC bitrate of the audio tracks, the mix track's too.
+    audio_bitrate: i64,
 }
 
 /// Where the `encode-video` thread answers a screenshot request.
@@ -196,6 +199,7 @@ impl Pipeline {
             shots,
             tap,
             recording: None,
+            audio_bitrate: config.audio_bitrate,
         };
 
         let ticks = rescale(millis(config.buffer), (1, 1000), (1, fps(&config.video)));
@@ -346,20 +350,32 @@ impl Pipeline {
             })
             .collect();
 
+        let sources: Vec<mp4::Track<'_>> = self
+            .audio
+            .iter()
+            .zip(&audio)
+            .map(|(track, (packets, origin))| mp4::Track {
+                parameters: &track.parameters,
+                time_base: track.time_base,
+                packets,
+                origin: *origin,
+            })
+            .collect();
+        // ADR-0024: with several sources, players play the mix, first.
+        let mixed = match sources.as_slice() {
+            [first, _, ..] => Some((mix(path, &sources, self.audio_bitrate)?, first)),
+            _ => None,
+        };
         let mut tracks = vec![mp4::Track {
             parameters: &video.parameters,
             time_base: video.time_base,
             packets: &packets,
             origin: first.dts,
         }];
-        for (track, (packets, origin)) in self.audio.iter().zip(&audio) {
-            tracks.push(mp4::Track {
-                parameters: &track.parameters,
-                time_base: track.time_base,
-                packets,
-                origin: *origin,
-            });
+        if let Some((packets, first)) = &mixed {
+            tracks.push(mp4::Track { packets, ..**first });
         }
+        tracks.extend(sources.iter().map(|t| mp4::Track { ..*t }));
         mp4::write(path, &tracks)?;
         let length = rescale(span.end - span.start, vtb, HNS);
         Ok(Duration::from_nanos(length.max(0) as u64 * 100))
@@ -462,6 +478,52 @@ impl Drop for Pipeline {
             warn!("pipeline stopped on an error: {e}");
         }
     }
+}
+
+/// The mix track of a clip ([ADR-0024](../../docs/adr/0024-mix-track.md)):
+/// the audio `tracks`, sharing one origin, written to an audio-only MP4 next
+/// to `path`, decoded by Media Foundation, summed and encoded again on their
+/// timeline.
+fn mix(path: &Path, tracks: &[mp4::Track<'_>], bitrate: i64) -> Result<Vec<Packet>, PipelineError> {
+    let origin = tracks.first().map_or(0, |t| t.origin);
+    let mut temp = path.as_os_str().to_owned();
+    temp.push(".mix.mp4");
+    let temp = PathBuf::from(temp);
+    let decoded = mp4::write(&temp, tracks)
+        .map_err(PipelineError::from)
+        .and_then(|()| read_tracks(&temp).map_err(|e| AudioError::from(e).into()));
+    let _ = std::fs::remove_file(&temp);
+    let decoded = decoded?;
+
+    let length = decoded.iter().map(Vec::len).max().unwrap_or(0);
+    let mut sum = vec![[0.0_f32; 2]; length];
+    for track in &decoded {
+        for (out, sample) in sum.iter_mut().zip(track) {
+            out[0] += sample[0];
+            out[1] += sample[1];
+        }
+    }
+    for sample in &mut sum {
+        *sample = sample.map(|v| v.clamp(-1.0, 1.0));
+    }
+    let mut packets = Vec::new();
+    // Neither the encoder's priming nor the padding of its last frame.
+    let span = 0..length as i64;
+    let mut keep = |p: EncodedPacket<'_>| {
+        if span.contains(&p.pts) {
+            packets.push(Packet {
+                pts: p.pts + origin,
+                dts: p.dts + origin,
+                duration: p.duration,
+                keyframe: p.keyframe,
+                data: p.data.into(),
+            });
+        }
+    };
+    let mut encoder = AacEncoder::new(bitrate)?;
+    encoder.encode(&sum, &mut keep)?;
+    encoder.finish(&mut keep)?;
+    Ok(packets)
 }
 
 /// What the `encode-video` thread reports.
@@ -794,6 +856,85 @@ mod tests {
     use rsmpeg::ffi;
 
     use super::*;
+
+    /// 30 s of a ramp, encoded: every sample differs.
+    fn ramp(sign: f32) -> (AVCodecParameters, Vec<Packet>) {
+        let samples: Vec<[f32; 2]> = (0..48_000 * 30)
+            .map(|i| {
+                let v = sign * ((i % 4800) as f32 / 4800.0 - 0.5);
+                [v, -v]
+            })
+            .collect();
+        let mut encoder = AacEncoder::new(160_000).unwrap();
+        let mut packets = Vec::new();
+        let mut keep = |p: EncodedPacket<'_>| {
+            packets.push(Packet {
+                pts: p.pts,
+                dts: p.dts,
+                duration: p.duration,
+                keyframe: p.keyframe,
+                data: p.data.into(),
+            });
+        };
+        encoder.encode(&samples, &mut keep).unwrap();
+        encoder.finish(&mut keep).unwrap();
+        (encoder.parameters().clone(), packets)
+    }
+
+    #[test]
+    fn mixes_the_audio_tracks_on_their_timeline() {
+        let dir = std::env::temp_dir().join(format!("spool-mix-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let clip = dir.join("clip.mp4");
+        let ((parameters, up), (_, down)) = (ramp(1.0), ramp(-1.0));
+        let time_base = AVRational {
+            num: 1,
+            den: 48_000,
+        };
+        // As a clip cuts them: from a packet on, the priming left out.
+        let track = |packets: &'static [Packet]| mp4::Track {
+            parameters: &parameters,
+            time_base,
+            packets,
+            origin: packets[0].pts,
+        };
+        let (up, down): (&'static [Packet], &'static [Packet]) =
+            (up[5..].to_vec().leak(), down[5..].to_vec().leak());
+        // Root mean square of a mix, decoded.
+        let rms = |tracks: &[mp4::Track<'_>]| {
+            let start = Instant::now();
+            let packets = mix(&clip, tracks, 160_000).unwrap();
+            println!("mix of 30 s: {:?}", start.elapsed());
+            let pts: Vec<i64> = packets.iter().map(|p| p.pts).collect();
+            let expected: Vec<i64> = up.iter().map(|p| p.pts).collect();
+            assert_eq!(pts, expected, "the tracks' timeline, packet for packet");
+            let out = dir.join("mix.mp4");
+            let origin = up[0].pts;
+            mp4::write(
+                &out,
+                &[mp4::Track {
+                    packets: &packets,
+                    origin,
+                    ..tracks[0]
+                }],
+            )
+            .unwrap();
+            let decoded = read_tracks(&out).unwrap().remove(0);
+            let sum: f64 = decoded
+                .iter()
+                .flatten()
+                .map(|v| f64::from(*v).powi(2))
+                .sum();
+            (sum / (decoded.len() * 2) as f64).sqrt()
+        };
+        let both = rms(&[track(up), track(up)]);
+        let opposite = rms(&[track(up), track(down)]);
+        assert!(both > 0.5, "{both}");
+        // A signal and its opposite cancel out: the tracks are aligned.
+        assert!(opposite < both * 0.05, "{opposite} against {both}");
+        assert!(!clip.with_extension("mp4.mix.mp4").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     #[ignore = "needs a GPU with a hardware encoder, an audio output and a desktop session"]

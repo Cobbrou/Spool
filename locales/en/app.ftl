@@ -110,6 +110,7 @@ copy-done = Copied to clipboard
 copy-error = Cannot copy: { $error }
 
 # Audio tracks, by the label spoold gives them in the sidecar.
+track-mix = System audio + microphone
 track-system-audio = System audio
 track-microphone = Microphone
 
