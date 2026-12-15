@@ -52,8 +52,12 @@
   const trackOptions = $derived(item.audio_tracks.map((audio, i) => ({ value: i, label: trackName(audio.label) })));
   const exportOptions = $derived(EXPORT_PRESETS.map((preset) => ({ value: preset, label: t(`export-preset-${preset}`) })));
 
-  // Reset player state when switching clips.
+  // Reset player state only when switching to a different clip (not on favorite/tag/focus refresh).
+  let loadedId: string | null = null;
   $effect(() => {
+    const id = item.id;
+    if (id === loadedId) return;
+    loadedId = id;
     const secs = item.duration_ms / 1000;
     speed = 1;
     track = 0;
@@ -62,6 +66,7 @@
     trimStart = 0;
     trimEnd = secs;
     copied = false;
+    confirmDelete = false;
     newTag = '';
   });
 
