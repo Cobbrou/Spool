@@ -8,10 +8,14 @@
   import Play from '@lucide/svelte/icons/play';
   import Star from '@lucide/svelte/icons/star';
   import Trash2 from '@lucide/svelte/icons/trash-2';
+  import X from '@lucide/svelte/icons/x';
   import { convertFileSrc, invoke } from '@tauri-apps/api/core';
   import { clock } from '../format';
   import { currentLang, t } from '../i18n.svelte';
+  import { copyItem, openItemFolder } from '../lib/actions';
+  import { formatBytes } from '../lib/library';
   import type { Item } from '../types';
+  import TagInput from './TagInput.svelte';
 
   let {
     item,
@@ -20,6 +24,8 @@
     onDelete,
     onCollapse,
     onToast,
+    allTags,
+    onTagsChange,
   }: {
     item: Item | null;
     onOpen: (item: Item) => void;
@@ -27,6 +33,9 @@
     onDelete: (item: Item) => Promise<void>;
     onCollapse: () => void;
     onToast: (text: string, tone?: 'info' | 'success' | 'error') => void;
+    /// Every tag of the library, most used first, for suggestions (LIB-13).
+    allTags: string[];
+    onTagsChange: (item: Item, tags: string[]) => Promise<void>;
   } = $props();
 
   let confirmDelete = $state(false);
@@ -55,22 +64,8 @@
 
   const dateFormatter = $derived(new Intl.DateTimeFormat(currentLang(), { dateStyle: 'medium', timeStyle: 'short' }));
 
-  async function copy(target: Item) {
-    try {
-      await invoke('copy', { path: target.path });
-      onToast(t('copy-done'), 'success');
-    } catch (e) {
-      onToast(t('copy-error', { error: String(e) }), 'error');
-    }
-  }
-
-  async function openFolder(target: Item) {
-    try {
-      await invoke('open_folder', { path: target.path });
-    } catch (e) {
-      onToast(String(e), 'error');
-    }
-  }
+  const copy = (target: Item) => copyItem(target, onToast);
+  const openFolder = (target: Item) => openItemFolder(target, onToast);
 
   async function shareLink(target: Item) {
     sharingLink = true;
@@ -225,14 +220,33 @@
         {/if}
         <dt>{t('player-date')}</dt>
         <dd class="mono">{dateFormatter.format(new Date(item.created_at))}</dd>
-        {#if item.tags.length > 0}
-          <dt>{t('tags-title')}</dt>
-          <dd class="tags">
-            {#each item.tags as tag (tag)}
-              <span class="tag">#{tag}</span>
-            {/each}
-          </dd>
+        {#if item.size_bytes}
+          <dt>{t('player-size')}</dt>
+          <dd class="mono">{formatBytes(item.size_bytes, currentLang())}</dd>
         {/if}
+        <dt>{t('tags-title')}</dt>
+        <dd class="tags">
+          {#each item.tags as tag (tag)}
+            <span class="tag">
+              #{tag}
+              <button
+                class="tag-remove"
+                onclick={() => onTagsChange(item, item.tags.filter((existing) => existing !== tag))}
+                aria-label={t('tags-remove', { tag })}
+                title={t('tags-remove', { tag })}
+              >
+                <X size={12} aria-hidden="true" />
+              </button>
+            </span>
+          {/each}
+          <TagInput
+            suggestions={allTags}
+            exclude={item.tags}
+            placeholder={t('tags-placeholder')}
+            ariaLabel={t('tags-input-label')}
+            onAdd={(tag) => onTagsChange(item, [...item.tags, tag])}
+          />
+        </dd>
         <dt>{t('player-path')}</dt>
         <dd class="mono path">{item.path}</dd>
       </dl>
@@ -347,10 +361,36 @@
   }
 
   .tag {
-    padding: 1px 7px;
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 1px 3px 1px 7px;
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-pill);
     color: var(--text-secondary);
+  }
+
+  .tag-remove {
+    display: grid;
+    place-items: center;
+    width: 16px;
+    height: 16px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-pill);
+    background: transparent;
+    color: var(--text-secondary);
+    cursor: pointer;
+  }
+
+  .tag-remove:hover,
+  .tag-remove:focus-visible {
+    background: var(--bg-elevated-hover);
+    color: var(--text-primary);
+  }
+
+  .tags :global(.tag-input) {
+    flex-basis: 100%;
   }
 
   .empty {

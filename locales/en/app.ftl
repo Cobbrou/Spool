@@ -7,6 +7,7 @@ nav-clips = Clips
 nav-screenshots = Screenshots
 nav-favorites = Favorites
 nav-games = Games
+nav-games-size = Disk space used by every game
 nav-tags = Tags
 nav-settings = Settings
 nav-setup-wizard = Setup wizard
@@ -49,6 +50,34 @@ library-favorite = Favorite
 library-favorite-add = Add to favorites
 library-favorite-remove = Remove from favorites
 library-refresh = Refresh library
+library-selected = { $count ->
+    [one] { $count } item selected
+   *[other] { $count } items selected
+}
+library-select-clear = Clear the selection
+library-tag-selected = Add a tag to the selected items
+library-delete-selected = { $count ->
+    [one] Delete { $count } item
+   *[other] Delete { $count } items
+}
+library-delete-selected-confirm = { $count ->
+    [one] Confirm: delete { $count } item
+   *[other] Confirm: delete { $count } items
+}
+library-deleted = { $count ->
+    [one] { $count } item deleted
+   *[other] { $count } items deleted
+}
+library-delete-failed = { $count ->
+    [one] { $count } item could not be deleted: { $error }
+   *[other] { $count } items could not be deleted: { $error }
+}
+library-layout = Layout
+library-layout-grid = Grid
+library-layout-list = List
+library-day-today = Today
+library-day-yesterday = Yesterday
+library-menu = Actions for { $name }
 
 # Player & inspector
 player-back = Back to library
@@ -57,17 +86,23 @@ player-audio = Audio track
 player-open-folder = Open folder
 player-details = Details
 player-resolution = Resolution
+player-size = Size
 player-fps = Frame rate
 player-codec = Codec
 player-duration = Duration
 player-date = Captured
 player-path = File
-player-shortcuts = Space: play/pause · ←/→: seek 5s · I/O: trim marks · F: favorite · Esc: back
+player-shortcuts = Space: play/pause · J/K/L: shuttle · ,/.: previous/next frame · ←/→: seek 5s · I/O: trim marks · R: loop selection · M: mute · [/] or PgUp/PgDn: previous/next clip · F: favorite · Esc: back
+player-prev = Previous clip
+player-next = Next clip
+player-loop = Loop selection
+player-reverse = Reverse { $rate }×
 
 # Tags (LIB-06)
 tags-title = Tags
 tags-placeholder = Add a tag…
 tags-add = Add
+tags-input-label = Add a tag
 tags-remove = Remove tag { $tag }
 tags-empty = No tags yet
 tags-error = Cannot update tags: { $error }
@@ -89,6 +124,8 @@ trim-saving = Saving…
 trim-saved = Trim saved as a new clip
 trim-hint = Starts on the keyframe at or before the start mark (up to 1 s earlier). Original clip is kept untouched.
 trim-error = Cannot trim: { $error }
+trim-handle-start = Selection start
+trim-handle-end = Selection end
 trim-range = Selection: { $start } – { $end } ({ $length })
 
 # Exports (EDT-03, EDT-04): the clip re-encoded on the GPU to fit Discord's upload limits.

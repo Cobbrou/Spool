@@ -43,6 +43,8 @@
   let view = $state<View>('library');
   // The item shown in the inspector; the newest one when none was picked.
   let selectedId = $state<string | null>(null);
+  // Every selected item (LIB-13); batch actions apply when there are several.
+  let selection = $state<string[]>([]);
   let inspectorOpen = $state(true);
   let syncSummary = $state<QueueSummary | null>(null);
 
@@ -98,6 +100,7 @@
   const favoriteCount = $derived(items.filter((i) => i.favorite).length);
   const games = $derived(countGames(items));
   const tags = $derived(countTags(items));
+  const allTags = $derived(tags.map((tag) => tag.name));
   const filteredItems = $derived(
     filterAndSort(items, {
       kind,
@@ -108,6 +111,8 @@
       sort,
     }),
   );
+  // Where the open item sits in the visible library, for Prev / Next in the player (EDT-12).
+  const openIndex = $derived(open ? filteredItems.findIndex((i) => i.id === open?.id) : -1);
   const selected = $derived(
     filteredItems.find((i) => i.id === selectedId) ??
       filteredItems.reduce<Item | null>(
@@ -216,10 +221,63 @@
     }
   }
 
+  async function handleSetTags(item: Item, next: string[]) {
+    try {
+      replaceItem(await invoke<Item>('set_tags', { path: item.path, tags: next }));
+    } catch (e) {
+      pushToast(t('tags-error', { error: String(e) }), 'error');
+    }
+  }
+
+  // Batch actions (LIB-13): one call per item, as the single-item commands;
+  // the first error stops favorites and tags, a delete goes on with the
+  // others; what was done stays done.
+  async function handleBatchFavorite(targets: Item[], favorite: boolean) {
+    try {
+      for (const item of targets.filter((i) => i.favorite !== favorite)) {
+        replaceItem(await invoke<Item>('toggle_favorite', { path: item.path }));
+      }
+    } catch (e) {
+      pushToast(t('favorite-error', { error: String(e) }), 'error');
+    }
+  }
+
+  async function handleBatchTag(targets: Item[], tag: string) {
+    const lower = tag.toLowerCase();
+    try {
+      for (const item of targets.filter((i) => !i.tags.some((existing) => existing.toLowerCase() === lower))) {
+        replaceItem(await invoke<Item>('set_tags', { path: item.path, tags: [...item.tags, tag] }));
+      }
+    } catch (e) {
+      pushToast(t('tags-error', { error: String(e) }), 'error');
+    }
+  }
+
+  async function handleBatchDelete(targets: Item[]) {
+    if (targets.length === 1) return handleDeleteItem(targets[0]);
+    const deleted = new Set<string>();
+    let failure: string | null = null;
+    for (const item of targets) {
+      try {
+        await invoke('delete_clip', { path: item.path });
+        deleted.add(item.id);
+      } catch (e) {
+        failure = String(e);
+      }
+    }
+    items = items.filter((existing) => !deleted.has(existing.id));
+    selection = selection.filter((id) => !deleted.has(id));
+    if (deleted.size > 0) pushToast(t('library-deleted', { count: deleted.size }), 'success');
+    if (failure !== null) {
+      pushToast(t('library-delete-failed', { count: targets.length - deleted.size, error: failure }), 'error');
+    }
+  }
+
   async function handleDeleteItem(item: Item) {
     try {
       await invoke('delete_clip', { path: item.path });
       items = items.filter((existing) => existing.id !== item.id);
+      selection = selection.filter((id) => id !== item.id);
       if (open?.id === item.id) open = null;
       pushToast(t('clip-deleted'), 'success');
     } catch (e) {
@@ -350,6 +408,10 @@
           open = trim;
         }}
         onToast={pushToast}
+        onPrev={openIndex > 0 ? () => (open = filteredItems[openIndex - 1]) : null}
+        onNext={openIndex >= 0 && openIndex < filteredItems.length - 1
+          ? () => (open = filteredItems[openIndex + 1])
+          : null}
       />
     {:else}
       <Sidebar
@@ -425,8 +487,17 @@
             onSortChange={(v) => (sort = v)}
             onClearFilters={clearFilters}
             onRefresh={loadClips}
-            onSelectItem={(item) => (selectedId = item.id)}
+            {selection}
+            {allTags}
+            onSelectionChange={(ids, focusId) => {
+              selection = ids;
+              selectedId = focusId;
+            }}
             onOpenItem={(item) => (open = item)}
+            onBatchFavorite={handleBatchFavorite}
+            onBatchTag={handleBatchTag}
+            onBatchDelete={handleBatchDelete}
+            onToast={pushToast}
             onToggleFavorite={handleToggleFavorite}
             onSelectTag={(tag) => (selectedTag = tag)}
             onShowInspector={() => (inspectorOpen = true)}
@@ -437,6 +508,8 @@
               onOpen={(item) => (open = item)}
               onToggleFavorite={handleToggleFavorite}
               onDelete={handleDeleteItem}
+              {allTags}
+              onTagsChange={handleSetTags}
               onCollapse={() => (inspectorOpen = false)}
               onToast={pushToast}
             />

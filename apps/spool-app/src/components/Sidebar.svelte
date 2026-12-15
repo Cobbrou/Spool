@@ -8,8 +8,9 @@
   import Settings from '@lucide/svelte/icons/settings';
   import Star from '@lucide/svelte/icons/star';
   import { convertFileSrc } from '@tauri-apps/api/core';
-  import { t } from '../i18n.svelte';
+  import { currentLang, t } from '../i18n.svelte';
   import type { FacetCount } from '../lib/filter';
+  import { formatBytes } from '../lib/library';
   import type { DaemonInfo, FilterKind, GameArtworkInfo, QueueSummary } from '../types';
 
   type View = 'library' | 'settings';
@@ -74,6 +75,8 @@
           : t('daemon-online'),
   );
   const pending = $derived((syncSummary?.queued ?? 0) + (syncSummary?.uploading ?? 0));
+  // Disk usage per game (LIB-13), and in all.
+  const gamesBytes = $derived(games.reduce((sum, game) => sum + (game.bytes ?? 0), 0));
 </script>
 
 <aside class="sidebar" aria-label={t('nav-library')}>
@@ -110,7 +113,12 @@
 
     {#if games.length > 0}
       <div class="nav-group">
-        <span class="group-label label-caps">{t('nav-games')}</span>
+        <span class="group-label label-caps games-label">
+          <span>{t('nav-games')}</span>
+          {#if gamesBytes > 0}
+            <span class="games-total mono" title={t('nav-games-size')}>{formatBytes(gamesBytes, currentLang())}</span>
+          {/if}
+        </span>
         {#each games as game (game.name)}
           {@const art = gameArtwork[game.name]}
           {@const active = view === 'library' && selectedGame?.toLowerCase() === game.name.toLowerCase()}
@@ -128,7 +136,12 @@
               {/if}
               <span>{game.name}</span>
             </span>
-            <span class="count mono">{game.count}</span>
+            <span class="game-stats mono">
+              <span class="count">{game.count}</span>
+              {#if game.bytes}
+                <span class="size">{formatBytes(game.bytes, currentLang())}</span>
+              {/if}
+            </span>
           </button>
         {/each}
       </div>
@@ -226,6 +239,30 @@
 
   .group-label {
     padding: 4px 8px 6px;
+  }
+
+  .games-label {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .games-total {
+    text-transform: none;
+    letter-spacing: 0;
+  }
+
+  .game-stats {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    flex-shrink: 0;
+    line-height: 1.25;
+  }
+
+  .game-stats .size {
+    font-size: 10px;
+    color: var(--text-secondary);
   }
 
   .nav-item {

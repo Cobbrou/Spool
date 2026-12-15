@@ -1,18 +1,29 @@
 <script lang="ts">
   import ArrowLeft from '@lucide/svelte/icons/arrow-left';
+  import ChevronLeft from '@lucide/svelte/icons/chevron-left';
+  import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import Link2 from '@lucide/svelte/icons/link-2';
+  import Repeat from '@lucide/svelte/icons/repeat';
   import Star from '@lucide/svelte/icons/star';
   import X from '@lucide/svelte/icons/x';
   import { convertFileSrc, invoke } from '@tauri-apps/api/core';
   import { clock } from '../format';
   import { currentLang, t, trackName } from '../i18n.svelte';
+  import { clampTrim, frameDuration, nextShuttle, parseVolume, pointerToSec, stepFrame, timecode } from '../lib/player';
   import type { Item } from '../types';
   import Dropdown from './Dropdown.svelte';
 
   // Chromium's AudioTrackList, behind --enable-blink-features=AudioVideoTracks.
   type Tracks = { length: number; [i: number]: { enabled: boolean } };
 
-  const SPEEDS = [0.25, 0.5, 1, 1.5, 2];
+  const SPEEDS = [0.25, 0.5, 1, 1.5, 2, 4];
+  // Volume and mute follow the user across clips and restarts (EDT-12); local only.
+  const VOLUME_KEY = 'spool.player.volume';
+  const MUTED_KEY = 'spool.player.muted';
+  // Reverse shuttle (J): HTML video cannot play backwards, so it stays paused and
+  // seeks back at the shuttle rate on a timer, skipping a tick while a seek is
+  // still decoding. Frames are dropped rather than the rate slowed down.
+  const REVERSE_TICK_MS = 50;
   // spool_export::Preset names (EDT-04).
   const EXPORT_PRESETS = ['discord', 'discord-nitro-basic', 'discord-nitro'];
 
@@ -23,6 +34,8 @@
     onItemDeleted,
     onTrimCreated,
     onToast,
+    onPrev = null,
+    onNext = null,
   }: {
     item: Item;
     onBack: () => void;
@@ -30,6 +43,9 @@
     onItemDeleted: (item: Item) => Promise<void>;
     onTrimCreated: (trim: Item) => void;
     onToast: (text: string, tone?: 'info' | 'success' | 'error') => void;
+    /** The previous / next item of the library as filtered and sorted; null at either end. */
+    onPrev?: (() => void) | null;
+    onNext?: (() => void) | null;
   } = $props();
 
   let video = $state<HTMLVideoElement>();
@@ -54,6 +70,19 @@
   let notes = $state('');
   let savingDetails = $state(false);
   let deleteTimer: ReturnType<typeof setTimeout> | null = null;
+  let volume = $state(parseVolume(localStorage.getItem(VOLUME_KEY)));
+  let muted = $state(localStorage.getItem(MUTED_KEY) === 'true');
+  let loop = $state(false);
+  // Speed of the reverse shuttle (J), 0 when not reversing.
+  let reverseRate = $state(0);
+  let reverseTimer: ReturnType<typeof setInterval> | null = null;
+  // What a pointer pressed on the timeline drags: a trim handle or the playhead.
+  let drag: 'in' | 'out' | 'seek' | null = null;
+
+  $effect(() => {
+    localStorage.setItem(VOLUME_KEY, String(volume));
+    localStorage.setItem(MUTED_KEY, String(muted));
+  });
 
   const speedOptions = SPEEDS.map((s) => ({ value: s, label: `${s}×` }));
   const trackOptions = $derived(item.audio_tracks.map((audio, i) => ({ value: i, label: trackName(audio.label) })));
@@ -70,6 +99,7 @@
       deleteTimer = null;
     }
     const secs = item.duration_ms / 1000;
+    stopReverse();
     speed = 1;
     track = 0;
     durationSec = secs;
@@ -89,6 +119,22 @@
       clearTimeout(deleteTimer);
       deleteTimer = null;
     }
+    stopReverse();
+  });
+
+  // Loop selection: checked every animation frame rather than on `timeupdate`
+  // (about 4 per second), so playback turns around close to the Out mark.
+  $effect(() => {
+    const v = video;
+    if (!loop || !v) return;
+    let raf = requestAnimationFrame(function tick() {
+      if (trimValid && (!v.paused || v.ended) && v.currentTime >= trimEnd) {
+        v.currentTime = trimStart;
+        if (v.paused) void v.play();
+      }
+      raf = requestAnimationFrame(tick);
+    });
+    return () => cancelAnimationFrame(raf);
   });
 
   const maxSec = $derived(Math.max(durationSec, item.duration_ms / 1000, 0.1));
@@ -96,6 +142,91 @@
   const endPct = $derived(Math.min(100, Math.max(startPct, (trimEnd / maxSec) * 100)));
   const playheadPct = $derived(Math.min(100, Math.max(0, (currentSec / maxSec) * 100)));
   const trimValid = $derived(trimEnd - trimStart >= 0.2);
+  const fps = $derived(item.video?.fps);
+
+  function seek(sec: number) {
+    stopReverse();
+    if (video) video.currentTime = sec;
+  }
+
+  function setTrim(which: 'in' | 'out', sec: number) {
+    const v = clampTrim(which, sec, trimStart, trimEnd, maxSec);
+    if (which === 'in') trimStart = v;
+    else trimEnd = v;
+    seek(v);
+  }
+
+  function stopReverse() {
+    if (reverseTimer) clearInterval(reverseTimer);
+    reverseTimer = null;
+    reverseRate = 0;
+  }
+
+  /** Plays at a signed shuttle `rate`: forward through playbackRate, backwards by seeking, 0 pauses. */
+  function shuttle(rate: number) {
+    const v = video;
+    if (!v) return;
+    stopReverse();
+    if (rate > 0) {
+      speed = rate;
+      void v.play();
+      return;
+    }
+    v.pause();
+    if (rate === 0) return;
+    reverseRate = -rate;
+    const fromSec = v.currentTime;
+    const fromMs = performance.now();
+    reverseTimer = setInterval(() => {
+      if (v.seeking) return;
+      const at = fromSec - ((performance.now() - fromMs) / 1000) * reverseRate;
+      v.currentTime = Math.max(0, at);
+      if (at <= 0) stopReverse();
+    }, REVERSE_TICK_MS);
+  }
+
+  function shuttleRate(): number {
+    if (reverseRate) return -reverseRate;
+    return !video || video.paused ? 0 : video.playbackRate;
+  }
+
+  function step(dir: 1 | -1) {
+    if (!video) return;
+    shuttle(0);
+    video.currentTime = stepFrame(video.currentTime, dir, fps, maxSec);
+  }
+
+  function timelineSec(e: PointerEvent): number {
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    return pointerToSec(e.clientX, rect.left, rect.width, maxSec);
+  }
+
+  function dragTo(sec: number) {
+    if (drag === 'seek') seek(sec);
+    else if (drag) setTrim(drag, sec);
+  }
+
+  function handleTimelineDown(e: PointerEvent) {
+    if (e.button !== 0) return;
+    const handle = (e.target as HTMLElement).dataset.handle;
+    drag = handle === 'in' || handle === 'out' ? handle : 'seek';
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    dragTo(timelineSec(e));
+  }
+
+  // Slider keys of a trim handle: arrows by one frame, Shift+arrows by 1 s, Home / End.
+  function handleTrimKey(e: KeyboardEvent, which: 'in' | 'out') {
+    const at = which === 'in' ? trimStart : trimEnd;
+    const by = e.shiftKey ? 1 : frameDuration(fps);
+    let to: number;
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') to = at - by;
+    else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') to = at + by;
+    else if (e.key === 'Home') to = 0;
+    else if (e.key === 'End') to = maxSec;
+    else return;
+    e.preventDefault();
+    setTrim(which, to);
+  }
 
   function formatDate(at: string) {
     return new Date(at).toLocaleString(currentLang(), { dateStyle: 'medium', timeStyle: 'short' });
@@ -252,34 +383,56 @@
   }
 
   function handleKeydown(e: KeyboardEvent) {
+    // Already handled by a control (a trim handle, a dropdown).
+    if (e.defaultPrevented) return;
     if (e.ctrlKey || e.altKey || e.metaKey) return;
     const target = e.target as HTMLElement | null;
     const tag = target?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return;
+    const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
 
-    if (e.key === 'Escape') {
+    if (key === 'Escape') {
       onBack();
-    } else if (e.key === 'f' || e.key === 'F') {
+    } else if (key === 'f') {
       e.preventDefault();
       handleToggleFavorite();
+    } else if (key === '[' || key === 'PageUp' || key === ']' || key === 'PageDown') {
+      e.preventDefault();
+      (key === '[' || key === 'PageUp' ? onPrev : onNext)?.();
     } else if (item.kind !== 'screenshot' && video) {
-      if (e.key === ' ') {
+      if (key === ' ') {
         if (tag === 'BUTTON' || tag === 'VIDEO') return;
         e.preventDefault();
-        if (video.paused) void video.play();
+        if (reverseRate) stopReverse();
+        else if (video.paused) void video.play();
         else video.pause();
-      } else if (e.key === 'ArrowLeft') {
+      } else if (key === ',' || key === '.') {
+        e.preventDefault();
+        step(key === '.' ? 1 : -1);
+      } else if (key === 'j' || key === 'l') {
+        e.preventDefault();
+        shuttle(nextShuttle(shuttleRate(), key === 'l' ? 'L' : 'J'));
+      } else if (key === 'k') {
+        e.preventDefault();
+        shuttle(0);
+      } else if (key === 'm') {
+        e.preventDefault();
+        muted = !muted;
+      } else if (key === 'r') {
+        e.preventDefault();
+        loop = !loop;
+      } else if (key === 'ArrowLeft') {
         if (tag === 'VIDEO') return;
         e.preventDefault();
-        video.currentTime = Math.max(0, video.currentTime - 5);
-      } else if (e.key === 'ArrowRight') {
+        seek(Math.max(0, video.currentTime - 5));
+      } else if (key === 'ArrowRight') {
         if (tag === 'VIDEO') return;
         e.preventDefault();
-        video.currentTime = Math.min(maxSec, video.currentTime + 5);
-      } else if (e.key === 'i' || e.key === 'I') {
+        seek(Math.min(maxSec, video.currentTime + 5));
+      } else if (key === 'i') {
         e.preventDefault();
         trimStart = Math.min(video.currentTime, trimEnd);
-      } else if (e.key === 'o' || e.key === 'O') {
+      } else if (key === 'o') {
         e.preventDefault();
         trimEnd = Math.max(video.currentTime, trimStart);
       }
@@ -293,6 +446,14 @@
   <header class="player-header">
     <div class="header-left">
       <button class="btn btn-ghost" onclick={onBack}><ArrowLeft aria-hidden="true" />{t('player-back')}</button>
+      <div class="step-btns">
+        <button class="btn btn-ghost btn-icon" disabled={!onPrev} onclick={() => onPrev?.()} aria-label={t('player-prev')} title={t('player-prev')}>
+          <ChevronLeft aria-hidden="true" />
+        </button>
+        <button class="btn btn-ghost btn-icon" disabled={!onNext} onclick={() => onNext?.()} aria-label={t('player-next')} title={t('player-next')}>
+          <ChevronRight aria-hidden="true" />
+        </button>
+      </div>
       <div class="title-block">
         <h1 class="clip-title">{item.title ?? item.game.name}</h1>
         <span class="clip-date mono">{formatDate(item.created_at)}</span>
@@ -346,6 +507,8 @@
           <video
             bind:this={video}
             bind:playbackRate={speed}
+            bind:volume
+            bind:muted
             src={convertFileSrc(item.path)}
             controls
             autoplay
@@ -361,6 +524,7 @@
             ontimeupdate={() => {
               if (video) currentSec = video.currentTime;
             }}
+            onplay={stopReverse}
           ></video>
         {/if}
       </div>
@@ -372,14 +536,28 @@
               <strong>{t('trim-title')}</strong>
               <span class="trim-readout mono">
                 {t('trim-range', {
-                  start: clock(trimStart * 1000),
-                  end: clock(trimEnd * 1000),
-                  length: clock(Math.max(0, trimEnd - trimStart) * 1000),
+                  start: timecode(trimStart),
+                  end: timecode(trimEnd),
+                  length: timecode(trimEnd - trimStart),
                 })}
               </span>
             </div>
 
             <div class="playback-controls">
+              {#if reverseRate}
+                <span class="inline-control mono">{t('player-reverse', { rate: reverseRate })}</span>
+              {/if}
+              <button
+                class="btn btn-sm"
+                class:loop-active={loop}
+                aria-pressed={loop}
+                onclick={() => (loop = !loop)}
+                title={t('player-loop')}
+              >
+                <Repeat aria-hidden="true" />
+                <kbd class="mono">R</kbd>
+                {t('player-loop')}
+              </button>
               <span class="inline-control">
                 <span>{t('player-speed')}</span>
                 <Dropdown mono bind:value={speed} options={speedOptions} ariaLabel={t('player-speed')} />
@@ -394,14 +572,42 @@
             </div>
           </div>
 
-          <!-- Visual timeline bar showing the selected trim range + playhead -->
-          <div class="timeline-track" aria-hidden="true">
+          <!-- Timeline: press or drag to seek, drag the In / Out handles to trim (EDT-12).
+               Keyboard users seek with the player keys and move the handles, which are sliders. -->
+          <!-- svelte-ignore a11y_no_static_element_interactions -->
+          <div
+            class="timeline-track"
+            onpointerdown={handleTimelineDown}
+            onpointermove={(e) => {
+              if (drag) dragTo(timelineSec(e));
+            }}
+            onpointerup={() => (drag = null)}
+            onpointercancel={() => (drag = null)}
+          >
             <div class="timeline-selection" style={`left:${startPct}%;width:${Math.max(0, endPct - startPct)}%`}></div>
-            <div class="timeline-playhead" style={`left:${playheadPct}%`}></div>
             {#each item.markers_ms ?? [] as ms, i (i)}
               <div class="timeline-marker" style={`left:${Math.min(100, (ms / 1000 / maxSec) * 100)}%`}></div>
             {/each}
+            <div class="timeline-playhead" style={`left:${playheadPct}%`}></div>
+            {@render trimHandle('in', trimStart, startPct, t('trim-handle-start'))}
+            {@render trimHandle('out', trimEnd, endPct, t('trim-handle-end'))}
           </div>
+
+          {#snippet trimHandle(which: 'in' | 'out', sec: number, pct: number, label: string)}
+            <div
+              class="trim-handle"
+              data-handle={which}
+              style={`left:${pct}%`}
+              role="slider"
+              tabindex="0"
+              aria-label={label}
+              aria-valuemin={0}
+              aria-valuemax={Math.round(maxSec * 1000) / 1000}
+              aria-valuenow={Math.round(sec * 1000) / 1000}
+              aria-valuetext={timecode(sec)}
+              onkeydown={(e) => handleTrimKey(e, which)}
+            ></div>
+          {/snippet}
 
           {#if item.markers_ms?.length}
             <div class="marker-list">
@@ -417,39 +623,6 @@
               {/each}
             </div>
           {/if}
-
-          <div class="range-inputs">
-            <label class="range-label">
-              <span>{t('trim-start')} <span class="mono">{clock(trimStart * 1000)}</span></span>
-              <input
-                type="range"
-                min="0"
-                max={maxSec}
-                step="0.1"
-                value={trimStart}
-                oninput={(e) => {
-                  const v = Number(e.currentTarget.value);
-                  trimStart = Math.min(v, trimEnd);
-                  if (video) video.currentTime = trimStart;
-                }}
-              />
-            </label>
-            <label class="range-label">
-              <span>{t('trim-end')} <span class="mono">{clock(trimEnd * 1000)}</span></span>
-              <input
-                type="range"
-                min="0"
-                max={maxSec}
-                step="0.1"
-                value={trimEnd}
-                oninput={(e) => {
-                  const v = Number(e.currentTarget.value);
-                  trimEnd = Math.max(v, trimStart);
-                  if (video) video.currentTime = trimEnd;
-                }}
-              />
-            </label>
-          </div>
 
           <div class="trim-actions">
             <div class="trim-btns">
@@ -760,11 +933,13 @@
 
   .timeline-track {
     position: relative;
-    height: 10px;
-    border-radius: var(--radius-pill);
-    background: var(--bg-elevated);
+    height: 28px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-canvas);
     border: 1px solid var(--border-subtle);
-    overflow: hidden;
+    cursor: pointer;
+    touch-action: none;
+    user-select: none;
   }
 
   .timeline-selection {
@@ -772,7 +947,49 @@
     top: 0;
     bottom: 0;
     background: var(--accent);
-    opacity: 0.72;
+    opacity: 0.28;
+  }
+
+  /* A trim handle: a 4px bar with a wider invisible grab area. */
+  .trim-handle {
+    position: absolute;
+    top: -3px;
+    bottom: -3px;
+    width: 14px;
+    transform: translateX(-7px);
+    cursor: ew-resize;
+  }
+
+  .trim-handle::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 5px;
+    width: 4px;
+    border-radius: 2px;
+    background: var(--accent);
+  }
+
+  .trim-handle:focus-visible {
+    outline: none;
+  }
+
+  .trim-handle:focus-visible::before {
+    box-shadow: 0 0 0 2px var(--text-primary);
+  }
+
+  .loop-active {
+    border-color: var(--accent);
+  }
+
+  .loop-active :global(svg) {
+    color: var(--accent);
+  }
+
+  .step-btns {
+    display: flex;
+    gap: 2px;
   }
 
   .timeline-playhead {
@@ -780,6 +997,7 @@
     top: 0;
     bottom: 0;
     width: 2px;
+    pointer-events: none;
     background: var(--text-primary);
     transform: translateX(-1px);
   }
@@ -799,26 +1017,6 @@
     align-items: center;
     gap: 4px;
     color: var(--text-secondary);
-  }
-
-  .range-inputs {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 12px;
-  }
-
-  .range-label {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    font-size: 12px;
-    color: var(--text-secondary);
-    font-variant-numeric: tabular-nums;
-  }
-
-  .range-label input[type='range'] {
-    width: 100%;
-    accent-color: var(--accent);
   }
 
   .trim-actions {

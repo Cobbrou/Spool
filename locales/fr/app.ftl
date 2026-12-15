@@ -7,6 +7,7 @@ nav-clips = Clips
 nav-screenshots = Captures d'écran
 nav-favorites = Favoris
 nav-games = Jeux
+nav-games-size = Espace disque occupé par tous les jeux
 nav-tags = Tags
 nav-settings = Paramètres
 nav-setup-wizard = Assistant de configuration
@@ -49,6 +50,34 @@ library-favorite = Favori
 library-favorite-add = Ajouter aux favoris
 library-favorite-remove = Retirer des favoris
 library-refresh = Actualiser la bibliothèque
+library-selected = { $count ->
+    [one] { $count } élément sélectionné
+   *[other] { $count } éléments sélectionnés
+}
+library-select-clear = Effacer la sélection
+library-tag-selected = Ajouter un tag aux éléments sélectionnés
+library-delete-selected = { $count ->
+    [one] Supprimer { $count } élément
+   *[other] Supprimer { $count } éléments
+}
+library-delete-selected-confirm = { $count ->
+    [one] Confirmer : supprimer { $count } élément
+   *[other] Confirmer : supprimer { $count } éléments
+}
+library-deleted = { $count ->
+    [one] { $count } élément supprimé
+   *[other] { $count } éléments supprimés
+}
+library-delete-failed = { $count ->
+    [one] { $count } élément n'a pas pu être supprimé : { $error }
+   *[other] { $count } éléments n'ont pas pu être supprimés : { $error }
+}
+library-layout = Disposition
+library-layout-grid = Grille
+library-layout-list = Liste
+library-day-today = Aujourd'hui
+library-day-yesterday = Hier
+library-menu = Actions pour { $name }
 
 # Lecteur et inspecteur
 player-back = Retour à la bibliothèque
@@ -57,17 +86,23 @@ player-audio = Piste audio
 player-open-folder = Ouvrir le dossier
 player-details = Détails
 player-resolution = Résolution
+player-size = Taille
 player-fps = Images/s
 player-codec = Codec
 player-duration = Durée
 player-date = Capturé le
 player-path = Fichier
-player-shortcuts = Espace : lecture/pause · ←/→ : ±5 s · I/O : bornes de découpe · F : favori · Échap : retour
+player-shortcuts = Espace : lecture/pause · J/K/L : navette · ,/. : image précédente/suivante · ←/→ : ±5 s · I/O : bornes de découpe · R : boucle sur la sélection · M : muet · [/] ou PgPréc/PgSuiv : clip précédent/suivant · F : favori · Échap : retour
+player-prev = Clip précédent
+player-next = Clip suivant
+player-loop = Boucler la sélection
+player-reverse = Arrière { $rate }×
 
 # Tags (LIB-06)
 tags-title = Tags
 tags-placeholder = Ajouter un tag…
 tags-add = Ajouter
+tags-input-label = Ajouter un tag
 tags-remove = Retirer le tag { $tag }
 tags-empty = Aucun tag
 tags-error = Impossible de modifier les tags : { $error }
@@ -89,6 +124,8 @@ trim-saving = Enregistrement…
 trim-saved = Extrait enregistré comme nouveau clip
 trim-hint = Commence sur l'image clé au début ou juste avant (jusqu'à 1 s plus tôt). Le clip d'origine est conservé.
 trim-error = Impossible de couper : { $error }
+trim-handle-start = Début de la sélection
+trim-handle-end = Fin de la sélection
 trim-range = Sélection : { $start } – { $end } ({ $length })
 
 # Exports (EDT-03, EDT-04) : le clip réencodé sur le GPU pour tenir dans les limites d'envoi de Discord.

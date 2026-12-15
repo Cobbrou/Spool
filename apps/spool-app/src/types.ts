@@ -3,6 +3,8 @@ export type MediaKind = 'clip' | 'screenshot';
 export type Item = {
   path: string;
   thumbnail: string | null;
+  /// Size of the file in bytes (LIB-13).
+  size_bytes?: number;
   id: string;
   kind?: MediaKind;
   created_at: string;

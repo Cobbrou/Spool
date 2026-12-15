@@ -12,6 +12,8 @@ export type LibraryFilter = {
 export type FacetCount = {
   name: string;
   count: number;
+  /// Total size of the files, for games (LIB-13).
+  bytes?: number;
 };
 
 const parsedCreatedAt = new WeakMap<Item, number>();
@@ -75,16 +77,17 @@ export function filterAndSort(items: Item[], filter: LibraryFilter): Item[] {
   return sorted;
 }
 
-/** Aggregates unique game names with counts, sorted by count desc then name. */
+/** Aggregates unique game names with counts and file sizes, sorted by count desc then name. */
 export function countGames(items: Item[]): FacetCount[] {
-  const map = new Map<string, { name: string; count: number }>();
+  const map = new Map<string, { name: string; count: number; bytes: number }>();
   for (const item of items) {
     const key = item.game.name.toLowerCase();
     const existing = map.get(key);
     if (existing) {
       existing.count += 1;
+      existing.bytes += item.size_bytes ?? 0;
     } else {
-      map.set(key, { name: item.game.name, count: 1 });
+      map.set(key, { name: item.game.name, count: 1, bytes: item.size_bytes ?? 0 });
     }
   }
   return Array.from(map.values()).sort(

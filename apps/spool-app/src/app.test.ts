@@ -152,8 +152,8 @@ test('countGames and countTags aggregate case-insensitively', () => {
   ];
 
   expect(countGames(items)).toEqual([
-    { name: 'Valorant', count: 2 },
-    { name: 'Apex Legends', count: 1 },
+    { name: 'Valorant', count: 2, bytes: 0 },
+    { name: 'Apex Legends', count: 1, bytes: 0 },
   ]);
   expect(countTags(items)).toEqual([
     { name: 'Ace', count: 2 },

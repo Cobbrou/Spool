@@ -38,6 +38,8 @@ struct Item {
     path: PathBuf,
     /// Its thumbnail, once spoold has made it.
     thumbnail: Option<PathBuf>,
+    /// Size of its file, for the disk usage per game (LIB-13); 0 if unreadable.
+    size_bytes: u64,
     #[serde(flatten)]
     sidecar: Sidecar,
 }
@@ -130,6 +132,7 @@ fn clips(app: AppHandle, readable: State<'_, Readable>) -> Result<Vec<Item>, Str
             });
             Item {
                 thumbnail,
+                size_bytes: file_size(&clip.path),
                 path: clip.path,
                 sidecar: clip.sidecar,
             }
@@ -137,8 +140,14 @@ fn clips(app: AppHandle, readable: State<'_, Readable>) -> Result<Vec<Item>, Str
         .collect())
 }
 
+/// The size of the file at `path`, 0 when it cannot be read.
+fn file_size(path: &Path) -> u64 {
+    std::fs::metadata(path).map_or(0, |m| m.len())
+}
+
 fn item(clip: Clip, thumbnails: Option<&Path>) -> Item {
     Item {
+        size_bytes: file_size(&clip.path),
         thumbnail: thumbnails
             .map(|dir| thumbnail_path(dir, &clip.sidecar.id))
             .filter(|path| path.exists()),
