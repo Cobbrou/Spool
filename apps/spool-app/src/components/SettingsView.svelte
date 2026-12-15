@@ -520,6 +520,30 @@
             </div>
           {/if}
 
+          <label class="toggle-row">
+            <input type="checkbox" bind:checked={draft.api.enabled} />
+            <div>
+              <span>{t('field-api-enabled')}</span>
+              <p class="hint">{t('field-api-enabled-hint')}</p>
+            </div>
+          </label>
+
+          {#if draft.api.enabled}
+            <div class="field-row">
+              <label for="api-port">{t('field-api-port')}</label>
+              <input
+                id="api-port"
+                class="input num-input"
+                type="number"
+                min="1024"
+                max="65535"
+                step="1"
+                bind:value={draft.api.port}
+              />
+            </div>
+            <p class="hint mono">http://127.0.0.1:{draft.api.port}/v1/status</p>
+          {/if}
+
           <div class="field-row">
             <label for="discord-webhook">{t('field-discord-webhook')}</label>
             <input

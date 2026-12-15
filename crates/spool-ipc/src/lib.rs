@@ -20,6 +20,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tracing::warn;
 
+pub mod http;
+
 /// Bumped on any change an older peer cannot read.
 pub const PROTOCOL: u32 = 7;
 
@@ -44,6 +46,13 @@ pub enum Request {
     StartRecording,
     /// Stops the active manual recording (BUF-05).
     StopRecording,
+    /// Marks the current moment in the buffer / active recording (BUF-07).
+    Mark,
+    /// Toggles or sets microphone mute (AUD-05).
+    ToggleMicMute {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        muted: Option<bool>,
+    },
     GetStatus,
     /// Checks GitHub for a newer Spool now (UX-14).
     CheckUpdate,
@@ -78,6 +87,12 @@ pub enum Response {
     RecordingStopped {
         path: PathBuf,
         duration_ms: u64,
+    },
+    /// Current moment was marked (BUF-07).
+    Marked,
+    /// Microphone mute state changed (AUD-05).
+    MicMuted {
+        muted: bool,
     },
     Status(Status),
     UpdateAvailable {

@@ -254,6 +254,10 @@ fn run(args: &[&str]) -> anyhow::Result<()> {
         }
         Response::UpToDate { version } => println!("Spool {version} is up to date"),
         Response::ConfigReloaded => println!("Configuration reloaded"),
+        Response::Marked => println!("Moment marked"),
+        Response::MicMuted { muted } => {
+            println!("Microphone {}", if muted { "muted" } else { "unmuted" });
+        }
         Response::Error { message } => bail!("{message}"),
         Response::Hello { .. } | Response::HotkeysPaused { .. } => {
             bail!("spoold answered out of turn")

@@ -75,6 +75,8 @@ pub enum ConfigError {
         field: &'static str,
         value: f32,
     },
+    #[error("{path}: api.port is {value}, it must be between 1024 and 65535")]
+    InvalidApiPort { path: PathBuf, value: u16 },
     #[error("cannot change {path}: {source}")]
     Edit {
         path: PathBuf,
@@ -95,6 +97,7 @@ pub struct Config {
     pub retention: Retention,
     pub feedback: Feedback,
     pub discord: Discord,
+    pub api: Api,
     pub startup: Startup,
     pub updates: Updates,
     pub logs: Logs,
@@ -528,6 +531,29 @@ pub struct Discord {
     pub application_id: Option<String>,
 }
 
+/// Local HTTP JSON API for Stream Deck, macros and scripts (UX-11).
+/// Always binds to `127.0.0.1` only; off by default.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Api {
+    pub enabled: bool,
+    /// Loopback TCP port (`1024..=65535`).
+    pub port: u16,
+    /// When `true`, every request must carry `Authorization: Bearer <token>`
+    /// matching the token stored in the OS keychain (`PRV-03`).
+    pub require_token: bool,
+}
+
+impl Default for Api {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            port: 18421,
+            require_token: false,
+        }
+    }
+}
+
 /// Start with the system (UX-07).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -843,6 +869,12 @@ impl Config {
                     value,
                 });
             }
+            if self.api.port < 1024 {
+                return Err(ConfigError::InvalidApiPort {
+                    path: path.to_owned(),
+                    value: self.api.port,
+                });
+            }
             Ok(())
         };
         check_volume("audio.system_volume", self.audio.system_volume)?;
@@ -902,6 +934,12 @@ impl Config {
                     id: id.clone(),
                 });
             }
+        }
+        if self.api.port < 1024 {
+            return Err(ConfigError::InvalidApiPort {
+                path: path.to_owned(),
+                value: self.api.port,
+            });
         }
         Ok(())
     }

@@ -10,7 +10,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -21,6 +21,7 @@ use spool_core::paths;
 use spool_games::{Detector, Rules};
 use spool_gpu::adapters::adapters;
 use spool_gpu::thumbnail::Thumbnailer;
+use spool_ipc::http::LocalApiServer;
 use spool_ipc::{Request, Response, Server, Status};
 use spool_library::{
     AudioTrack, Game, Kind, Library, SCHEMA, Sidecar, THUMBNAIL_WIDTH, Video, new_id,
@@ -119,24 +120,36 @@ pub fn run(config: Config, path: PathBuf) -> anyhow::Result<()> {
         .spawn(move || check_updates(&update_inbox, auto, channel))?;
 
     let (platform_handle, platform_inbox) = spool_platform::channel();
-    let (ipc, ipc_updates, ipc_path) = (commands.clone(), updates.clone(), path.clone());
-    thread::Builder::new().name("ipc".into()).spawn(move || {
-        server.serve(move |request| match request {
-            Request::CheckUpdate => {
-                let (reply, response) = mpsc::channel();
-                let _ = ipc_updates.send(UpdateCommand::Check(Some(reply)));
-                response.recv().unwrap_or_else(|_| stopping())
-            }
-            Request::ReloadConfig => reload_config(&ipc_path, &platform_handle, &ipc_updates, &ipc),
-            Request::PauseHotkeys { paused } => match platform_handle.pause_hotkeys(paused) {
-                Ok(()) => Response::HotkeysPaused { paused },
-                Err(e) => Response::Error {
-                    message: e.to_string(),
-                },
+    let api_slot: ApiSlot = Arc::new(Mutex::new(ApiManager::default()));
+    let (ipc, ipc_updates, ipc_path, ipc_api) = (
+        commands.clone(),
+        updates.clone(),
+        path.clone(),
+        Arc::clone(&api_slot),
+    );
+    let dispatch: ApiDispatch = Arc::new(move |request| match request {
+        Request::CheckUpdate => {
+            let (reply, response) = mpsc::channel();
+            let _ = ipc_updates.send(UpdateCommand::Check(Some(reply)));
+            response.recv().unwrap_or_else(|_| stopping())
+        }
+        Request::ReloadConfig => {
+            reload_config(&ipc_path, &platform_handle, &ipc_updates, &ipc, &ipc_api)
+        }
+        Request::PauseHotkeys { paused } => match platform_handle.pause_hotkeys(paused) {
+            Ok(()) => Response::HotkeysPaused { paused },
+            Err(e) => Response::Error {
+                message: e.to_string(),
             },
-            request => ask(&ipc, request),
-        })
-    })?;
+        },
+        request => ask(&ipc, request),
+    });
+    api_slot.lock().unwrap_or_else(|e| e.into_inner()).dispatch = Some(Arc::clone(&dispatch));
+    sync_local_api(&api_slot, &config.api);
+    let ipc_dispatch = Arc::clone(&dispatch);
+    thread::Builder::new()
+        .name("ipc".into())
+        .spawn(move || server.serve(move |request| ipc_dispatch(request)))?;
 
     let tray = commands.clone();
     let bindings = hotkey_bindings(&config);
@@ -173,6 +186,11 @@ pub fn run(config: Config, path: PathBuf) -> anyhow::Result<()> {
         },
     );
     let _ = commands.send(Command::Quit);
+    // Stop the local HTTP API before exiting so the port is freed immediately.
+    if let Ok(mut guard) = api_slot.lock() {
+        guard.active = None;
+        guard.dispatch = None;
+    }
     spool_platform::close_process_windows("spool-app.exe");
     controller
         .join()
@@ -208,11 +226,67 @@ fn hotkey_bindings(config: &Config) -> HotkeyBindings {
     }
 }
 
+/// Keychain entry name for the optional local API Bearer token (UX-11, PRV-03).
+const LOCAL_API_TOKEN_KEY: &str = "local-api-token";
+
+type ApiDispatch = Arc<dyn Fn(Request) -> Response + Send + Sync>;
+
+#[derive(Default)]
+struct ApiManager {
+    dispatch: Option<ApiDispatch>,
+    active: Option<(config::Api, LocalApiServer)>,
+}
+
+type ApiSlot = Arc<Mutex<ApiManager>>;
+
+fn sync_local_api(slot: &ApiSlot, api: &config::Api) {
+    let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((current, _)) = guard.active.as_ref()
+        && current == api
+    {
+        return;
+    }
+    // Drop any previous server first so the port is released before rebinding.
+    guard.active = None;
+    if !api.enabled {
+        return;
+    }
+    let Some(dispatch) = guard.dispatch.as_ref().map(Arc::clone) else {
+        return;
+    };
+    let token = if api.require_token {
+        match spool_platform::OsKeychain::new(spool_platform::KEYCHAIN_SERVICE)
+            .get(LOCAL_API_TOKEN_KEY)
+        {
+            Ok(Some(t)) if !t.trim().is_empty() => Some(t),
+            Ok(_) => {
+                warn!(
+                    "local API requires a bearer token (api.require_token = true), \
+                     but no `{LOCAL_API_TOKEN_KEY}` secret is stored in the OS keychain: \
+                     not starting the local API"
+                );
+                return;
+            }
+            Err(e) => {
+                warn!("cannot read local API token from OS keychain: {e}");
+                return;
+            }
+        }
+    } else {
+        None
+    };
+    match LocalApiServer::start(api.port, token, move |req| dispatch(req)) {
+        Ok(server) => guard.active = Some((api.clone(), server)),
+        Err(e) => warn!("{e}"),
+    }
+}
+
 fn reload_config(
     path: &Path,
     platform: &spool_platform::PlatformHandle,
     updates: &Sender<UpdateCommand>,
     commands: &Sender<Command>,
+    api_slot: &ApiSlot,
 ) -> Response {
     let config = match Config::load(path) {
         Ok(config) => config,
@@ -240,13 +314,18 @@ fn reload_config(
         automatically: config.updates.check_automatically,
         channel: to_update_channel(config.updates.channel),
     });
+    let api_cfg = config.api.clone();
     let (reply, response) = mpsc::channel();
     let _ = commands.send(Command::Reload {
         config: Box::new(config),
         folder,
         reply,
     });
-    response.recv().unwrap_or_else(|_| stopping())
+    let res = response.recv().unwrap_or_else(|_| stopping());
+    if matches!(res, Response::ConfigReloaded) {
+        sync_local_api(api_slot, &api_cfg);
+    }
+    res
 }
 
 /// What a bug report needs first: the machine, its GPUs and displays, and
@@ -950,6 +1029,32 @@ fn control(
                         Response::Error { message }
                     }
                 }
+            }
+            Request::Mark => {
+                if let Some(pipeline) = &pipeline {
+                    pipeline.mark();
+                    notifier.marked();
+                    Response::Marked
+                } else {
+                    Response::Error {
+                        message: "the pipeline is not running".into(),
+                    }
+                }
+            }
+            Request::ToggleMicMute { muted } => {
+                let next = match muted {
+                    Some(v) => {
+                        MIC_MUTED.store(v, Ordering::Relaxed);
+                        v
+                    }
+                    None => !MIC_MUTED.fetch_xor(true, Ordering::Relaxed),
+                };
+                info!(
+                    "microphone {} via API",
+                    if next { "muted" } else { "unmuted" }
+                );
+                notifier.mic_muted(next);
+                Response::MicMuted { muted: next }
             }
             Request::GetStatus => Response::Status(Status {
                 uptime_secs: since.elapsed().as_secs(),

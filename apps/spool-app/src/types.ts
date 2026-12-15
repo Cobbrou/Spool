@@ -207,6 +207,11 @@ export type Config = {
     show_clip_count: boolean;
     application_id: string | null;
   };
+  api: {
+    enabled: boolean;
+    port: number;
+    require_token: boolean;
+  };
   startup: {
     at_login: boolean;
   };
