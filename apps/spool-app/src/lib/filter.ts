@@ -14,6 +14,18 @@ export type FacetCount = {
   count: number;
 };
 
+const parsedCreatedAt = new WeakMap<Item, number>();
+
+/** Returns `Date.parse(item.created_at)`, cached per item instance. */
+export function createdAtMs(item: Item): number {
+  let ms = parsedCreatedAt.get(item);
+  if (ms === undefined) {
+    ms = Date.parse(item.created_at);
+    parsedCreatedAt.set(item, ms);
+  }
+  return ms;
+}
+
 export function itemKind(item: Item): 'clip' | 'screenshot' {
   return item.kind === 'screenshot' ? 'screenshot' : 'clip';
 }
@@ -40,22 +52,22 @@ export function filterAndSort(items: Item[], filter: LibraryFilter): Item[] {
   const sorted = filtered.slice();
   switch (filter.sort) {
     case 'newest':
-      sorted.sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
+      sorted.sort((a, b) => createdAtMs(b) - createdAtMs(a));
       break;
     case 'oldest':
-      sorted.sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
+      sorted.sort((a, b) => createdAtMs(a) - createdAtMs(b));
       break;
     case 'longest':
-      sorted.sort((a, b) => b.duration_ms - a.duration_ms || Date.parse(b.created_at) - Date.parse(a.created_at));
+      sorted.sort((a, b) => b.duration_ms - a.duration_ms || createdAtMs(b) - createdAtMs(a));
       break;
     case 'shortest':
-      sorted.sort((a, b) => a.duration_ms - b.duration_ms || Date.parse(b.created_at) - Date.parse(a.created_at));
+      sorted.sort((a, b) => a.duration_ms - b.duration_ms || createdAtMs(b) - createdAtMs(a));
       break;
     case 'game':
       sorted.sort(
         (a, b) =>
           a.game.name.localeCompare(b.game.name, undefined, { sensitivity: 'base' }) ||
-          Date.parse(b.created_at) - Date.parse(a.created_at),
+          createdAtMs(b) - createdAtMs(a),
       );
       break;
   }

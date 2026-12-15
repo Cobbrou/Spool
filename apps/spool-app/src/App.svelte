@@ -16,7 +16,7 @@
   import Toast from './components/Toast.svelte';
   import UpdateModal from './components/UpdateModal.svelte';
   import { t } from './i18n.svelte';
-  import { countGames, countTags, filterAndSort, itemKind } from './lib/filter';
+  import { countGames, countTags, createdAtMs, filterAndSort, itemKind } from './lib/filter';
   import { watchSystemTheme } from './theme.svelte';
   import type {
     Config,
@@ -52,8 +52,21 @@
   let selectedGame = $state<string | null>(null);
   let selectedTag = $state<string | null>(null);
   let search = $state('');
+  let debouncedSearch = $state('');
   let sort = $state<SortOption>('newest');
   let searchInput = $state<HTMLInputElement>();
+
+  $effect(() => {
+    const q = search;
+    if (q === '') {
+      debouncedSearch = '';
+      return;
+    }
+    const id = setTimeout(() => {
+      debouncedSearch = q;
+    }, 150);
+    return () => clearTimeout(id);
+  });
 
   // Config, wizard (UX-06), updates (UX-12) & daemon IPC status.
   let configState = $state<ConfigState | null>(null);
@@ -91,14 +104,14 @@
       favoritesOnly,
       game: selectedGame,
       tag: selectedTag,
-      search,
+      search: debouncedSearch,
       sort,
     }),
   );
   const selected = $derived(
     filteredItems.find((i) => i.id === selectedId) ??
       filteredItems.reduce<Item | null>(
-        (newest, i) => (!newest || Date.parse(i.created_at) > Date.parse(newest.created_at) ? i : newest),
+        (newest, i) => (!newest || createdAtMs(i) > createdAtMs(newest) ? i : newest),
         null,
       ),
   );

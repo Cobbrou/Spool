@@ -1,3 +1,20 @@
+<script module lang="ts">
+  import type { AudioDevices as CachedAudioDevices, ProbedDisplay as CachedProbedDisplay } from '../types';
+
+  type CachedDetectedGame = {
+    name: string;
+    dir: string;
+    artwork: string | null;
+    custom_artwork: boolean;
+  };
+
+  const PROBE_CACHE_TTL_MS = 60_000;
+  let cachedDisplays: CachedProbedDisplay[] | null = null;
+  let cachedDetectedGames: CachedDetectedGame[] | null = null;
+  let cachedAudioDevices: CachedAudioDevices | null = null;
+  let probeCachedAt = 0;
+</script>
+
 <script lang="ts">
   import { onMount } from 'svelte';
   import { convertFileSrc, invoke } from '@tauri-apps/api/core';
@@ -59,9 +76,9 @@
     icon: string | null;
   }
 
-  let displays = $state<ProbedDisplay[]>([]);
-  let audioDevices = $state<AudioDevices>({ outputs: [], inputs: [] });
-  let detectedGames = $state<DetectedGame[]>([]);
+  let displays = $state<ProbedDisplay[]>(cachedDisplays ?? []);
+  let audioDevices = $state<AudioDevices>(cachedAudioDevices ?? { outputs: [], inputs: [] });
+  let detectedGames = $state<DetectedGame[]>(cachedDetectedGames ?? []);
   let detectedFilter = $state('');
   let syncSummary = $state<QueueSummary | null>(null);
   let webhookSet = $state(false);
@@ -74,31 +91,42 @@
   });
 
   onMount(async () => {
-    try {
-      const report = await invoke<ProbeReport>('probe_capabilities');
-      displays = report.adapters.flatMap((a) => a.displays);
-    } catch {
-      // Non-fatal: keep primary monitor option.
+    const cacheFresh =
+      cachedDisplays !== null &&
+      cachedDetectedGames !== null &&
+      cachedAudioDevices !== null &&
+      Date.now() - probeCachedAt < PROBE_CACHE_TTL_MS;
+
+    const [probeRes, gamesRes, audioRes, syncRes, webhookRes] = await Promise.allSettled([
+      cacheFresh ? Promise.resolve<ProbeReport | null>(null) : invoke<ProbeReport>('probe_capabilities'),
+      cacheFresh ? Promise.resolve<DetectedGame[] | null>(null) : invoke<DetectedGame[]>('detected_games'),
+      cacheFresh ? Promise.resolve<AudioDevices | null>(null) : invoke<AudioDevices>('list_audio_devices'),
+      invoke<QueueSummary>('sync_status'),
+      invoke<boolean>('discord_webhook_set'),
+    ]);
+
+    if (!cacheFresh) {
+      if (probeRes.status === 'fulfilled' && probeRes.value) {
+        displays = probeRes.value.adapters.flatMap((a) => a.displays);
+        cachedDisplays = displays;
+      }
+      if (gamesRes.status === 'fulfilled' && gamesRes.value) {
+        detectedGames = gamesRes.value;
+        cachedDetectedGames = detectedGames;
+      }
+      if (audioRes.status === 'fulfilled' && audioRes.value) {
+        audioDevices = audioRes.value;
+        cachedAudioDevices = audioDevices;
+      }
+      if (cachedDisplays !== null && cachedDetectedGames !== null && cachedAudioDevices !== null) {
+        probeCachedAt = Date.now();
+      }
     }
-    try {
-      detectedGames = await invoke<DetectedGame[]>('detected_games');
-    } catch {
-      // Non-fatal.
+    if (syncRes.status === 'fulfilled') {
+      syncSummary = syncRes.value;
     }
-    try {
-      audioDevices = await invoke<AudioDevices>('list_audio_devices');
-    } catch {
-      // Non-fatal: keep Windows default option.
-    }
-    try {
-      syncSummary = await invoke<QueueSummary>('sync_status');
-    } catch {
-      // Non-fatal: sync.db may not exist yet.
-    }
-    try {
-      webhookSet = await invoke<boolean>('discord_webhook_set');
-    } catch {
-      // Non-fatal: no keychain entry.
+    if (webhookRes.status === 'fulfilled') {
+      webhookSet = webhookRes.value;
     }
   });
 
