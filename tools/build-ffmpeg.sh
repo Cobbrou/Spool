@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Builds the FFmpeg that Spool links and ships (ADR-0015): shared libraries
-# with only what Spool uses (H.264 through NVENC, AMF, QSV and x264, AAC,
-# MP4), so that its complete corresponding source is the five archives
-# below. In an MSYS2 UCRT64 shell:
+# with only what Spool uses (H.264, HEVC and AV1 through NVENC, AMF, QSV, plus
+# x264 fallback, AAC, MP4), so that its complete corresponding source is the
+# five archives below. In an MSYS2 UCRT64 shell:
 #
 #   pacman -S --needed make nasm diffutils zip mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,pkgconf}
 #   tools/build-ffmpeg.sh <output folder>
@@ -19,7 +19,7 @@ set -euo pipefail
 
 # Bump BUILD when the build changes but the sources do not.
 FFMPEG=8.1.4
-BUILD=1
+BUILD=2
 VERSION="$FFMPEG-spool$BUILD"
 X264=b35605ace3ddf7c1a5d67a2eb553f034aef41d55 # stable branch
 NVENC=12.1.14.1 # oldest that FFmpeg 8.1 accepts: NVIDIA drivers 531.61+
@@ -78,9 +78,9 @@ sed -i 's/^Libs.private:.*/Libs.private: -lstdc++/' "$prefix/lib/pkgconfig/vpl.p
     --disable-autodetect --disable-everything \
     --enable-w32threads --enable-d3d11va \
     --enable-ffnvcodec --enable-nvenc --enable-amf --enable-libvpl --enable-libx264 \
-    --enable-encoder=aac,libx264,h264_nvenc,h264_amf,h264_qsv \
+    --enable-encoder=aac,libx264,h264_nvenc,h264_amf,h264_qsv,hevc_nvenc,hevc_amf,hevc_qsv,av1_nvenc,av1_amf,av1_qsv \
     --enable-muxer=mp4 --enable-protocol=file \
-    --enable-demuxer=mov --enable-parser=h264,aac \
+    --enable-demuxer=mov --enable-parser=h264,hevc,av1,aac \
     --pkg-config-flags=--static --extra-ldflags=-static &&
   make -j"$jobs" && make install)
 

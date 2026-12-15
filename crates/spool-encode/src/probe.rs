@@ -4,7 +4,7 @@
 //! machine.
 
 use serde::{Deserialize, Serialize};
-use spool_core::config::{Quality, RateControl};
+use spool_core::config::{Quality, RateControl, VideoCodec};
 
 /// A display attached to a probed graphics adapter.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,6 +27,10 @@ pub struct ProbedAdapter {
     /// Name of the working hardware H.264 encoder (`h264_nvenc`, `h264_amf`,
     /// `h264_qsv`), or `None` if unavailable on this adapter.
     pub hardware_encoder: Option<String>,
+    /// Video codecs with a working hardware encoder on this adapter
+    /// (ENC-05 H.264, ENC-06 HEVC, ENC-07 AV1).
+    #[serde(default)]
+    pub supported_codecs: Vec<VideoCodec>,
     pub displays: Vec<ProbedDisplay>,
 }
 
@@ -141,13 +145,22 @@ pub fn probe() -> ProbeReport {
     let mut probed = Vec::with_capacity(raw_adapters.len());
 
     for a in raw_adapters {
-        let hardware_encoder = if a.software {
-            None
+        let (hardware_encoder, supported_codecs) = if a.software {
+            (None, Vec::new())
+        } else if let Ok(device) = spool_gpu::d3d11::create_device(a.index) {
+            let mut supported = Vec::new();
+            let mut h264_name = None;
+            for codec in [VideoCodec::H264, VideoCodec::Hevc, VideoCodec::Av1] {
+                if let Ok(name) = crate::ffmpeg::VideoEncoder::probe_hardware(&device, codec) {
+                    if codec == VideoCodec::H264 {
+                        h264_name = Some(name.to_owned());
+                    }
+                    supported.push(codec);
+                }
+            }
+            (h264_name, supported)
         } else {
-            spool_gpu::d3d11::create_device(a.index)
-                .ok()
-                .and_then(|device| crate::ffmpeg::H264Encoder::probe_hardware(&device).ok())
-                .map(str::to_owned)
+            (None, Vec::new())
         };
         let displays = a
             .displays
@@ -167,11 +180,12 @@ pub fn probe() -> ProbeReport {
             dedicated_mb: a.dedicated_mb,
             software: a.software,
             hardware_encoder,
+            supported_codecs,
             displays,
         });
     }
 
-    let software_fallback = crate::ffmpeg::H264Encoder::has_software_encoder();
+    let software_fallback = crate::ffmpeg::VideoEncoder::has_software_encoder();
     let recommended = recommend(&probed);
     ProbeReport {
         adapters: probed,
@@ -204,6 +218,7 @@ mod tests {
                 dedicated_mb: 128,
                 software: false,
                 hardware_encoder: Some("h264_qsv".into()),
+                supported_codecs: vec![VideoCodec::H264],
                 displays: vec![display(2560, 1440, 144, true)],
             },
             ProbedAdapter {
@@ -213,6 +228,7 @@ mod tests {
                 dedicated_mb: 12000,
                 software: false,
                 hardware_encoder: Some("h264_nvenc".into()),
+                supported_codecs: vec![VideoCodec::H264, VideoCodec::Hevc, VideoCodec::Av1],
                 displays: vec![],
             },
         ];
@@ -234,6 +250,7 @@ mod tests {
             dedicated_mb: 128,
             software: false,
             hardware_encoder: Some("h264_qsv".into()),
+            supported_codecs: vec![VideoCodec::H264],
             displays: vec![display(2560, 1440, 60, true)],
         }];
 
@@ -253,6 +270,7 @@ mod tests {
             dedicated_mb: 16384,
             software: false,
             hardware_encoder: Some("h264_nvenc".into()),
+            supported_codecs: vec![VideoCodec::H264, VideoCodec::Hevc, VideoCodec::Av1],
             displays: vec![display(3840, 2160, 144, true)],
         }];
 
@@ -278,6 +296,7 @@ mod tests {
             dedicated_mb: 0,
             software: true,
             hardware_encoder: None,
+            supported_codecs: Vec::new(),
             displays: vec![display(1920, 1080, 60, true)],
         }];
 

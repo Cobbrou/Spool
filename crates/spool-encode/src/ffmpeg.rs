@@ -1,14 +1,15 @@
-//! FFmpeg H.264 encoders fed with D3D11 textures, from phase 0 spike 2
-//! (`tools/spike-wgc`).
+//! FFmpeg video encoders (H.264, HEVC, AV1) fed with D3D11 textures, from
+//! phase 0 spike 2 (`tools/spike-wgc`).
 //!
 //! FFmpeg's D3D11VA device wraps the capture device (no second device, no
 //! copy between devices). Each frame is converted BGRA → NV12 by
 //! [`Nv12Converter`] straight into a surface of FFmpeg's pool, which goes to
-//! the encoder of the device's GPU as is (`h264_nvenc`, `h264_amf`) or mapped
-//! without copy into a derived QSV pool (`h264_qsv`). Without a hardware
-//! encoder, the surface is downloaded into a CPU frame for `libx264`
-//! (ENC-04). CBR, VBR or CQP (ENC-08), 1 s GOP, no B-frames, SPS/PPS in the
-//! stream parameters: packets can be cut on any keyframe and remuxed.
+//! the encoder of the device's GPU as is (`*_nvenc`, `*_amf`) or mapped
+//! without copy into a derived QSV pool (`*_qsv`). If HEVC (ENC-06) or AV1
+//! (ENC-07) cannot open on this GPU, the encoder falls back to hardware H.264
+//! first, then `libx264` on the CPU (ENC-04). CBR, VBR or CQP (ENC-08), 1 s
+//! GOP, no B-frames, global headers in the stream parameters: packets can be
+//! cut on any keyframe and remuxed.
 //!
 //! The frames and the packet are allocated once and reused.
 
@@ -19,6 +20,7 @@ use rsmpeg::avcodec::{AVCodec, AVCodecContext, AVCodecParameters, AVPacket};
 use rsmpeg::avutil::{AVDictionary, AVFrame, AVHWDeviceContext, AVHWFramesContext, ra};
 use rsmpeg::error::RsmpegError;
 use rsmpeg::ffi;
+pub use spool_core::config::VideoCodec;
 use spool_gpu::d3d11::{GpuError, Nv12Converter};
 use thiserror::Error;
 use tracing::warn;
@@ -66,6 +68,8 @@ pub struct Settings {
     pub height: u32,
     /// Constant frame rate; the time base is 1/fps, one tick per frame.
     pub fps: u32,
+    /// Requested video codec (ENC-05 H.264, ENC-06 HEVC, ENC-07 AV1).
+    pub codec: VideoCodec,
     pub rate: RateControl,
 }
 
@@ -179,24 +183,33 @@ impl Backend {
         }
     }
 
-    fn encoder(self) -> &'static CStr {
-        match self {
-            Self::Nvidia => c"h264_nvenc",
-            Self::Amd => c"h264_amf",
-            Self::Intel => c"h264_qsv",
-            Self::Software => c"libx264",
+    fn encoder(self, codec: VideoCodec) -> &'static CStr {
+        match (self, codec) {
+            (Self::Nvidia, VideoCodec::H264) => c"h264_nvenc",
+            (Self::Nvidia, VideoCodec::Hevc) => c"hevc_nvenc",
+            (Self::Nvidia, VideoCodec::Av1) => c"av1_nvenc",
+            (Self::Amd, VideoCodec::H264) => c"h264_amf",
+            (Self::Amd, VideoCodec::Hevc) => c"hevc_amf",
+            (Self::Amd, VideoCodec::Av1) => c"av1_amf",
+            (Self::Intel, VideoCodec::H264) => c"h264_qsv",
+            (Self::Intel, VideoCodec::Hevc) => c"hevc_qsv",
+            (Self::Intel, VideoCodec::Av1) => c"av1_qsv",
+            // Software fallback is always x264 (H.264).
+            (Self::Software, _) => c"libx264",
         }
     }
 
-    fn name(self) -> &'static str {
-        self.encoder().to_str().unwrap_or_default()
+    fn name(self, codec: VideoCodec) -> &'static str {
+        self.encoder(codec).to_str().unwrap_or_default()
     }
 }
 
-/// An H.264 encoder (ENC-05) on the capture device: NVENC, AMF or QSV,
-/// whichever matches the device's GPU, else x264 (ENC-04).
-pub struct H264Encoder {
+/// A hardware/software video encoder (ENC-05 H.264, ENC-06 HEVC, ENC-07 AV1)
+/// on the capture device: NVENC, AMF or QSV, whichever matches the device's
+/// GPU, falling back to hardware H.264 and finally x264 (ENC-04).
+pub struct VideoEncoder {
     name: &'static str,
+    video_codec: VideoCodec,
     converter: Nv12Converter,
     d3d_frames: AVHWFramesContext,
     /// Set for QSV: D3D11 frames are mapped into this derived QSV pool.
@@ -210,42 +223,70 @@ pub struct H264Encoder {
     packet: AVPacket,
 }
 
-impl H264Encoder {
+/// Backwards-compatible alias for [`VideoEncoder`].
+pub type H264Encoder = VideoEncoder;
+
+impl VideoEncoder {
     /// Opens the hardware encoder of `device` (created by
-    /// [`spool_gpu::d3d11::create_device`], on the encoder's GPU); when it
-    /// has none, or it fails to open, x264.
+    /// [`spool_gpu::d3d11::create_device`], on the encoder's GPU) for
+    /// `settings.codec`; when HEVC or AV1 fails to open, falls back to hardware
+    /// H.264 on the same GPU before falling back to x264 on the CPU.
     pub fn new(device: &ID3D11Device, settings: &Settings) -> Result<Self, EncodeError> {
         settings.check()?;
-        Backend::of(device)
-            .and_then(|backend| Self::open(device, settings, backend))
-            .or_else(|e| {
+        match Backend::of(device) {
+            Ok(backend) => match Self::open(device, settings, backend, settings.codec) {
+                Ok(enc) => Ok(enc),
+                Err(e) if settings.codec != VideoCodec::H264 => {
+                    warn!(
+                        "{e}: {} hardware encoding unavailable on this GPU, falling back to hardware H.264",
+                        settings.codec.as_str()
+                    );
+                    Self::open(device, settings, backend, VideoCodec::H264).or_else(|h264_err| {
+                        warn!(
+                            "{h264_err}: encoding on the CPU with x264 instead, at a cost in game FPS"
+                        );
+                        Self::open(device, settings, Backend::Software, VideoCodec::H264)
+                    })
+                }
+                Err(e) => {
+                    warn!("{e}: encoding on the CPU with x264 instead, at a cost in game FPS");
+                    Self::open(device, settings, Backend::Software, VideoCodec::H264)
+                }
+            },
+            Err(e) => {
                 warn!("{e}: encoding on the CPU with x264 instead, at a cost in game FPS");
-                Self::open(device, settings, Backend::Software)
-            })
+                Self::open(device, settings, Backend::Software, VideoCodec::H264)
+            }
+        }
     }
 
-    /// Probes whether the hardware encoder for `device` can be opened (ENC-09).
-    pub(crate) fn probe_hardware(device: &ID3D11Device) -> Result<&'static str, EncodeError> {
+    /// Probes whether the hardware encoder for `device` and `codec` can be opened (ENC-09).
+    pub(crate) fn probe_hardware(
+        device: &ID3D11Device,
+        codec: VideoCodec,
+    ) -> Result<&'static str, EncodeError> {
         let backend = Backend::of(device)?;
         let probe_settings = Settings {
             width: 256,
             height: 144,
             fps: 30,
+            codec,
             rate: RateControl::Vbr(1_000_000),
         };
-        let encoder = Self::open(device, &probe_settings, backend)?;
+        let encoder = Self::open(device, &probe_settings, backend, codec)?;
         Ok(encoder.name())
     }
 
     /// Reports whether the software fallback encoder (`libx264`) is present.
     pub(crate) fn has_software_encoder() -> bool {
-        AVCodec::find_encoder_by_name(Backend::Software.encoder()).is_some()
+        AVCodec::find_encoder_by_name(Backend::Software.encoder(VideoCodec::H264)).is_some()
     }
 
     fn open(
         device: &ID3D11Device,
         settings: &Settings,
         backend: Backend,
+        video_codec: VideoCodec,
     ) -> Result<Self, EncodeError> {
         let fps_i32 = settings.check()?;
         let Settings {
@@ -253,9 +294,10 @@ impl H264Encoder {
             height,
             fps,
             rate,
+            ..
         } = *settings;
         let (bitrate, max_rate) = rate.bitrates();
-        let encoder = backend.name();
+        let encoder = backend.name(video_codec);
         let qsv = backend == Backend::Intel;
         let software = backend == Backend::Software;
 
@@ -323,7 +365,7 @@ impl H264Encoder {
             None
         };
 
-        let codec_def = AVCodec::find_encoder_by_name(backend.encoder())
+        let codec_def = AVCodec::find_encoder_by_name(backend.encoder(video_codec))
             .ok_or(EncodeError::Missing(encoder))?;
         let mut codec = AVCodecContext::new(&codec_def);
         codec.set_width(width as i32);
@@ -393,8 +435,15 @@ impl H264Encoder {
             options = options.set(c"rc", rc, 0);
         }
         if let RateControl::Cqp(qp) = rate {
+            // AV1 on NVENC and AMF takes qindex in 0..=255 (vs 0..=51 for
+            // H.264/HEVC); scale linearly so the same config `qp` gives
+            // comparable visual quality across codecs.
+            let scaled_qp = match (backend, video_codec) {
+                (Backend::Nvidia | Backend::Amd, VideoCodec::Av1) => u16::from(qp) * 5,
+                _ => u16::from(qp),
+            };
             // Digits hold no NUL: CString::new cannot fail.
-            let qp = CString::new(qp.to_string()).unwrap_or_default();
+            let qp = CString::new(scaled_qp.to_string()).unwrap_or_default();
             for key in qp_keys {
                 options = options.set(key, &qp, 0);
             }
@@ -417,6 +466,7 @@ impl H264Encoder {
 
         Ok(Self {
             name: encoder,
+            video_codec,
             converter: Nv12Converter::new(device, width, height, fps)?,
             d3d_frames,
             qsv_frames,
@@ -429,9 +479,15 @@ impl H264Encoder {
         })
     }
 
-    /// FFmpeg name of the encoder in use, e.g. `h264_nvenc`.
+    /// FFmpeg name of the encoder in use, e.g. `h264_nvenc`, `hevc_nvenc`, `av1_nvenc`.
     pub fn name(&self) -> &'static str {
         self.name
+    }
+
+    /// The actual video codec opened (may be `VideoCodec::H264` if HEVC/AV1
+    /// fell back on a GPU that does not support it).
+    pub fn codec(&self) -> VideoCodec {
+        self.video_codec
     }
 
     /// Stream parameters (codec, size, SPS/PPS) for the muxer.
@@ -592,6 +648,7 @@ mod tests {
             width: 320,
             height: 180,
             fps: FPS,
+            codec: VideoCodec::H264,
             rate: RateControl::Cbr(2_000_000),
         }
     }
@@ -695,7 +752,9 @@ mod tests {
                 ] {
                     let settings = Settings { rate, ..settings() };
                     // Basic Render has no video processor, hence no encoder.
-                    let Ok(mut encoder) = H264Encoder::open(&device, &settings, backend) else {
+                    let Ok(mut encoder) =
+                        VideoEncoder::open(&device, &settings, backend, VideoCodec::H264)
+                    else {
                         break;
                     };
                     let name = encoder.name();
@@ -753,9 +812,11 @@ mod tests {
             width: 1920,
             height: 1080,
             fps: FPS,
+            codec: VideoCodec::H264,
             rate: RateControl::Vbr(20_000_000),
         };
-        let mut encoder = H264Encoder::open(&device, &settings, Backend::Software).unwrap();
+        let mut encoder =
+            VideoEncoder::open(&device, &settings, Backend::Software, VideoCodec::H264).unwrap();
         let mut bytes = 0;
         let mut out = |p: EncodedPacket<'_>| bytes += p.data.len();
         let frames = 5 * i64::from(FPS);
@@ -782,5 +843,21 @@ mod tests {
             frames as f64 / seconds,
             bytes as f64 * 8.0 / 5e6
         );
+    }
+
+    #[test]
+    fn maps_every_vendor_and_codec_to_the_right_ffmpeg_encoder() {
+        assert_eq!(Backend::Nvidia.name(VideoCodec::H264), "h264_nvenc");
+        assert_eq!(Backend::Nvidia.name(VideoCodec::Hevc), "hevc_nvenc");
+        assert_eq!(Backend::Nvidia.name(VideoCodec::Av1), "av1_nvenc");
+        assert_eq!(Backend::Amd.name(VideoCodec::H264), "h264_amf");
+        assert_eq!(Backend::Amd.name(VideoCodec::Hevc), "hevc_amf");
+        assert_eq!(Backend::Amd.name(VideoCodec::Av1), "av1_amf");
+        assert_eq!(Backend::Intel.name(VideoCodec::H264), "h264_qsv");
+        assert_eq!(Backend::Intel.name(VideoCodec::Hevc), "hevc_qsv");
+        assert_eq!(Backend::Intel.name(VideoCodec::Av1), "av1_qsv");
+        assert_eq!(Backend::Software.name(VideoCodec::H264), "libx264");
+        assert_eq!(Backend::Software.name(VideoCodec::Hevc), "libx264");
+        assert_eq!(Backend::Software.name(VideoCodec::Av1), "libx264");
     }
 }

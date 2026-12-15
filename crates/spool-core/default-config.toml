@@ -94,6 +94,10 @@ exclude = []
 width = 1920
 height = 1080
 fps = 60
+# Video codec: "h264" (default, maximum compatibility), "hevc" (H.265, smaller
+# files, ENC-06) or "av1" (smallest files, recent GPUs, ENC-07). Falls back to
+# hardware H.264 if the GPU does not support the requested codec.
+codec = "h264"
 # Picture quality: "low", "medium", "high" or "ultra", scaled to the size
 # and fps above (high: about 20 Mb/s at 1080p60); "custom" takes
 # bitrate_kbps or qp below.

@@ -24,7 +24,7 @@ use spool_audio::wasapi::{AudioError, Endpoint, Samples, WasapiSource, qpc_100ns
 use spool_buffer::{Packet, ReplayBuffer};
 use spool_capture::{CaptureError, Target, find_window, open, wgc};
 use spool_encode::aac::AacEncoder;
-use spool_encode::ffmpeg::{EncodeError, EncodedPacket, H264Encoder};
+use spool_encode::ffmpeg::{EncodeError, EncodedPacket, VideoEncoder};
 use spool_gpu::d3d11::{GpuError, create_device};
 use spool_gpu::screenshot::{Snapshot, snapshot};
 use spool_mux::mp4::{self, FragmentedWriter, MuxError, StreamSpec};
@@ -45,7 +45,7 @@ pub use spool_audio::process_loopback::{
 };
 pub use spool_audio::wasapi::Endpoint as AudioSource;
 pub use spool_capture::Backend as CaptureBackend;
-pub use spool_encode::ffmpeg::{RateControl, Settings as VideoSettings};
+pub use spool_encode::ffmpeg::{RateControl, Settings as VideoSettings, VideoCodec};
 
 /// Whether this system supports window capture (Windows.Graphics.Capture,
 /// Windows 10 1903+).
@@ -554,6 +554,16 @@ impl Pipeline {
         self.encoded.load(Ordering::Relaxed)
     }
 
+    /// The video codec actually opened by the encoder (may differ from the
+    /// requested codec if HEVC/AV1 fell back to H.264 on this GPU).
+    pub fn video_codec(&self) -> VideoCodec {
+        match self.video.as_ref().map(|v| v.parameters.codec_id) {
+            Some(rsmpeg::ffi::AV_CODEC_ID_HEVC) => VideoCodec::Hevc,
+            Some(rsmpeg::ffi::AV_CODEC_ID_AV1) => VideoCodec::Av1,
+            _ => VideoCodec::H264,
+        }
+    }
+
     /// Packets the current or last manual recording dropped because the
     /// disk could not keep up (BUF-11).
     pub fn recording_dropped_packets(&self) -> u64 {
@@ -753,7 +763,7 @@ fn run_video(
             }
         };
     let mut source = open_initial_source(&device)?;
-    let mut encoder = H264Encoder::new(&device, &config.video)?;
+    let mut encoder = VideoEncoder::new(&device, &config.video)?;
     let s = &config.video;
     info!(
         "video: {} {}x{} at {} fps, {:?}",
@@ -908,7 +918,7 @@ fn run_video(
                 match create_device(config.adapter)
                     .map_err(PipelineError::from)
                     .and_then(|d| {
-                        let enc = H264Encoder::new(&d, &config.video)?;
+                        let enc = VideoEncoder::new(&d, &config.video)?;
                         let src = open_initial_source(&d)?;
                         Ok((d, enc, src))
                     }) {
@@ -1450,6 +1460,7 @@ mod tests {
                 width: 1280,
                 height: 720,
                 fps: 60,
+                codec: VideoCodec::H264,
                 rate: RateControl::Vbr(8_000_000),
             },
             min_update_interval: None,

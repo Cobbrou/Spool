@@ -639,9 +639,19 @@ fn probe() -> anyhow::Result<()> {
         let report = spool_encode::probe::probe();
         for adapter in &report.adapters {
             let enc = adapter.hardware_encoder.as_deref().unwrap_or("none");
+            let codecs = if adapter.supported_codecs.is_empty() {
+                String::new()
+            } else {
+                let list: Vec<&str> = adapter
+                    .supported_codecs
+                    .iter()
+                    .map(|c| c.as_str())
+                    .collect();
+                format!(", codecs: {}", list.join("/"))
+            };
             println!(
-                "GPU {}: {} ({} MB, encoder: {})",
-                adapter.index, adapter.name, adapter.dedicated_mb, enc
+                "GPU {}: {} ({} MB, encoder: {}{})",
+                adapter.index, adapter.name, adapter.dedicated_mb, enc, codecs
             );
             for d in &adapter.displays {
                 let main = if d.main { " (main)" } else { "" };

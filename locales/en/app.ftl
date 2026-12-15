@@ -495,3 +495,10 @@ sync-state-uploading = Uploading
 sync-state-synced = Synced
 sync-state-failed = Failed
 sync-state-remote_only = Remote only
+
+# Video codecs (ENC-06, ENC-07)
+field-video-codec = Codec
+field-codec-h264 = H.264 (default, best compatibility)
+field-codec-hevc = HEVC / H.265 (smaller files)
+field-codec-av1 = AV1 (smallest files, recent GPUs)
+field-video-codec-hint = Falls back to hardware H.264 if your GPU does not support HEVC or AV1 encoding.

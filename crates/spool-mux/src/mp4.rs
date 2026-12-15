@@ -212,7 +212,7 @@ pub fn trim(
             .map_err(ffmpeg)?;
         for (parameters, time_base) in &streams {
             let mut stream = output.new_stream();
-            stream.set_codecpar(parameters.clone());
+            stream.set_codecpar(mp4_codecpar(parameters));
             stream.set_time_base(*time_base);
         }
         let mut opts = Some(AVDictionary::new(c"movflags", c"+faststart", 0));
@@ -399,7 +399,7 @@ fn mux(path: &Path, part: &Path, tracks: &[Track<'_>], faststart: bool) -> Resul
         .map_err(ffmpeg)?;
     for track in tracks {
         let mut stream = output.new_stream();
-        stream.set_codecpar(track.parameters.clone());
+        stream.set_codecpar(mp4_codecpar(track.parameters));
         stream.set_time_base(track.time_base);
     }
     let mut opts = faststart.then(|| AVDictionary::new(c"movflags", c"+faststart", 0));
@@ -411,6 +411,20 @@ fn mux(path: &Path, part: &Path, tracks: &[Track<'_>], faststart: bool) -> Resul
     // with exact rational comparison (each track is already monotonic in dts).
     write_merged_tracks(path, &mut output, &stream_time_bases, tracks)?;
     output.write_trailer().map_err(ffmpeg)
+}
+
+/// Clones `parameters` for an MP4 stream, tagging HEVC streams as `hvc1`
+/// (instead of `hev1`) for compatibility with Windows Media Foundation,
+/// browsers and QuickTime (ENC-06).
+fn mp4_codecpar(parameters: &AVCodecParameters) -> AVCodecParameters {
+    let mut cloned = parameters.clone();
+    if cloned.codec_id == ffi::AV_CODEC_ID_HEVC {
+        // SAFETY: `cloned` owns a valid, uniquely borrowed `AVCodecParameters`.
+        unsafe {
+            (*cloned.as_mut_ptr()).codec_tag = u32::from_le_bytes(*b"hvc1");
+        }
+    }
+    cloned
 }
 
 /// Exact rational comparison: `a_dts * a_tb < b_dts * b_tb`.
@@ -532,7 +546,7 @@ impl FragmentedWriter {
             .map_err(ffmpeg)?;
         for spec in streams {
             let mut stream = output.new_stream();
-            stream.set_codecpar(spec.parameters.clone());
+            stream.set_codecpar(mp4_codecpar(&spec.parameters));
             stream.set_time_base(spec.time_base);
         }
         let mut options = Some(AVDictionary::new(

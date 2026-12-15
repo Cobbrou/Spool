@@ -495,3 +495,10 @@ sync-state-uploading = Envoi
 sync-state-synced = Synchronisé
 sync-state-failed = Échec
 sync-state-remote_only = Distant uniquement
+
+# Codecs vidéo (ENC-06, ENC-07)
+field-video-codec = Codec
+field-codec-h264 = H.264 (par défaut, compatibilité maximale)
+field-codec-hevc = HEVC / H.265 (fichiers plus légers)
+field-codec-av1 = AV1 (fichiers les plus légers, GPU récents)
+field-video-codec-hint = Bascule automatiquement sur H.264 matériel si le GPU ne prend pas en charge HEVC ou AV1.

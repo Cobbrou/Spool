@@ -186,6 +186,7 @@ export type Config = {
     width: number;
     height: number;
     fps: number;
+    codec: 'h264' | 'hevc' | 'av1';
     quality: 'low' | 'medium' | 'high' | 'ultra' | 'custom';
     rate_control: 'cbr' | 'vbr' | 'cqp';
     bitrate_kbps: number;
@@ -315,6 +316,7 @@ export type ProbedAdapter = {
   dedicated_mb: number;
   software: boolean;
   hardware_encoder: string | null;
+  supported_codecs?: ('h264' | 'hevc' | 'av1')[];
   displays: ProbedDisplay[];
 };
 

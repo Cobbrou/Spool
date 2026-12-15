@@ -221,6 +221,9 @@
   const qualityOptions = $derived(
     (['low', 'medium', 'high', 'ultra', 'custom'] as const).map((v) => ({ value: v, label: t(`field-quality-${v}`) })),
   );
+  const codecOptions = $derived(
+    (['h264', 'hevc', 'av1'] as const).map((v) => ({ value: v, label: t(`field-codec-${v}`) })),
+  );
   const backendOptions = $derived(
     (['auto', 'wgc', 'dxgi'] as const).map((v) => ({ value: v, label: t(`field-backend-${v}`) })),
   );
@@ -665,6 +668,12 @@
             <label for="video-fps">{t('field-video-fps')}</label>
             <Dropdown id="video-fps" mono bind:value={draft.video.fps} options={fpsOptions} />
           </div>
+
+          <div class="field-row">
+            <label for="video-codec">{t('field-video-codec')}</label>
+            <Dropdown id="video-codec" bind:value={draft.video.codec} options={codecOptions} />
+          </div>
+          <p class="hint">{t('field-video-codec-hint')}</p>
 
           <div class="field-row">
             <label for="video-quality">{t('field-video-quality')}</label>

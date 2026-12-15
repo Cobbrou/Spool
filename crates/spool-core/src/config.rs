@@ -236,6 +236,7 @@ pub struct GameProfile {
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub fps: Option<u32>,
+    pub codec: Option<VideoCodec>,
     pub quality: Option<Quality>,
     pub rate_control: Option<RateControl>,
     pub bitrate_kbps: Option<u32>,
@@ -265,6 +266,8 @@ pub struct Video {
     pub width: u32,
     pub height: u32,
     pub fps: u32,
+    /// Video codec (ENC-05..ENC-07): `"h264"`, `"hevc"`, or `"av1"`.
+    pub codec: VideoCodec,
     pub quality: Quality,
     pub rate_control: RateControl,
     /// `Quality::Custom` only.
@@ -274,6 +277,27 @@ pub struct Video {
     pub adapter: u32,
     /// `None`: matched to the display's refresh rate and `fps`.
     pub min_update_interval_ms: Option<u32>,
+}
+
+/// Video codec (ENC-05 H.264, ENC-06 HEVC, ENC-07 AV1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VideoCodec {
+    #[default]
+    H264,
+    Hevc,
+    Av1,
+}
+
+impl VideoCodec {
+    /// Canonical lowercase name used in `config.toml` and clip sidecars.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::H264 => "h264",
+            Self::Hevc => "hevc",
+            Self::Av1 => "av1",
+        }
+    }
 }
 
 /// Quality preset (ENC-08).
@@ -298,9 +322,10 @@ pub enum RateControl {
 
 impl Video {
     /// Average bitrate of CBR and VBR, in kb/s: the preset's bits per pixel
-    /// times the pixels per second, or `bitrate_kbps` when custom.
+    /// times the pixels per second (scaled for HEVC/AV1 compression efficiency),
+    /// or `bitrate_kbps` when custom.
     pub fn target_kbps(&self) -> u32 {
-        // Bits per 100 pixels: 1080p60 gets about 6, 12, 20 and 30 Mb/s.
+        // Bits per 100 pixels for H.264: 1080p60 gets about 6, 12, 20 and 30 Mb/s.
         let per_100_pixels: u64 = match self.quality {
             Quality::Low => 5,
             Quality::Medium => 10,
@@ -308,8 +333,15 @@ impl Video {
             Quality::Ultra => 24,
             Quality::Custom => return self.bitrate_kbps,
         };
+        // HEVC and AV1 reach comparable visual quality at lower bitrates
+        // (ENC-06: ~25% smaller, ENC-07: ~35% smaller).
+        let codec_pct: u64 = match self.codec {
+            VideoCodec::H264 => 100,
+            VideoCodec::Hevc => 75,
+            VideoCodec::Av1 => 65,
+        };
         let pixels = u64::from(self.width) * u64::from(self.height) * u64::from(self.fps);
-        u32::try_from(pixels * per_100_pixels / 100_000).unwrap_or(u32::MAX)
+        u32::try_from(pixels * per_100_pixels * codec_pct / 10_000_000).unwrap_or(u32::MAX)
     }
 
     /// Quantizer of CQP: the preset's, or `qp` when custom.
@@ -713,6 +745,7 @@ impl Default for Video {
             width: 1920,
             height: 1080,
             fps: 60,
+            codec: VideoCodec::H264,
             quality: Quality::High,
             rate_control: RateControl::Vbr,
             bitrate_kbps: 20_000,
@@ -801,6 +834,9 @@ impl Config {
             }
             if let Some(fps) = profile.fps {
                 config.video.fps = fps;
+            }
+            if let Some(codec) = profile.codec {
+                config.video.codec = codec;
             }
             if let Some(quality) = profile.quality {
                 config.video.quality = quality;
@@ -1628,5 +1664,34 @@ type = "gdrive"
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn video_codec_defaults_overrides_and_scales_preset_bitrates() {
+        let base = Config::default();
+        assert_eq!(base.video.codec, VideoCodec::H264);
+        let h264_kbps = base.video.target_kbps();
+
+        let hevc = parse("[video]\ncodec = \"hevc\"").unwrap();
+        assert_eq!(hevc.video.codec, VideoCodec::Hevc);
+        assert!(hevc.video.target_kbps().abs_diff(h264_kbps * 75 / 100) <= 1);
+
+        let av1 = parse("[video]\ncodec = \"av1\"").unwrap();
+        assert_eq!(av1.video.codec, VideoCodec::Av1);
+        assert!(av1.video.target_kbps().abs_diff(h264_kbps * 65 / 100) <= 1);
+
+        // Custom bitrate is never scaled down by codec.
+        let custom =
+            parse("[video]\ncodec = \"av1\"\nquality = \"custom\"\nbitrate_kbps = 15000").unwrap();
+        assert_eq!(custom.video.target_kbps(), 15_000);
+
+        // Per-game profile can override codec (GAME-03, ENC-06, ENC-07).
+        let with_profile = parse(
+            "[games.profiles.\"Valorant\"]\n\
+             codec = \"hevc\"",
+        )
+        .unwrap();
+        let effective = with_profile.for_game("Valorant", "VALORANT.exe");
+        assert_eq!(effective.video.codec, VideoCodec::Hevc);
     }
 }

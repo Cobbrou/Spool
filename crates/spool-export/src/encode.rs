@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use spool_buffer::Packet;
-use spool_encode::ffmpeg::{EncodedPacket, H264Encoder, RateControl, Settings};
+use spool_encode::ffmpeg::{EncodedPacket, RateControl, Settings, VideoCodec, VideoEncoder};
 use spool_gpu::d3d11::create_device;
 use spool_gpu::decode::{FrameReader, VideoInfo};
 use spool_mux::mp4::{Track, read_audio, write};
@@ -95,6 +95,7 @@ fn settings(info: VideoInfo, bitrate: i64) -> Settings {
         width,
         height,
         fps,
+        codec: VideoCodec::H264,
         rate: RateControl::Vbr(bitrate),
     }
 }
@@ -105,13 +106,13 @@ fn encode(
     device: &windows::Win32::Graphics::Direct3D11::ID3D11Device,
     clip: &Path,
     bitrate: i64,
-) -> Result<(H264Encoder, Vec<Packet>), ExportError> {
+) -> Result<(VideoEncoder, Vec<Packet>), ExportError> {
     let mut reader = FrameReader::open(device, clip, |info| {
         let s = settings(info, bitrate);
         (s.width, s.height)
     })?;
     let settings = settings(reader.info(), bitrate);
-    let mut encoder = H264Encoder::new(device, &settings)?;
+    let mut encoder = VideoEncoder::new(device, &settings)?;
     let mut packets = Vec::new();
     let mut keep = |p: EncodedPacket<'_>| {
         packets.push(Packet {
@@ -178,9 +179,10 @@ mod tests {
             width: SIZE.0,
             height: SIZE.1,
             fps: FPS,
+            codec: VideoCodec::H264,
             rate: RateControl::Vbr(8_000_000),
         };
-        let mut encoder = H264Encoder::new(&device, &settings).unwrap();
+        let mut encoder = VideoEncoder::new(&device, &settings).unwrap();
         let mut video = Vec::new();
         let mut keep = |p: EncodedPacket<'_>| {
             video.push(Packet {

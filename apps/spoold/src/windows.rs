@@ -476,6 +476,7 @@ fn pipeline_config(
             width: video.width,
             height: video.height,
             fps: video.fps,
+            codec: video.codec,
             rate: match video.rate_control {
                 config::RateControl::Cbr => RateControl::Cbr(i64::from(video.target_kbps()) * 1000),
                 config::RateControl::Vbr => RateControl::Vbr(i64::from(video.target_kbps()) * 1000),
@@ -1059,11 +1060,15 @@ fn control(
                             rec.path.display(),
                             length.as_secs_f64()
                         );
+                        let actual_codec = pipeline
+                            .as_ref()
+                            .map_or(active.pipeline.video.codec, Pipeline::video_codec);
                         if let Some((sidecar, sidecar_path)) =
                             record(library.as_ref(), &rec.path, rec.at, |id| {
                                 let mut sidecar = clip_sidecar(
                                     id,
                                     &active.pipeline,
+                                    actual_codec,
                                     rec.at,
                                     length,
                                     rec.game,
@@ -1221,10 +1226,18 @@ fn control(
                     rec.path.display(),
                     length.as_secs_f64()
                 );
+                let actual_codec = pipeline.video_codec();
                 if let Some((sidecar, sidecar_path)) =
                     record(library.as_ref(), &rec.path, rec.at, |id| {
-                        let mut sidecar =
-                            clip_sidecar(id, &active.pipeline, rec.at, length, rec.game, false);
+                        let mut sidecar = clip_sidecar(
+                            id,
+                            &active.pipeline,
+                            actual_codec,
+                            rec.at,
+                            length,
+                            rec.game,
+                            false,
+                        );
                         sidecar.markers_ms = markers
                             .iter()
                             .map(|m| u64::try_from(m.as_millis()).unwrap_or(u64::MAX))
@@ -1291,8 +1304,12 @@ fn execute_save_clip(
                 path.display(),
                 length.as_secs_f64()
             );
+            let actual_codec = pipeline
+                .as_ref()
+                .map_or(active.pipeline.video.codec, Pipeline::video_codec);
             if let Some((sidecar, sidecar_path)) = record(library, &path, at, |id| {
-                let mut sidecar = clip_sidecar(id, &active.pipeline, at, length, game, true);
+                let mut sidecar =
+                    clip_sidecar(id, &active.pipeline, actual_codec, at, length, game, true);
                 sidecar.markers_ms = markers
                     .iter()
                     .map(|m| u64::try_from(m.as_millis()).unwrap_or(u64::MAX))
@@ -1816,6 +1833,7 @@ fn record(
 fn clip_sidecar(
     id: String,
     config: &spool_pipeline::Config,
+    codec: spool_pipeline::VideoCodec,
     at: Timestamp,
     length: Duration,
     game: Game,
@@ -1830,7 +1848,7 @@ fn clip_sidecar(
         game,
         duration_ms: u64::try_from(length.as_millis()).unwrap_or(u64::MAX),
         video: Video {
-            codec: "h264".into(),
+            codec: codec.as_str().into(),
             width: config.video.width,
             height: config.video.height,
             fps: config.video.fps,
