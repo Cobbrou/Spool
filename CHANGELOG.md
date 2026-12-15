@@ -4,6 +4,12 @@ All notable changes to Spool are documented in this file. It is generated
 from commit messages by [git-cliff](https://git-cliff.org/); versions follow
 [Semantic Versioning](https://semver.org/) and the [roadmap](docs/roadmap.md).
 
+## [0.4.0] — 2026-12-15
+
+Phase 4 milestone release — advanced capture, encoding, audio, storage and library power features: 4K/240 fps capture, HEVC and AV1 hardware encoding, 10-bit HDR capture with GPU SDR tone-mapping for exports and screenshots, aspect-ratio letterboxing; per-app WASAPI Process Loopback audio (`game_only`, `exclude_app`, dedicated voice track), per-track volume gain and mic-mute hotkey; disk-backed rolling replay buffer (up to 2 hours) with rewind (`--ago`), before+after clip saving, moment markers, automatic capture pause (lock/minimized/idle), disk-space guard and pipeline health counters; deferred background HEVC/AV1 compression, self-healing `library.db` and thumbnail skip cache, custom clip titles and notes, multi-select batch actions, date headers, compact list view, per-game disk usage and NLE player controls; client-side `age` encryption and multi-destination sync rules; borderless in-game notification overlay (zero injection), XInput gamepad hotkeys, loopback HTTP JSON API, and `spool doctor` / `compress` / `library` CLI commands.
+
+Known limitations: final UI rework (UX-18), code signing, Google OAuth app publication, full 3-vendor hardware test matrix and 24 h endurance validation remain before `v1.0.0`.
+
 ## [0.3.1] — 2026-12-15
 
 Patch release from the full `0.3.0` performance, reliability and security audit: ring-slab replay buffer, high-resolution frame pacing and MMCSS for `encode-video`, streaming trims and downloads, k-way MP4 merge, fat LTO release builds, D3D11 device-lost recovery, OAuth loopback and Windows Credential Manager chunking for large tokens, `only_if_synced` retention quota and thumbnail cleanup fixes, UWP game detection, zero-alloc minidump handler, and UI/accessibility/i18n fixes (including share-link copy in Player & Inspector).
