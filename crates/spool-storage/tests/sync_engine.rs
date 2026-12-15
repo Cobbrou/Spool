@@ -105,15 +105,26 @@ impl StorageBackend for FlakyBackend {
             });
         }
         let n = self.calls.fetch_add(1, Ordering::Relaxed);
+        // A network round trip: the point where a killed daemon stops mid-upload.
+        tokio::time::sleep(Duration::from_millis(2)).await;
         if n.is_multiple_of(5) || n % 5 == 2 {
             return Err(StorageError::Transient {
                 backend: self.id().to_owned(),
                 message: "simulated connection reset".into(),
             });
         }
-        self.inner
+        let stat = self
+            .inner
             .upload_file(local_path, remote_path, options)
-            .await
+            .await?;
+        if n % 7 == 3 {
+            // The bytes reached the remote but the connection dropped before the reply.
+            return Err(StorageError::Transient {
+                backend: self.id().to_owned(),
+                message: "simulated connection drop after write".into(),
+            });
+        }
+        Ok(stat)
     }
 
     async fn upload_bytes(
@@ -282,23 +293,36 @@ async fn pause_while_gaming_blocks_uploads_until_game_exits() {
     assert_eq!(queue.summary().unwrap().synced, 1);
 }
 
-#[tokio::test]
-async fn hundred_clips_randomly_interrupted_zero_loss_zero_duplicates() {
+/// Phase 3 exit criterion: 100 uploads randomly interrupted by network drops
+/// and daemon restarts. Each "daemon run" is its own runtime, killed after a
+/// varying time with uploads still in flight, and the next one reopens
+/// `sync.db` from disk, as `spoold` does after a crash.
+#[test]
+fn hundred_clips_randomly_interrupted_zero_loss_zero_duplicates() {
     let dir = TempDir::new().unwrap();
     let db_path = dir.path().join("sync-100.db");
     let flaky = Arc::new(FlakyBackend::new("flaky", "Spool"));
     let backend: Arc<dyn StorageBackend> = flaky.clone();
 
-    let queue = Arc::new(SyncQueue::open(&db_path).unwrap());
     let (_tx, rx) = watch::channel(false);
     let settings = SyncSettings {
         pause_while_gaming: true,
         max_concurrent_uploads: NonZeroU32::new(4).unwrap(),
         bandwidth_limit_kbps: None,
     };
-    let engine = SyncEngine::new(queue.clone(), [backend.clone()], settings, rx)
+    let start_daemon = || {
+        let queue = Arc::new(SyncQueue::open(&db_path).unwrap());
+        let engine = SyncEngine::new(
+            queue.clone(),
+            [backend.clone()],
+            settings.clone(),
+            rx.clone(),
+        )
         .with_base_backoff(Duration::ZERO);
+        (queue, engine)
+    };
 
+    let (queue, engine) = start_daemon();
     for i in 0..100u32 {
         let id = format!("01JF3Z8Q7X5K2M9N4P6R{:06}", i);
         let payload = format!("clip-payload-{i:04}").into_bytes();
@@ -317,23 +341,56 @@ async fn hundred_clips_randomly_interrupted_zero_loss_zero_duplicates() {
         );
     }
 
-    // Drain with repeated simulated restarts + transient network failures.
-    for _round in 0..20 {
-        queue.recover_interrupted().unwrap();
-        let _ = engine.drain_due().await.unwrap();
-        let summary = queue.summary().unwrap();
-        if summary.synced == 100 {
+    drop((queue, engine));
+
+    let mut kills = 0;
+    let mut recovered = 0;
+    for round in 0..200u64 {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let (queue, engine) = start_daemon();
+        recovered += queue.recover_interrupted().unwrap();
+        // The first 30 runs are killed after 3–25 ms; later ones may finish.
+        let budget = if round < 30 {
+            Duration::from_millis(3 + round * 7 % 23)
+        } else {
+            Duration::from_secs(10)
+        };
+        let finished =
+            rt.block_on(async { tokio::time::timeout(budget, engine.drain_due()).await });
+        // Kill: in-flight upload tasks are dropped at their next await point.
+        rt.shutdown_timeout(Duration::from_secs(1));
+        match finished {
+            Ok(drained) => {
+                drained.unwrap();
+            }
+            Err(_) => kills += 1,
+        }
+        if queue.summary().unwrap().synced == 100 {
             break;
         }
     }
+    assert!(kills > 0, "no daemon run was killed mid-drain");
+    assert!(recovered > 0, "no upload was interrupted mid-flight");
 
+    let queue = SyncQueue::open(&db_path).unwrap();
     let summary = queue.summary().unwrap();
-    assert_eq!(summary.synced, 100, "all 100 clips must sync: {summary:?}");
+    let failed = queue.list(Some(SyncState::Failed)).unwrap();
+    assert_eq!(
+        summary.synced,
+        100,
+        "all 100 clips must sync: {summary:?}, first failure: {:?}",
+        failed.first().and_then(|j| j.last_error.as_deref())
+    );
     assert_eq!(summary.queued, 0);
     assert_eq!(summary.uploading, 0);
     assert_eq!(summary.failed, 0);
 
-    let remote_files = backend.list("Spool").await.unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let remote_files = rt.block_on(backend.list("Spool")).unwrap();
     let mp4_count = remote_files
         .iter()
         .filter(|e| e.path.ends_with(".mp4"))

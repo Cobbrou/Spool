@@ -70,11 +70,14 @@ impl StorageError {
     ///
     /// Permanent errors (revoked auth, full quota, invalid config, missing
     /// local file) transition the job to `Failed` until the user intervenes.
+    /// Other local I/O errors (a file locked by an antivirus scan, a read cut
+    /// short by a shutdown) are retried.
     pub fn is_transient(&self) -> bool {
-        matches!(
-            self,
-            Self::Transient { .. } | Self::RateLimited { .. } | Self::Verification { .. }
-        )
+        match self {
+            Self::Transient { .. } | Self::RateLimited { .. } | Self::Verification { .. } => true,
+            Self::Io { source, .. } => source.kind() != io::ErrorKind::NotFound,
+            _ => false,
+        }
     }
 
     /// Maps an OpenDAL error into a classified [`StorageError`].

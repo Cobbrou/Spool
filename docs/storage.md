@@ -72,7 +72,7 @@ stateDiagram-v2
 ```
 
 - **Persistent queue** in SQLite: survives daemon and PC restarts.
-- **Retry** with exponential backoff and jitter; transient errors (network, 5xx, 429) are distinguished from permanent ones (full quota, revoked token).
+- **Retry** with exponential backoff and jitter; transient errors (network, 5xx, 429, a local file locked for a moment) are distinguished from permanent ones (full quota, revoked token, local file gone).
 - **Verification**: size comparison and, when the backend allows it, hash comparison (Drive MD5, S3 ETag) with the local hash.
 - **Bandwidth**: configurable limit, and *automatic pause* while a game is in the foreground.
 - **Concurrency**: configurable number of parallel uploads (default: 1, to avoid saturating the uplink).
