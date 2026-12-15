@@ -4,7 +4,7 @@
 
 Spool is a game capture and clipping tool written in **Rust**, designed as a lightweight, free (GPL-3.0) and privacy-respecting alternative to Medal, ShadowPlay, AMD ReLive, Xbox Game Bar and Outplayed.
 
-> 🚧 **Status: phase 1 — MVP "Instant Replay".** Phase 0 (foundations: workspace, CI, technical spikes, synthetic test sources) is done. A first daemon, `spoold`, keeps a replay buffer of the screen and saves clips on a hotkey; its Windows installer ships with the first release, `v0.1.0`. See the [roadmap](./docs/roadmap.md).
+> 🚧 **Status: phase 4 — advanced capture & quality, towards `v1.0`.** Phases 0, 2 and 3 are done: a daemon, `spoold`, keeps a replay buffer and saves clips on a hotkey, the `spool-app` window manages the library, and clips sync to your own storage (Google Drive, S3/R2, WebDAV, OneDrive, Dropbox, SFTP). Phase 1's reference-setup benchmarks and endurance run continue in parallel. See the [roadmap](./docs/roadmap.md).
 
 ---
 
@@ -61,8 +61,8 @@ flowchart LR
 |---|---|---|
 | 0 | Foundations: docs, ADRs, technical spikes (done) | — |
 | 1 | MVP "Instant Replay" on Windows | `v0.1` |
-| 2 | Library & interface | `v0.2` |
-| 3 | External storage & sharing | `v0.3` |
+| 2 | Library & interface (done) | `v0.2` |
+| 3 | External storage & sharing (done) | `v0.3` |
 | 4 | Advanced capture & quality | **`v1.0`** |
 | 5 | Linux & Steam Deck | `v1.1` |
 | 6 | Editor & creation | `v1.2` |

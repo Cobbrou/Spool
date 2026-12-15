@@ -15,8 +15,8 @@ Progress is tracked with checkboxes: `[x]` done, `[ ]` to do. A phase is ✅ don
 | ✅ | **0** | [Foundations](#phase-0--foundations) | Frame the project, prototype technical risks, set up the skeleton | — |
 | 🚧 | **1** | [MVP "Instant Replay"](#phase-1--mvp-instant-replay-v01) | Clip the last 30 seconds with one key, on Windows, with no FPS loss | `v0.1` |
 | ✅ | **2** | [Library & interface](#phase-2--library--interface-v02) | Find, watch, sort and trim your clips | `v0.2` |
-| 🚧 | **3** | [External storage & sharing](#phase-3--external-storage--sharing-v03) | Google Drive, S3/R2, WebDAV… and one-click sharing | `v0.3` |
-| ⬜ | **4** | [Advanced capture & quality](#phase-4--advanced-capture--quality-v10) | Multi-track, per-app audio, HDR/AV1, long timeline, overlay | `v1.0` |
+| ✅ | **3** | [External storage & sharing](#phase-3--external-storage--sharing-v03) | Google Drive, S3/R2, WebDAV… and one-click sharing | `v0.3` |
+| 🚧 | **4** | [Advanced capture & quality](#phase-4--advanced-capture--quality-v10) | Multi-track, per-app audio, HDR/AV1, long timeline, overlay | `v1.0` |
 | ⬜ | **5** | [Linux & Steam Deck](#phase-5--linux--steam-deck-v11) | First-class Linux support | `v1.1` |
 | ⬜ | **6** | [Editor & creation](#phase-6--editor--creation-v12) | Editor, montage, vertical formats, export to social networks | `v1.2` |
 | ⬜ | **7** | [Auto-clip & intelligence](#phase-7--auto-clip--intelligence-v13) | Game integrations, auto-clip, local AI | `v1.3` |
@@ -189,7 +189,7 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 
 ## Phase 3 — External storage & sharing (`v0.3`)
 
-**Status**: 🚧 in progress.
+**Status**: ✅ done, closed on 2026-12-15: every exit criterion is met; release `v0.3.0` to tag. UX-17 is superseded by UX-18 (phase 4), and publishing the Google OAuth app moves to phase 4, before the first official release (`v1.0`).
 
 **Goal**: the "Bring Your Own Storage" differentiator.
 
@@ -199,18 +199,18 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 - [x] Sharing: SHR-02 (link), SHR-03 (Discord webhook): the webhook URL is kept in the OS keychain and checked to be Discord's; `spool discord post` and the player's "Post to Discord" send the file up to 10 MB, else the share link of a synced clip
 - [x] SHR-08 — Discord Rich Presence (opt-in): local Discord client IPC only (`\\.\pipe\discord-ipc-{0..9}`), no account link and no network calls; reports detected game, buffer/recording state and clips saved this session, live-reloaded from `[discord]` in `config.toml` and `spool-app` Settings
 - [x] Export: EDT-03 (target size, Discord presets), EDT-04 (basic presets): `spool-export` re-encodes on the GPU (Media Foundation decode, the capture's encoder, audio copied) to fit 10, 50 or 500 MB or a size in MB, at most 3 passes, as a new clip next to the source ([ADR-0023](./adr/0023-export-decoding.md)); `spool export` and the player's Export panel
-- [ ] UX-17 — UI rework of `spool-app`: navigation, library, player and settings redesigned as one consistent interface, with the phase 3 surfaces (storage backends and sync status, sharing, Discord webhook, exports) built in rather than added on. Done so far: design tokens, custom title bar with capture controls, 220 px sidebar with sync status, grid with a preview inspector, `Dropdown` in place of every `<select>`
+- [x] ~~UX-17 — UI rework of `spool-app`~~: superseded by UX-18 in phase 4. What landed stays: design tokens, custom title bar with capture controls, 220 px sidebar with sync status, grid with a preview inspector, `Dropdown` in place of every `<select>`
 
 ### Exit criteria
-- [ ] Upload of 100 clips randomly interrupted (network drops, restarts): zero loss, zero duplicates.
-- [ ] No upload during a match (default rule) verified.
-- [ ] Google OAuth app published (`drive.file` scope).
+- [x] Upload of 100 clips randomly interrupted (network drops, restarts): zero loss, zero duplicates. `spool-storage`'s `hundred_clips_randomly_interrupted_zero_loss_zero_duplicates`: 30 daemon runs killed mid-upload, `sync.db` reopened from disk each time, about half the uploads cut before or after the bytes reach the remote; 100 clips synced, 100 remote MP4s and sidecars. It found that a local read cut short was a permanent failure: local I/O errors are now retried, except a missing file.
+- [x] No upload during a match (default rule) verified: `pause_while_gaming_blocks_uploads_until_game_exits` with the default settings; `spoold` feeds game detection to the sync worker.
+- Moved to phase 4: Google OAuth app published (`drive.file` scope). Until then, Google Drive works with the app in testing mode for listed testers, or with a client ID of the user's own.
 
 ---
 
 ## Phase 4 — Advanced capture & quality (`v1.0`)
 
-**Status**: ⬜ planned.
+**Status**: 🚧 in progress.
 
 **Goal**: match and exceed the capture quality of vendor tools. **End of this phase = version 1.0.**
 
@@ -221,6 +221,7 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 - [ ] UX: UX-04 (notification overlay), UX-05 (gamepad hotkey), UX-11 (local API), UX-18 (final UI rework: UX-17 still reads as generic)
 - [ ] Storage: STO-11 (encryption), STO-12 (multiple destinations), LIB-10 (deferred compression)
 - [ ] Code signing, signed in-app updates on the stable and beta channels in production, complete user documentation
+- [ ] Google OAuth app published (`drive.file` scope), moved from phase 3
 
 ### Exit criteria
 - [ ] Full hardware test matrix (3 vendors × SDR/HDR × 1–2 displays).
