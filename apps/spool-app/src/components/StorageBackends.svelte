@@ -1,4 +1,8 @@
 <script lang="ts">
+  import Copy from '@lucide/svelte/icons/copy';
+  import KeyRound from '@lucide/svelte/icons/key-round';
+  import Lock from '@lucide/svelte/icons/lock';
+  import LockOpen from '@lucide/svelte/icons/lock-open';
   import Trash2 from '@lucide/svelte/icons/trash-2';
   import { invoke } from '@tauri-apps/api/core';
   import { t } from '../i18n.svelte';
@@ -44,6 +48,7 @@
       keyPath: '',
       path: '',
       upload: 'all' as Upload,
+      encrypt: false,
     };
   }
 
@@ -51,6 +56,70 @@
   let form = $state(emptyForm());
   // The backend being tested or signed in, `new` for the one being added.
   let busy = $state<string | null>(null);
+
+  // Client-side age encryption key state (STO-11).
+  let encryptionPublicKey = $state<string | null>(null);
+  let encryptionBusy = $state(false);
+  let generatedRecoveryKey = $state<string | null>(null);
+  let importingKey = $state(false);
+  let importKeyText = $state('');
+
+  const anyEncryptedBackend = $derived(storage.backends.some((b) => Boolean(b.encrypt)));
+
+  $effect(() => {
+    invoke<string | null>('storage_encryption_status')
+      .then((key) => {
+        encryptionPublicKey = key;
+      })
+      .catch(() => {
+        encryptionPublicKey = null;
+      });
+  });
+
+  async function generateKey() {
+    encryptionBusy = true;
+    try {
+      const res = await invoke<{ public_key: string; recovery_key: string }>('storage_encryption_generate');
+      encryptionPublicKey = res.public_key;
+      generatedRecoveryKey = res.recovery_key;
+      importingKey = false;
+      onToast(t('storage-encryption-generated'), 'success');
+    } catch (e) {
+      onToast(t('storage-encryption-error', { error: String(e) }), 'error');
+    } finally {
+      encryptionBusy = false;
+    }
+  }
+
+  async function copyRecoveryKey(explicit?: string) {
+    encryptionBusy = true;
+    try {
+      const text = explicit ?? (await invoke<string>('storage_encryption_export'));
+      await navigator.clipboard.writeText(text);
+      onToast(t('storage-encryption-copied'), 'success');
+    } catch (e) {
+      onToast(t('storage-encryption-error', { error: String(e) }), 'error');
+    } finally {
+      encryptionBusy = false;
+    }
+  }
+
+  async function importKey() {
+    if (!importKeyText.trim()) return;
+    encryptionBusy = true;
+    try {
+      const pubkey = await invoke<string>('storage_encryption_import', { key: importKeyText });
+      encryptionPublicKey = pubkey;
+      generatedRecoveryKey = null;
+      importKeyText = '';
+      importingKey = false;
+      onToast(t('storage-encryption-imported'), 'success');
+    } catch (e) {
+      onToast(t('storage-encryption-error', { error: String(e) }), 'error');
+    } finally {
+      encryptionBusy = false;
+    }
+  }
 
   const complete = $derived.by(() => {
     const filled = (value: string) => value.trim() !== '';
@@ -73,7 +142,7 @@
   }
 
   function fromForm(id: string, name: string): StorageBackendConfig {
-    const base = { id, name, enabled: true, root: 'Spool' };
+    const base = { id, name, enabled: true, root: 'Spool', encrypt: form.encrypt };
     const optional = (value: string) => value.trim() || null;
     switch (form.kind) {
       case 's3':
@@ -186,7 +255,7 @@
   }
 </script>
 
-{#snippet field(id: string, label: string, key: Exclude<keyof typeof form, 'kind' | 'upload'>, type = 'text', placeholder = '')}
+{#snippet field(id: string, label: string, key: Exclude<keyof typeof form, 'kind' | 'upload' | 'encrypt'>, type = 'text', placeholder = '')}
   <div class="field-row">
     <label for={id}>{label}</label>
     <input {id} class="input" {type} {placeholder} autocomplete="off" bind:value={form[key]} />
@@ -204,10 +273,30 @@
         <input type="checkbox" bind:checked={backend.enabled} />
         <span class="backend-name">
           {backend.name}
-          <span class="meta">{t(`storage-kind-${backend.type}`)} · <span class="mono">{backend.id}</span></span>
+          <span class="meta">
+            {t(`storage-kind-${backend.type}`)} · <span class="mono">{backend.id}</span>
+            {#if backend.encrypt}
+              · <span class="encrypted-tag">{t('storage-encrypt-badge')}</span>
+            {/if}
+          </span>
         </span>
       </label>
       <div class="actions">
+        <button
+          class="btn btn-sm btn-ghost btn-icon"
+          class:encrypt-on={Boolean(backend.encrypt)}
+          type="button"
+          aria-pressed={Boolean(backend.encrypt)}
+          aria-label={t('storage-encrypt-toggle', { name: backend.name })}
+          title={t('storage-encrypt-toggle', { name: backend.name })}
+          onclick={() => (backend.encrypt = !backend.encrypt)}
+        >
+          {#if backend.encrypt}
+            <Lock size={15} strokeWidth={1.5} />
+          {:else}
+            <LockOpen size={15} strokeWidth={1.5} />
+          {/if}
+        </button>
         <Dropdown
           value={uploadOf(storage.rules, backend.id)}
           options={uploadOptions}
@@ -270,6 +359,13 @@
         <label for="storage-upload">{t('storage-upload')}</label>
         <Dropdown id="storage-upload" bind:value={form.upload} options={uploadOptions} />
       </div>
+      <label class="toggle-row">
+        <input type="checkbox" bind:checked={form.encrypt} />
+        <span class="backend-name">
+          <span>{t('storage-encrypt')}</span>
+          <span class="hint">{t('storage-encrypt-hint')}</span>
+        </span>
+      </label>
       <div class="form-actions">
         <button
           class="btn btn-sm btn-ghost"
@@ -292,6 +388,114 @@
       <button class="btn btn-sm" type="button" onclick={() => (adding = true)}>{t('storage-add')}</button>
     </div>
   {/if}
+
+  <div class="encryption-card">
+    <div class="encryption-header">
+      <span class="encryption-title">
+        <KeyRound size={15} strokeWidth={1.5} />
+        {t('storage-encryption-title')}
+      </span>
+      <div class="actions">
+        {#if encryptionPublicKey}
+          <button
+            class="btn btn-sm"
+            type="button"
+            disabled={encryptionBusy}
+            onclick={() => copyRecoveryKey()}
+          >
+            <Copy size={14} strokeWidth={1.5} />
+            {t('storage-encryption-copy-recovery')}
+          </button>
+        {:else}
+          <button
+            class="btn btn-sm btn-primary"
+            type="button"
+            disabled={encryptionBusy}
+            onclick={generateKey}
+          >
+            {t('storage-encryption-generate')}
+          </button>
+        {/if}
+        <button
+          class="btn btn-sm btn-ghost"
+          type="button"
+          disabled={encryptionBusy}
+          onclick={() => {
+            importingKey = !importingKey;
+            importKeyText = '';
+          }}
+        >
+          {t('storage-encryption-import')}
+        </button>
+      </div>
+    </div>
+
+    {#if encryptionPublicKey}
+      <p class="meta">
+        {t('storage-encryption-public-key')}: <span class="mono pubkey">{encryptionPublicKey}</span>
+      </p>
+    {:else if anyEncryptedBackend}
+      <p class="warning">{t('storage-encryption-missing-warning')}</p>
+    {:else}
+      <p class="hint">{t('storage-encryption-none')}</p>
+    {/if}
+
+    {#if generatedRecoveryKey}
+      <div class="recovery-box">
+        <p class="warning">{t('storage-encryption-recovery-warning')}</p>
+        <pre class="recovery-pre mono">{generatedRecoveryKey}</pre>
+        <div class="form-actions">
+          <button
+            class="btn btn-sm"
+            type="button"
+            onclick={() => copyRecoveryKey(generatedRecoveryKey ?? undefined)}
+          >
+            <Copy size={14} strokeWidth={1.5} />
+            {t('storage-encryption-copy-recovery')}
+          </button>
+          <button
+            class="btn btn-sm btn-primary"
+            type="button"
+            onclick={() => (generatedRecoveryKey = null)}
+          >
+            {t('storage-encryption-dismiss')}
+          </button>
+        </div>
+      </div>
+    {/if}
+
+    {#if importingKey}
+      <div class="import-box">
+        <textarea
+          class="input mono import-textarea"
+          rows="3"
+          placeholder={t('storage-encryption-import-placeholder')}
+          bind:value={importKeyText}
+        ></textarea>
+        <div class="form-actions">
+          <button
+            class="btn btn-sm btn-ghost"
+            type="button"
+            disabled={encryptionBusy}
+            onclick={() => {
+              importingKey = false;
+              importKeyText = '';
+            }}
+          >
+            {t('update-modal-cancel')}
+          </button>
+          <button
+            class="btn btn-sm btn-primary"
+            type="button"
+            disabled={encryptionBusy || !importKeyText.trim()}
+            onclick={importKey}
+          >
+            {t('storage-encryption-import-confirm')}
+          </button>
+        </div>
+      </div>
+    {/if}
+  </div>
 </div>
 
 <style>
@@ -380,5 +584,79 @@
     display: flex;
     justify-content: flex-end;
     gap: 8px;
+  }
+
+  .encrypted-tag {
+    color: var(--accent);
+    font-weight: 500;
+  }
+
+  .encrypt-on {
+    color: var(--accent);
+  }
+
+  .encryption-card {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 8px;
+    padding: 10px 12px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    background: var(--bg-elevated);
+  }
+
+  .encryption-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .encryption-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-weight: 500;
+    color: var(--text-primary);
+  }
+
+  .pubkey {
+    overflow-wrap: anywhere;
+  }
+
+  .warning {
+    margin: 0;
+    font-size: 12px;
+    color: var(--status-danger);
+  }
+
+  .recovery-box,
+  .import-box {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-top: 6px;
+    border-top: 1px solid var(--border-subtle);
+  }
+
+  .recovery-pre {
+    margin: 0;
+    padding: 8px 10px;
+    font-size: 11px;
+    line-height: 1.5;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    background: var(--bg-canvas);
+    color: var(--text-primary);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    user-select: all;
+  }
+
+  .import-textarea {
+    width: 100%;
+    resize: vertical;
+    font-size: 12px;
   }
 </style>

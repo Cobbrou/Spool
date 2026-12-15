@@ -60,6 +60,9 @@ pub enum StorageError {
     #[error("cannot post to Discord: {0}")]
     Discord(String),
 
+    #[error("encryption error: {0}")]
+    Crypto(String),
+
     #[error("backend `{backend}` failed: {message}")]
     Backend { backend: String, message: String },
 }

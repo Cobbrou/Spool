@@ -11,7 +11,9 @@ use spool_storage::discord::{WEBHOOK_SECRET_KEY, store_webhook};
 use spool_storage::{
     OAuthProvider, PendingAuth, S3Credentials, SecretStore, StorageBackend, StorageError,
     SyncEngine, SyncQueue, SyncState, WebDavCredentials, build_backend, client_secret_key,
-    clip_share_link, delete_credentials, discord, rebuild_from_remote, store_credentials,
+    clip_share_link, delete_credentials, delete_identity, discord, format_recovery_key,
+    generate_identity, load_identity, parse_identity, public_key, rebuild_from_remote,
+    store_credentials, store_identity,
 };
 use tokio::sync::watch;
 
@@ -180,9 +182,10 @@ pub fn storage_list() -> anyhow::Result<()> {
             StorageBackendKind::Local { .. } => "local",
         };
         let state = if b.enabled { "enabled" } else { "disabled" };
+        let enc = if b.encrypt { ", encrypted" } else { "" };
         println!(
-            "{}  [{}]  {}  (root: {}, {})",
-            b.id, kind, b.name, b.root, state
+            "{}  [{}]  {}  (root: {}, {}{})",
+            b.id, kind, b.name, b.root, state, enc
         );
     }
     Ok(())
@@ -267,6 +270,75 @@ pub fn storage_logout(backend_id: &str) -> anyhow::Result<()> {
     let secrets = KeychainSecrets::default();
     delete_credentials(&secrets, backend_id)?;
     println!("removed credentials for `{backend_id}` from the OS keychain");
+    Ok(())
+}
+
+/// Shows whether a client-side `age` encryption key is stored in the OS keychain (STO-11).
+pub fn storage_key_status() -> anyhow::Result<()> {
+    let secrets = KeychainSecrets::default();
+    match load_identity(&secrets)? {
+        Some(identity) => {
+            println!("encryption key configured in the OS keychain");
+            println!("public key: {}", public_key(&identity));
+        }
+        None => {
+            println!("no encryption key configured (run `spool storage key generate`)");
+        }
+    }
+    Ok(())
+}
+
+/// Generates a new `age` encryption key and saves it in the OS keychain (STO-11).
+pub fn storage_key_generate(force: bool) -> anyhow::Result<()> {
+    let secrets = KeychainSecrets::default();
+    if !force && load_identity(&secrets)?.is_some() {
+        bail!(
+            "an encryption key is already stored in the OS keychain; \
+             back it up with `spool storage key export` first, then pass `--force` to replace it"
+        );
+    }
+    let identity = generate_identity();
+    store_identity(&secrets, &identity)?;
+    println!("generated new age encryption key and saved it in the OS keychain");
+    println!("public key: {}", public_key(&identity));
+    println!(
+        "run `spool storage key export` and store the recovery key somewhere safe: \
+         without it, encrypted clips cannot be decrypted"
+    );
+    Ok(())
+}
+
+/// Prints the `age` recovery key file to stdout (STO-11).
+pub fn storage_key_export() -> anyhow::Result<()> {
+    let secrets = KeychainSecrets::default();
+    let identity = load_identity(&secrets)?.context(
+        "no encryption key stored in the OS keychain (run `spool storage key generate` first)",
+    )?;
+    print!("{}", format_recovery_key(&identity));
+    Ok(())
+}
+
+/// Imports an `age` secret key or recovery key file into the OS keychain (STO-11).
+pub fn storage_key_import(raw_key: &str) -> anyhow::Result<()> {
+    let identity = parse_identity(raw_key)?;
+    let secrets = KeychainSecrets::default();
+    store_identity(&secrets, &identity)?;
+    println!("imported age encryption key into the OS keychain");
+    println!("public key: {}", public_key(&identity));
+    Ok(())
+}
+
+/// Deletes the stored `age` encryption key from the OS keychain (STO-11).
+pub fn storage_key_delete(yes: bool) -> anyhow::Result<()> {
+    if !yes {
+        bail!(
+            "deleting the encryption key makes encrypted remote clips unreadable unless you have a recovery copy; \
+             pass `--yes` to confirm"
+        );
+    }
+    let secrets = KeychainSecrets::default();
+    delete_identity(&secrets)?;
+    println!("removed age encryption key from the OS keychain");
     Ok(())
 }
 

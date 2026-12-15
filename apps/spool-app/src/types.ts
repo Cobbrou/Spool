@@ -68,6 +68,7 @@ export type StorageBackendConfig =
       name: string;
       enabled: boolean;
       root: string;
+      encrypt?: boolean;
       type: 's3';
       endpoint?: string | null;
       region?: string;
@@ -81,6 +82,7 @@ export type StorageBackendConfig =
       name: string;
       enabled: boolean;
       root: string;
+      encrypt?: boolean;
       type: 'webdav';
       endpoint: string;
       username?: string | null;
@@ -90,6 +92,7 @@ export type StorageBackendConfig =
       name: string;
       enabled: boolean;
       root: string;
+      encrypt?: boolean;
       type: 'gdrive' | 'onedrive' | 'dropbox';
       client_id?: string | null;
     }
@@ -98,6 +101,7 @@ export type StorageBackendConfig =
       name: string;
       enabled: boolean;
       root: string;
+      encrypt?: boolean;
       type: 'sftp';
       endpoint: string;
       user: string;
@@ -108,6 +112,7 @@ export type StorageBackendConfig =
       name: string;
       enabled: boolean;
       root: string;
+      encrypt?: boolean;
       type: 'local';
       path: string;
     };

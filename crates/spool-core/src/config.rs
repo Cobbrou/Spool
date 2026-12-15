@@ -421,6 +421,10 @@ pub struct StorageBackendConfig {
     /// Remote root folder prefix (default: `"Spool"`).
     #[serde(default = "default_remote_root")]
     pub root: String,
+    /// Encrypt clips, sidecars and thumbnails client-side with `age` before
+    /// uploading (STO-11). Incompatible with public share links.
+    #[serde(default)]
+    pub encrypt: bool,
     /// Backend-specific non-secret configuration.
     #[serde(flatten)]
     pub kind: StorageBackendKind,
@@ -1481,6 +1485,7 @@ public_url = "https://clips.example.com"
 id = "gdrive-me"
 name = "Google Drive"
 type = "gdrive"
+encrypt = true
 
 [[storage.rules]]
 name = "Favorites to R2"
@@ -1495,6 +1500,8 @@ upload_to = ["r2-main"]
         );
         assert_eq!(cfg.storage.backends.len(), 2);
         assert_eq!(cfg.storage.backends[0].root, "Spool");
+        assert!(!cfg.storage.backends[0].encrypt);
+        assert!(cfg.storage.backends[1].encrypt);
         assert_eq!(cfg.storage.rules.len(), 1);
 
         let dup = r#"

@@ -104,10 +104,12 @@ max_size_gb = 100             # local disk quota
 
 Safeguard: **a clip is never deleted locally unless it has a verified remote copy**, except on explicit user action. Every limit is off by default, and `only_if_synced = false` is that explicit action: until phase 3 uploads clips, retention (LIB-07) deletes nothing without it. Retention deletes a clip and its sidecar for good, not to the Recycle Bin, which would not free the space; age goes first, then the oldest clips over `max_size_gb`, which never deletes the newest clip. It runs when spoold starts and after each saved clip.
 
-## 6. Encryption (optional, P4)
+## 6. Encryption (optional, P4 — STO-11)
 
-- Client-side encryption with `age` before upload, key stored in the OS keychain (+ recovery key export).
-- Incompatible with public share links (by design): intended for private backups.
+- Enabled per backend via `encrypt = true` on `[[storage.backends]]` (or the lock toggle in **Settings → Storage**).
+- Client-side streaming `age` encryption before upload (`EncryptedBackend` in `spool-storage`): clips, `.spool.json` sidecars and thumbnails are stored remotely with a `.age` suffix so they can also be decrypted outside Spool with `age -d -i recovery.txt`.
+- Key stored in the OS keychain (`encryption:age`); newly generated keys use hybrid post-quantum `age` (`AGE-SECRET-KEY-PQ-1…`), while import also accepts classic X25519 keys (`AGE-SECRET-KEY-1…`). Managed via `spool storage key status | generate | export | import | delete` or **Settings → Storage**.
+- Incompatible with public share links (by design): intended for private backups; `share_link` refuses encrypted backends.
 
 ## 7. Multi-PC
 

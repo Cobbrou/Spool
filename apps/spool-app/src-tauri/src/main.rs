@@ -26,7 +26,8 @@ use spool_platform::OsKeychain;
 use spool_storage::{
     OAuthProvider, PendingAuth, QueueSummary, S3Credentials, SecretStore, SftpCredentials,
     StorageError, SyncQueue, WebDavCredentials, build_backend, clip_share_link, delete_credentials,
-    discord, store_credentials,
+    discord, format_recovery_key, generate_identity, load_identity, parse_identity, public_key,
+    store_credentials, store_identity,
 };
 use spool_update::{InstallBlocker, InstallContext, InstallSource, check_install_safety};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -974,6 +975,57 @@ fn storage_logout(backend_id: String) -> Result<(), String> {
     delete_credentials(&secrets, &backend_id).map_err(|e| e.to_string())
 }
 
+/// Public key and recovery key returned when generating a new `age` encryption
+/// identity (STO-11).
+#[derive(Serialize)]
+struct GeneratedEncryptionKey {
+    public_key: String,
+    recovery_key: String,
+}
+
+/// Returns the Bech32 public key (`age1...`) of the stored client-side
+/// encryption key, or `None` when none is configured (STO-11).
+#[tauri::command(async)]
+fn storage_encryption_status() -> Result<Option<String>, String> {
+    let secrets = KeychainSecrets::default();
+    load_identity(&secrets)
+        .map(|opt| opt.map(|id| public_key(&id)))
+        .map_err(|e| e.to_string())
+}
+
+/// Generates a new `age` encryption key, stores it in the OS keychain, and
+/// returns its public key and formatted recovery key (STO-11).
+#[tauri::command(async)]
+fn storage_encryption_generate() -> Result<GeneratedEncryptionKey, String> {
+    let secrets = KeychainSecrets::default();
+    let identity = generate_identity();
+    store_identity(&secrets, &identity).map_err(|e| e.to_string())?;
+    Ok(GeneratedEncryptionKey {
+        public_key: public_key(&identity),
+        recovery_key: format_recovery_key(&identity),
+    })
+}
+
+/// Exports the stored `age` recovery key from the OS keychain (STO-11).
+#[tauri::command(async)]
+fn storage_encryption_export() -> Result<String, String> {
+    let secrets = KeychainSecrets::default();
+    let identity = load_identity(&secrets)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "no encryption key configured".to_owned())?;
+    Ok(format_recovery_key(&identity))
+}
+
+/// Imports an `age` secret key or recovery key file into the OS keychain and
+/// returns its public key (STO-11).
+#[tauri::command(async)]
+fn storage_encryption_import(key: String) -> Result<String, String> {
+    let identity = parse_identity(&key).map_err(|e| e.to_string())?;
+    let secrets = KeychainSecrets::default();
+    store_identity(&secrets, &identity).map_err(|e| e.to_string())?;
+    Ok(public_key(&identity))
+}
+
 /// Generates a shareable URL for a synced clip (SHR-02).
 #[tauri::command]
 async fn storage_share_link(clip_id: String, backend_id: Option<String>) -> Result<String, String> {
@@ -1093,6 +1145,10 @@ fn main() {
             storage_set_sftp,
             storage_login,
             storage_logout,
+            storage_encryption_status,
+            storage_encryption_generate,
+            storage_encryption_export,
+            storage_encryption_import,
             storage_share_link,
             discord_webhook_set,
             discord_save_webhook,

@@ -86,6 +86,9 @@ Commands:
   storage list | test <id> | login <id> | logout <id> | set-s3 <id> <key> [<secret>] | set-webdav <id> [<password>] | set-client-secret <id> [<secret>]
             Manage external storage backends and OS keychain credentials;
             set-client-secret is for a backend's own Google client
+  storage key status | generate [--force] | export | import [<key>] | delete [--yes]
+            Manage the client-side `age` encryption key in the OS keychain
+            (used by backends with `encrypt = true`)
   share <clip-id> [<backend-id>]
             Generate a shareable link for a synced clip
   discord webhook [<url>] | --remove
@@ -159,6 +162,24 @@ fn run(args: &[&str]) -> anyhow::Result<()> {
         ["storage", "set-webdav", backend_id, password] => {
             return storage::storage_set_webdav(backend_id, password);
         }
+        ["storage", "key", "status"] => return storage::storage_key_status(),
+        ["storage", "key", "generate"] => return storage::storage_key_generate(false),
+        ["storage", "key", "generate", "--force"] => return storage::storage_key_generate(true),
+        ["storage", "key", "export"] => return storage::storage_key_export(),
+        ["storage", "key", "import"] => {
+            let raw = if std::io::stdin().is_terminal() {
+                secret("age secret key")?
+            } else {
+                use std::io::Read;
+                let mut buf = String::new();
+                std::io::stdin().take(16 * 1024).read_to_string(&mut buf)?;
+                buf
+            };
+            return storage::storage_key_import(&raw);
+        }
+        ["storage", "key", "import", key] => return storage::storage_key_import(key),
+        ["storage", "key", "delete"] => return storage::storage_key_delete(false),
+        ["storage", "key", "delete", "--yes"] => return storage::storage_key_delete(true),
         ["share", clip_id] => return storage::share_clip(clip_id, None),
         ["share", clip_id, backend_id] => return storage::share_clip(clip_id, Some(backend_id)),
         ["discord", "webhook", "--remove"] => return storage::discord_forget(),

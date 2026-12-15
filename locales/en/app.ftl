@@ -399,6 +399,25 @@ storage-sign-in-error = Sign-in failed: { $error }
 storage-added = { $name } added: save the settings to start uploading.
 storage-add-error = Cannot add this storage: { $error }
 storage-remove = Remove { $name }
+storage-encrypt = Encrypt before upload (age)
+storage-encrypt-hint = Clips are encrypted on this PC before leaving it. Public share links are disabled for encrypted storage.
+storage-encrypt-badge = Encrypted
+storage-encrypt-toggle = Toggle client-side encryption for { $name }
+storage-encryption-title = Client-side encryption (age)
+storage-encryption-none = No encryption key yet. Generate or import one to upload to encrypted storage.
+storage-encryption-missing-warning = At least one storage has encryption enabled, but no key is stored yet.
+storage-encryption-public-key = Public key
+storage-encryption-generate = Generate key
+storage-encryption-generated = Encryption key generated: save your recovery key somewhere safe.
+storage-encryption-copy-recovery = Copy recovery key
+storage-encryption-copied = Recovery key copied to clipboard.
+storage-encryption-import = Import recovery key
+storage-encryption-import-placeholder = Paste an age secret key (AGE-SECRET-KEY-...) or recovery file
+storage-encryption-import-confirm = Import
+storage-encryption-imported = Encryption key imported into the OS keychain.
+storage-encryption-recovery-warning = Save this recovery key in a password manager or offline backup. Without it, encrypted clips cannot be decrypted.
+storage-encryption-dismiss = I saved it
+storage-encryption-error = Encryption key error: { $error }
 
 # Discord Rich Presence (SHR-08)
 field-discord-rpc = Discord Rich Presence

@@ -12,6 +12,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+age = "0.13"
 async-trait = "0.1"
 bytes = "1"
 futures = "0.3"

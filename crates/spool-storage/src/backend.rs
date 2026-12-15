@@ -19,6 +19,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use url::Url;
 
 use crate::StorageError;
+use crate::crypto::{EncryptedBackend, load_identity};
 use crate::oauth::{OAuthClient, OAuthProvider, refresh_tokens};
 use crate::queue::SyncQueue;
 use crate::secrets::{
@@ -396,11 +397,24 @@ impl OpenDalBackend {
 }
 
 /// Factory creating a trait object from `config` and `secrets`.
+/// When `config.encrypt` is `true`, wraps the backend in [`EncryptedBackend`]
+/// using the `age` identity stored in `secrets` (STO-11).
 pub fn build_backend(
     config: &StorageBackendConfig,
     secrets: &Arc<dyn SecretStore>,
 ) -> Result<Arc<dyn StorageBackend>, StorageError> {
-    Ok(Arc::new(OpenDalBackend::from_config(config, secrets)?))
+    let base: Arc<dyn StorageBackend> = Arc::new(OpenDalBackend::from_config(config, secrets)?);
+    if config.encrypt {
+        let identity = load_identity(secrets.as_ref())?.ok_or_else(|| {
+            StorageError::MissingCredentials {
+                backend: config.id.clone(),
+                message: "client-side encryption is enabled, but no age key is stored in the OS keychain (run `spool storage key generate` or generate one in Settings)".into(),
+            }
+        })?;
+        Ok(Arc::new(EncryptedBackend::new(base, Arc::new(identity))))
+    } else {
+        Ok(base)
+    }
 }
 
 /// The share link (SHR-02) of the clip `clip_id` from the backend that
@@ -821,6 +835,7 @@ mod tests {
             name: "Google Drive".into(),
             enabled: true,
             root: "Spool".into(),
+            encrypt: false,
             kind: StorageBackendKind::GDrive {
                 client_id: Some("mine".into()),
             },

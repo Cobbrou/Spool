@@ -467,6 +467,7 @@ async fn s3_public_share_link_uses_configured_public_url() {
         name: "Cloudflare R2".into(),
         enabled: true,
         root: "Spool".into(),
+        encrypt: false,
         kind: StorageBackendKind::S3 {
             endpoint: Some("https://example.r2.cloudflarestorage.com".into()),
             region: "auto".into(),
@@ -486,5 +487,99 @@ async fn s3_public_share_link_uses_configured_public_url() {
     assert_eq!(
         link.as_str(),
         "https://clips.example.com/Spool/Counter-Strike%202/2026-12/clip.mp4"
+    );
+}
+
+#[tokio::test]
+async fn encrypted_backend_syncs_rebuilds_downloads_and_refuses_share_links() {
+    use spool_storage::{EncryptedBackend, generate_identity, store_identity};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let remote_dir = tmp.path().join("remote");
+    let secrets = MemorySecretStore::new();
+    let secrets_arc: Arc<dyn spool_storage::SecretStore> = Arc::new(secrets);
+
+    let cfg = StorageBackendConfig {
+        id: "enc-nas".into(),
+        name: "Encrypted NAS".into(),
+        enabled: true,
+        root: "Spool".into(),
+        encrypt: true,
+        kind: StorageBackendKind::Local {
+            path: remote_dir.clone(),
+        },
+    };
+
+    // Building an encrypted backend without a key in the keychain fails clearly.
+    let err = match build_backend(&cfg, &secrets_arc) {
+        Err(e) => e,
+        Ok(_) => panic!("expected MissingCredentials when no age key is stored"),
+    };
+    assert!(matches!(err, StorageError::MissingCredentials { .. }));
+
+    // Generate and store the age key, then build the encrypted backend.
+    let identity = generate_identity();
+    store_identity(secrets_arc.as_ref(), &identity).unwrap();
+    let backend = build_backend(&cfg, &secrets_arc).unwrap();
+
+    // Also test a SyncEngine full cycle: enqueue -> upload -> verify -> rebuild -> download.
+    let queue = Arc::new(SyncQueue::open(&tmp.path().join("sync.db")).unwrap());
+    let (_tx, in_game) = watch::channel(false);
+    let engine = SyncEngine::new(
+        queue.clone(),
+        [Arc::clone(&backend)],
+        SyncSettings::default(),
+        in_game,
+    );
+
+    let payload: Vec<u8> = (0..(128 * 1024)).map(|i| (i % 251) as u8).collect();
+    let (media_path, sidecar_path, sidecar) =
+        make_clip(tmp.path(), "enc-clip-1", "Counter-Strike 2", &payload);
+    let original_bytes = payload;
+    engine
+        .enqueue_for_backend("enc-nas", &sidecar, &media_path, &sidecar_path, None)
+        .unwrap();
+    let processed = engine.drain_due().await.unwrap();
+    assert_eq!(processed, 1);
+    assert_eq!(queue.summary().unwrap().synced, 1);
+
+    // Raw files on disk must be `.age`-suffixed ciphertext, not plaintext.
+    let raw_backend = OpenDalBackend::local_fs("raw", "Spool", &remote_dir).unwrap();
+    let raw_files = raw_backend.list("Spool").await.unwrap();
+    assert_eq!(raw_files.len(), 2);
+    assert!(raw_files.iter().all(|e| e.path.ends_with(".age")));
+
+    // Rebuild decrypts sidecars transparently.
+    let discovered = rebuild_from_remote(backend.as_ref()).await.unwrap();
+    assert_eq!(discovered.len(), 1);
+    assert_eq!(discovered[0].sidecar.id, sidecar.id);
+    assert_eq!(
+        discovered[0].sidecar.sha256,
+        Some(sha256_file(&media_path).await.unwrap().0)
+    );
+
+    // Download decrypts media back to exact original bytes.
+    let restored = tmp.path().join("restored.mp4");
+    backend
+        .download_file(&discovered[0].remote_media_path, &restored)
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(&restored).unwrap(), original_bytes);
+
+    // Share links are rejected on encrypted backends.
+    let link_err = backend
+        .share_link(&discovered[0].remote_media_path)
+        .await
+        .unwrap_err();
+    assert!(matches!(link_err, StorageError::Unsupported { .. }));
+
+    // A different identity cannot decrypt the remote files.
+    let wrong = EncryptedBackend::new(Arc::new(raw_backend), Arc::new(generate_identity()));
+    let wrong_dl = tmp.path().join("wrong.mp4");
+    assert!(
+        wrong
+            .download_file(&discovered[0].remote_media_path, &wrong_dl)
+            .await
+            .is_err()
     );
 }

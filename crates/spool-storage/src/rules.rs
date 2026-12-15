@@ -128,6 +128,7 @@ mod tests {
             name: id.into(),
             enabled,
             root: "Spool".into(),
+            encrypt: false,
             kind: StorageBackendKind::GDrive { client_id: None },
         }
     }

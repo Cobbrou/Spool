@@ -399,6 +399,25 @@ storage-sign-in-error = Échec de la connexion : { $error }
 storage-added = { $name } ajouté : enregistrez les paramètres pour lancer les envois.
 storage-add-error = Impossible d'ajouter ce stockage : { $error }
 storage-remove = Retirer { $name }
+storage-encrypt = Chiffrer avant envoi (age)
+storage-encrypt-hint = Les clips sont chiffrés sur ce PC avant l'envoi. Les liens de partage publics sont désactivés pour un stockage chiffré.
+storage-encrypt-badge = Chiffré
+storage-encrypt-toggle = Activer ou désactiver le chiffrement pour { $name }
+storage-encryption-title = Chiffrement côté client (age)
+storage-encryption-none = Aucune clé de chiffrement pour l'instant. Générez-en une ou importez une clé de récupération pour envoyer vers un stockage chiffré.
+storage-encryption-missing-warning = Au moins un stockage a le chiffrement activé, mais aucune clé n'est enregistrée.
+storage-encryption-public-key = Clé publique
+storage-encryption-generate = Générer une clé
+storage-encryption-generated = Clé de chiffrement générée : conservez votre clé de récupération en lieu sûr.
+storage-encryption-copy-recovery = Copier la clé de récupération
+storage-encryption-copied = Clé de récupération copiée dans le presse-papiers.
+storage-encryption-import = Importer une clé
+storage-encryption-import-placeholder = Collez une clé secrète age (AGE-SECRET-KEY-...) ou un fichier de récupération
+storage-encryption-import-confirm = Importer
+storage-encryption-imported = Clé de chiffrement importée dans le trousseau système.
+storage-encryption-recovery-warning = Enregistrez cette clé de récupération dans un gestionnaire de mots de passe ou une sauvegarde hors ligne. Sans elle, les clips chiffrés ne pourront pas être déchiffrés.
+storage-encryption-dismiss = C'est enregistré
+storage-encryption-error = Erreur de clé de chiffrement : { $error }
 
 # Discord Rich Presence (SHR-08)
 field-discord-rpc = Discord Rich Presence
