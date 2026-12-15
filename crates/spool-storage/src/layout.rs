@@ -140,11 +140,8 @@ mod tests {
     #[test]
     fn builds_normalized_remote_paths() {
         let sidecar = sample_sidecar("Screeps: World?", Kind::Clip);
-        let paths = remote_paths(
-            "/Spool/",
-            &sidecar,
-            Path::new(r"C:\Videos\2026-12-12_21-04-33.mp4"),
-        );
+        let local_path = Path::new("Videos").join("2026-12-12_21-04-33.mp4");
+        let paths = remote_paths("/Spool/", &sidecar, &local_path);
         assert_eq!(
             paths.media,
             "Spool/Screeps_ World_/2026-12/2026-12-12_21-04-33.mp4"
