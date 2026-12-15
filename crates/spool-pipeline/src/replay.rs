@@ -143,6 +143,9 @@ pub struct Config {
     /// When `true` on monitor capture, neither capture nor encode frames
     /// (GAME-05: excluded application in the foreground).
     pub pause: Option<Arc<AtomicBool>>,
+    /// When `true` (on monitor or window capture), neither capture nor encode
+    /// frames (BUF-09: lock screen, minimized game, inactivity).
+    pub auto_pause: Option<Arc<AtomicBool>>,
     /// When `true`, the microphone track records silence (AUD-05).
     pub mic_muted: Option<Arc<AtomicBool>>,
 }
@@ -760,12 +763,16 @@ fn run_video(
     let mut refused = None;
     let mut paused = false;
     while !stop.load(Ordering::Relaxed) {
-        if config.window.is_none()
+        let excluded_pause = config.window.is_none()
             && config
                 .pause
                 .as_ref()
-                .is_some_and(|flag| flag.load(Ordering::Relaxed))
-        {
+                .is_some_and(|flag| flag.load(Ordering::Relaxed));
+        let auto_paused = config
+            .auto_pause
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Relaxed));
+        if excluded_pause || auto_paused {
             paused = true;
             texture = None;
             if let Ok(reply) = shots.try_recv() {
@@ -1366,6 +1373,7 @@ mod tests {
             buffer: Duration::from_secs(10),
             max_buffer_bytes: 64 << 20,
             pause: None,
+            auto_pause: None,
             mic_muted: None,
         };
         let pipeline = Pipeline::start(&config).unwrap();

@@ -145,6 +145,9 @@ export type Config = {
     length_secs: number;
     max_memory_mb: number;
     only_while_gaming: boolean;
+    pause_on_lock: boolean;
+    pause_when_minimized: boolean;
+    pause_after_idle_secs: number | null;
   };
   capture: {
     window: string | null;

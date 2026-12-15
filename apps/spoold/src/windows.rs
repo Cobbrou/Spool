@@ -29,7 +29,9 @@ use spool_pipeline::{
     AudioInput, AudioSource, CaptureBackend, Pipeline, PipelineError, RateControl, VideoSettings,
 };
 use spool_platform::{
-    Action, CaptureMode, DiscordPresence, HotkeyBindings, Notifier, PresenceConfig, PresenceState,
+    Action, AutoPausePolicy, AutoPauseReason, CaptureMode, DiscordPresence, HotkeyBindings,
+    Notifier, PresenceConfig, PresenceState, evaluate_auto_pause, idle_duration,
+    is_process_minimized, is_workstation_locked,
 };
 use tracing::{Level, debug, error, info, warn};
 
@@ -290,6 +292,10 @@ fn stopping() -> Response {
 /// pipeline the daemon starts, so a restart for a new game keeps it.
 static MIC_MUTED: LazyLock<Arc<AtomicBool>> = LazyLock::new(Arc::default);
 
+/// Whether automatic pause (BUF-09: lock screen, minimized game, inactivity)
+/// is currently holding the pipeline paused.
+static AUTO_PAUSED: LazyLock<Arc<AtomicBool>> = LazyLock::new(Arc::default);
+
 fn pipeline_config(config: &Config, pause: Option<Arc<AtomicBool>>) -> spool_pipeline::Config {
     let (video, audio) = (&config.video, &config.audio);
     let sources = [
@@ -341,6 +347,7 @@ fn pipeline_config(config: &Config, pause: Option<Arc<AtomicBool>>) -> spool_pip
         buffer: Duration::from_secs(config.buffer.length_secs.into()),
         max_buffer_bytes: (config.buffer.max_memory_mb as usize).saturating_mul(1 << 20),
         pause,
+        auto_pause: Some(Arc::clone(&AUTO_PAUSED)),
         mic_muted: Some(Arc::clone(&MIC_MUTED)),
     }
 }
@@ -515,6 +522,7 @@ fn control(
     let mut next_counters = Instant::now() + COUNTERS_EVERY;
     let mut recording: Option<ActiveRecording> = None;
     let mut reload_pending = false;
+    let mut auto_pause_reason: Option<AutoPauseReason> = None;
     update_presence(
         &presence,
         games.as_ref(),
@@ -525,11 +533,16 @@ fn control(
     );
     loop {
         let game_active = games.as_ref().and_then(Detector::current).is_some();
+        let poll_auto_pause = pipeline.is_some() && auto_pause_policy(&base_config).any_enabled();
         let poll_game = (only_while_gaming && pipeline.is_some())
             || active.profile_game.is_some()
             || active.followed_game.is_some()
             || (base_config.discord.rich_presence && game_active);
-        let timeout = loop_timeout(counters && pipeline.is_some(), poll_game, next_counters);
+        let timeout = loop_timeout(
+            counters && pipeline.is_some(),
+            poll_game || poll_auto_pause,
+            next_counters,
+        );
         let command = match timeout {
             Some(wait) => inbox.recv_timeout(wait),
             None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
@@ -554,6 +567,12 @@ fn control(
                         &mut last,
                     );
                 }
+                update_auto_pause(
+                    &base_config,
+                    games.as_ref(),
+                    recording.is_some(),
+                    &mut auto_pause_reason,
+                );
                 update_presence(
                     &presence,
                     games.as_ref(),
@@ -600,6 +619,12 @@ fn control(
                     &recording,
                     active.config.buffer.length_secs,
                     clips_saved_session,
+                );
+                update_auto_pause(
+                    &base_config,
+                    games.as_ref(),
+                    recording.is_some(),
+                    &mut auto_pause_reason,
                 );
                 continue;
             }
@@ -677,6 +702,12 @@ fn control(
                     &recording,
                     active.config.buffer.length_secs,
                     clips_saved_session,
+                );
+                update_auto_pause(
+                    &base_config,
+                    games.as_ref(),
+                    recording.is_some(),
+                    &mut auto_pause_reason,
                 );
                 let _ = reply.send(Response::ConfigReloaded);
                 continue;
@@ -1003,6 +1034,45 @@ fn control(
     }
     if let Some(pipeline) = pipeline {
         stop_pipeline(pipeline);
+    }
+}
+
+fn auto_pause_policy(config: &Config) -> AutoPausePolicy {
+    AutoPausePolicy {
+        on_lock: config.buffer.pause_on_lock,
+        when_minimized: config.buffer.pause_when_minimized,
+        after_idle: config
+            .buffer
+            .pause_after_idle_secs
+            .map(|s| Duration::from_secs(u64::from(s.get()))),
+    }
+}
+
+fn update_auto_pause(
+    config: &Config,
+    games: Option<&Detector>,
+    recording: bool,
+    current_reason: &mut Option<AutoPauseReason>,
+) {
+    let policy = auto_pause_policy(config);
+    let reason = if !policy.any_enabled() {
+        None
+    } else {
+        let locked = policy.on_lock && is_workstation_locked();
+        let game_minimized = policy.when_minimized
+            && games
+                .and_then(Detector::current)
+                .is_some_and(|game| is_process_minimized(&game.exe));
+        let idle = policy.after_idle.and_then(|_| idle_duration());
+        evaluate_auto_pause(policy, locked, game_minimized, idle, recording)
+    };
+    AUTO_PAUSED.store(reason.is_some(), Ordering::Relaxed);
+    if reason != *current_reason {
+        match reason {
+            Some(r) => info!("replay buffer paused automatically ({})", r.label()),
+            None => info!("replay buffer resumed after automatic pause"),
+        }
+        *current_reason = reason;
     }
 }
 

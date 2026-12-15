@@ -57,6 +57,14 @@
     { value: 'bottom-right' as const, label: t('overlay-pos-bottom-right') },
     { value: 'bottom-left' as const, label: t('overlay-pos-bottom-left') },
   ]);
+  const idlePauseOptions = $derived([
+    { value: 0, label: t('field-buffer-idle-off') },
+    { value: 60, label: '1 min' },
+    { value: 300, label: '5 min' },
+    { value: 600, label: '10 min' },
+    { value: 900, label: '15 min' },
+    { value: 1800, label: '30 min' },
+  ]);
 
   let {
     configState,
@@ -724,6 +732,29 @@
               <p class="hint">{t('field-buffer-only-gaming-hint')}</p>
             </div>
           </label>
+
+          <label class="toggle-row">
+            <input type="checkbox" bind:checked={draft.buffer.pause_on_lock} />
+            <span>{t('field-buffer-pause-lock')}</span>
+          </label>
+
+          <label class="toggle-row">
+            <input type="checkbox" bind:checked={draft.buffer.pause_when_minimized} />
+            <span>{t('field-buffer-pause-minimized')}</span>
+          </label>
+
+          <div class="field-row">
+            <label for="buf-idle">{t('field-buffer-pause-idle')}</label>
+            <Dropdown
+              id="buf-idle"
+              mono
+              value={draft.buffer.pause_after_idle_secs ?? 0}
+              options={idlePauseOptions}
+              onchange={(v) => {
+                if (draft) draft.buffer.pause_after_idle_secs = v > 0 ? v : null;
+              }}
+            />
+          </div>
 
           <hr class="divider" />
 

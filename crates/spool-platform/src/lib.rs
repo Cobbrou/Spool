@@ -5,6 +5,8 @@
 //! Windows only for now (ADR-0008).
 
 #[cfg(target_os = "windows")]
+mod activity;
+#[cfg(target_os = "windows")]
 mod autostart;
 #[cfg(target_os = "windows")]
 mod clipboard;
@@ -21,6 +23,11 @@ mod overlay;
 mod system;
 #[cfg(target_os = "windows")]
 mod windows;
+#[cfg(target_os = "windows")]
+pub use activity::{
+    AutoPausePolicy, AutoPauseReason, evaluate_auto_pause, idle_duration, is_process_minimized,
+    is_workstation_locked,
+};
 #[cfg(target_os = "windows")]
 pub use autostart::set_autostart;
 #[cfg(target_os = "windows")]

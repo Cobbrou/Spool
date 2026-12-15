@@ -31,6 +31,12 @@ max_memory_mb = 512
 # Only run capture and encoding while a known game is running (no GPU or
 # audio work on the desktop).
 only_while_gaming = false
+# Automatically pause capture while Windows is locked (BUF-09).
+pause_on_lock = true
+# Automatically pause capture while the detected game window is minimized (BUF-09).
+pause_when_minimized = false
+# Automatically pause capture after this many seconds of inactivity (BUF-09).
+# pause_after_idle_secs = 300
 
 [capture]
 # The game to capture, by its executable name (Task Manager, Details tab),

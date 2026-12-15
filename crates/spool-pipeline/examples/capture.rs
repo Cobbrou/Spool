@@ -34,6 +34,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         buffer: Duration::from_secs(30),
         max_buffer_bytes: 512 << 20,
         pause: None,
+        auto_pause: None,
         mic_muted: None,
     };
     let mut seconds = 30.0;

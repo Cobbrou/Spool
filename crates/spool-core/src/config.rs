@@ -132,6 +132,14 @@ pub struct Buffer {
     /// Only run the capture and encoding pipeline while a game is detected
     /// (BUF-08).
     pub only_while_gaming: bool,
+    /// Automatically pause capture while the workstation is locked (BUF-09).
+    pub pause_on_lock: bool,
+    /// Automatically pause capture while the detected game window is minimized
+    /// (BUF-09).
+    pub pause_when_minimized: bool,
+    /// Automatically pause capture after this many seconds without keyboard or
+    /// mouse input (BUF-09); `None` disables inactivity pause.
+    pub pause_after_idle_secs: Option<NonZeroU32>,
 }
 
 /// What and how to capture (CAP-01, CAP-02, CAP-03, CAP-04, CAP-08, CAP-09).
@@ -593,6 +601,9 @@ impl Default for Buffer {
             length_secs: 30,
             max_memory_mb: 512,
             only_while_gaming: false,
+            pause_on_lock: true,
+            pause_when_minimized: false,
+            pause_after_idle_secs: None,
         }
     }
 }
