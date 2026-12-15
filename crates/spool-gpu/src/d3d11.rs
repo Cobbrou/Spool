@@ -8,11 +8,12 @@
 use std::mem::ManuallyDrop;
 
 use thiserror::Error;
-use windows::Win32::Foundation::HMODULE;
+use windows::Win32::Foundation::{HMODULE, RECT};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION,
-    D3D11_TEX2D_ARRAY_VPOV, D3D11_TEX2D_VPIV, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
+    D3D11_TEX2D_ARRAY_VPOV, D3D11_TEX2D_VPIV, D3D11_VIDEO_COLOR, D3D11_VIDEO_COLOR_0,
+    D3D11_VIDEO_COLOR_RGBA, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
     D3D11_VIDEO_PROCESSOR_COLOR_SPACE, D3D11_VIDEO_PROCESSOR_CONTENT_DESC,
     D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0,
     D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0,
@@ -87,6 +88,8 @@ pub struct Nv12Converter {
     /// holds a reference to the texture, so the pointer cannot be reused
     /// while cached.
     input: Option<(usize, ID3D11VideoProcessorInputView)>,
+    /// The output size, to fit each new input into (CAP-13).
+    size: (u32, u32),
     /// Output views, keyed by texture pointer and array slice (same reasoning).
     /// Linear scan over a small Vec (encoder surface pools are typically 4–16
     /// textures) avoids HashMap hashing and COM AddRef/Release per frame.
@@ -129,6 +132,18 @@ impl Nv12Converter {
             };
             video_context.VideoProcessorSetStreamColorSpace(&vp, 0, &input);
             video_context.VideoProcessorSetOutputColorSpace(&vp, &output);
+            // Black bars where the input's aspect ratio leaves room (CAP-13).
+            let black = D3D11_VIDEO_COLOR {
+                Anonymous: D3D11_VIDEO_COLOR_0 {
+                    RGBA: D3D11_VIDEO_COLOR_RGBA {
+                        R: 0.0,
+                        G: 0.0,
+                        B: 0.0,
+                        A: 1.0,
+                    },
+                },
+            };
+            video_context.VideoProcessorSetOutputBackgroundColor(&vp, false, &black);
             // No denoising, edge enhancement and the like.
             video_context.VideoProcessorSetStreamAutoProcessingMode(&vp, 0, false);
             (vp_enum, vp)
@@ -139,13 +154,15 @@ impl Nv12Converter {
             vp_enum,
             vp,
             input: None,
+            size: (width, height),
             outputs: Vec::new(),
         })
     }
 
     /// Converts the whole of `input` (BGRA, render-target or shader-resource
     /// bindable) into slice `slice` of `output` (NV12, render-target bindable,
-    /// the converter's size), stretching it to fill the frame. Uses the
+    /// the converter's size), scaled to fit with its aspect ratio kept: black
+    /// bars fill the rest (CAP-13). Uses the
     /// device's immediate context: call it from the thread that owns it.
     pub fn convert(
         &mut self,
@@ -178,6 +195,21 @@ impl Nv12Converter {
                     )?
                 };
                 let view = view.ok_or_else(windows::core::Error::empty)?;
+                // A new texture, maybe a new size: fit it again. Cached with
+                // the view, so no per-frame GetDesc.
+                let mut source = Default::default();
+                // SAFETY: plain getters and setters on valid objects; `rect`
+                // lives for the call.
+                unsafe {
+                    input.GetDesc(&mut source);
+                    let rect = fit((source.Width, source.Height), self.size);
+                    self.video_context.VideoProcessorSetStreamDestRect(
+                        &self.vp,
+                        0,
+                        true,
+                        Some(&rect),
+                    );
+                }
                 self.input = Some((input_key, view.clone()));
                 view
             }
@@ -233,6 +265,33 @@ impl Nv12Converter {
         // which is not used afterwards.
         unsafe { ManuallyDrop::drop(&mut stream.pInputSurface) };
         Ok(blt?)
+    }
+}
+
+/// The largest rectangle of `source`'s aspect ratio centred in `target`, on
+/// even coordinates so NV12's 2 × 2 chroma blocks never straddle a bar.
+fn fit((sw, sh): (u32, u32), (tw, th): (u32, u32)) -> RECT {
+    let (sw, sh, tw, th) = (
+        u64::from(sw.max(1)),
+        u64::from(sh.max(1)),
+        u64::from(tw),
+        u64::from(th),
+    );
+    // Compare sw/sh with tw/th without division: the wider side is bounded.
+    let (w, h) = if sw * th > tw * sh {
+        (tw, tw * sh / sw)
+    } else {
+        (th * sw / sh, th)
+    };
+    let even = |v: u64| (v & !1) as i32;
+    let (left, top) = (even((tw - w) / 2), even((th - h) / 2));
+    // Values fit in i32: they never exceed the target size, a u32 texture size
+    // capped by D3D11 at 16384.
+    RECT {
+        left,
+        top,
+        right: tw as i32 - left,
+        bottom: th as i32 - top,
     }
 }
 
@@ -381,7 +440,43 @@ mod tests {
     #[ignore = "needs a GPU with a video processor"]
     fn scales_to_the_output_size() {
         check((128, 72), (64, 36), [0, 0, 255, 255], [63, 102, 240]);
-        check((50, 30), (64, 36), [0, 0, 255, 255], [63, 102, 240]);
+        check((32, 18), (64, 36), [0, 0, 255, 255], [63, 102, 240]);
+    }
+
+    #[test]
+    #[ignore = "needs a GPU with a video processor"]
+    fn letterboxes_another_aspect_ratio() {
+        // A 4:3 red frame in 16:9: black pillars of (64 - 48) / 2 = 8 columns.
+        let device = create_device(0).unwrap();
+        let red = vec![[0, 0, 255, 255]; 48 * 36];
+        let input = texture(
+            &device,
+            DXGI_FORMAT_B8G8R8A8_UNORM,
+            (48, 36),
+            false,
+            Some(&red),
+        );
+        let output = texture(&device, DXGI_FORMAT_NV12, (64, 36), false, None);
+        let mut converter = Nv12Converter::new(&device, 64, 36, 60).unwrap();
+        converter.convert(&input, &output, 0).unwrap();
+        let (luma, _) = read_nv12(&device, &output, (64, 36));
+        let row = &luma[18 * 64..19 * 64];
+        assert!(row[..6].iter().all(|y| y.abs_diff(16) <= 2), "{row:?}");
+        assert!(row[10..54].iter().all(|y| y.abs_diff(63) <= 2), "{row:?}");
+        assert!(row[58..].iter().all(|y| y.abs_diff(16) <= 2), "{row:?}");
+    }
+
+    #[test]
+    fn fits_keeping_the_aspect_ratio() {
+        let rect = |r: RECT| (r.left, r.top, r.right, r.bottom);
+        // Same ratio: the whole frame.
+        assert_eq!(rect(fit((3840, 2160), (1920, 1080))), (0, 0, 1920, 1080));
+        // 4:3 into 16:9: pillarbox.
+        assert_eq!(rect(fit((1440, 1080), (1920, 1080))), (240, 0, 1680, 1080));
+        // 64:27 into 16:9: letterbox, 1920 × 810, top 135 rounded to 134.
+        assert_eq!(rect(fit((2560, 1080), (1920, 1080))), (0, 134, 1920, 946));
+        // A minimized 0 × 0 window does not divide by zero.
+        let _ = fit((0, 0), (1920, 1080));
     }
 
     #[test]
