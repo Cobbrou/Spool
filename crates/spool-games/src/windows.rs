@@ -4,25 +4,26 @@
 use std::cell::RefCell;
 use std::io;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use tracing::{debug, info, warn};
-use windows::Win32::Foundation::{HANDLE, HWND, STILL_ACTIVE};
+use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, STILL_ACTIVE, WPARAM};
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_SZ, RegCloseKey,
     RegEnumKeyExW, RegGetValueW, RegOpenKeyExW,
 };
 use windows::Win32::System::Threading::{
-    GetExitCodeProcess, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-    QueryFullProcessImageNameW,
+    GetCurrentThreadId, GetExitCodeProcess, OpenProcess, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
-use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
+use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, EVENT_SYSTEM_FOREGROUND, GetForegroundWindow, GetMessageW,
-    GetWindowThreadProcessId, MSG, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+    GetWindowThreadProcessId, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW,
+    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_QUIT, WM_USER,
 };
 use windows::core::{HSTRING, Owned, PWSTR};
 
@@ -92,6 +93,9 @@ pub struct Detector {
     playing: Arc<Mutex<Option<Playing>>>,
     /// True while an excluded application (GAME-05) is in the foreground.
     excluded: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+    thread_id: Arc<AtomicU32>,
+    thread: Option<JoinHandle<()>>,
 }
 
 struct Playing {
@@ -114,11 +118,31 @@ impl Detector {
     ) -> io::Result<Self> {
         let playing = Arc::default();
         let excluded = Arc::new(AtomicBool::new(false));
-        let (shared_playing, shared_excluded) = (Arc::clone(&playing), Arc::clone(&excluded));
-        thread::Builder::new()
-            .name("games".into())
-            .spawn(move || watch(rules, shared_playing, shared_excluded, Box::new(on_change)))?;
-        Ok(Self { playing, excluded })
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread_id = Arc::new(AtomicU32::new(0));
+        let (shared_playing, shared_excluded, shared_stop, shared_tid) = (
+            Arc::clone(&playing),
+            Arc::clone(&excluded),
+            Arc::clone(&stop),
+            Arc::clone(&thread_id),
+        );
+        let thread = thread::Builder::new().name("games".into()).spawn(move || {
+            watch(
+                rules,
+                shared_playing,
+                shared_excluded,
+                shared_stop,
+                shared_tid,
+                Box::new(on_change),
+            )
+        })?;
+        Ok(Self {
+            playing,
+            excluded,
+            stop,
+            thread_id,
+            thread: Some(thread),
+        })
     }
 
     /// The game being played, if any.
@@ -137,6 +161,21 @@ impl Detector {
     /// Whether an excluded application is currently in the foreground.
     pub fn is_excluded_foreground(&self) -> bool {
         self.excluded.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for Detector {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        let tid = self.thread_id.load(Ordering::Acquire);
+        if tid != 0 {
+            // SAFETY: `tid` is the Win32 thread ID of our `games` thread,
+            // published only after its message queue was created.
+            let _ = unsafe { PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0)) };
+        }
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
+        }
     }
 }
 
@@ -190,9 +229,14 @@ fn watch(
     rules: Rules,
     playing: Arc<Mutex<Option<Playing>>>,
     excluded: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+    thread_id: Arc<AtomicU32>,
     on_change: Box<dyn Fn() + Send>,
 ) {
     let catalog = scan(&rules);
+    if stop.load(Ordering::Acquire) {
+        return;
+    }
     info!(
         "game detection on: {} installed games, {} custom, {} excluded",
         catalog.len(),
@@ -207,11 +251,23 @@ fn watch(
         excluded,
         on_change,
     }));
+    // Force creation of this thread's message queue before publishing its ID
+    // so `Detector::drop` can always wake it with `PostThreadMessageW(WM_QUIT)`.
+    let mut msg = MSG::default();
+    // SAFETY: `msg` is a valid out-pointer; `PeekMessageW` with `PM_NOREMOVE`
+    // creates the thread's message queue without consuming any message.
+    let _ = unsafe { PeekMessageW(&mut msg, None, WM_USER, WM_USER, PM_NOREMOVE) };
+    // SAFETY: `GetCurrentThreadId` has no preconditions.
+    thread_id.store(unsafe { GetCurrentThreadId() }, Ordering::Release);
+    if stop.load(Ordering::Acquire) {
+        WATCH.set(None);
+        return;
+    }
     // A game already in front when Spool starts.
     // SAFETY: no precondition.
     on_foreground(unsafe { GetForegroundWindow() });
     // SAFETY: an out-of-context hook calls `foreground` on this thread, from
-    // the message loop below; it lasts as long as the thread.
+    // the message loop below; unhooked before the thread exits.
     let hook = unsafe {
         SetWinEventHook(
             EVENT_SYSTEM_FOREGROUND,
@@ -225,14 +281,17 @@ fn watch(
     };
     if hook.is_invalid() {
         warn!("cannot follow the foreground window: no game detection");
+        WATCH.set(None);
         return;
     }
-    let mut msg = MSG::default();
     // SAFETY: `msg` is a valid MSG for the call; 0 means WM_QUIT, -1 an error.
-    while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
+    while !stop.load(Ordering::Acquire) && unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
         // SAFETY: `msg` was just filled by GetMessageW.
         unsafe { DispatchMessageW(&msg) };
     }
+    // SAFETY: `hook` is a valid handle returned by `SetWinEventHook` on this thread.
+    let _ = unsafe { UnhookWinEvent(hook) };
+    WATCH.set(None);
 }
 
 unsafe extern "system" fn foreground(
