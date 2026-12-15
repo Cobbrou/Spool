@@ -159,7 +159,10 @@ pub fn run(config: Config, path: PathBuf) -> anyhow::Result<()> {
         platform_inbox,
         move |action| match action {
             Action::SaveClip(duration_secs) => {
-                let request = Request::SaveClip { duration_secs };
+                let request = Request::SaveClip {
+                    duration_secs,
+                    after_secs: None,
+                };
                 let _ = tray.send(Command::Request(request, None));
             }
             Action::Screenshot => {
@@ -423,7 +426,11 @@ fn pipeline_config(config: &Config, pause: Option<Arc<AtomicBool>>) -> spool_pip
             .filter_map(|(on, source)| on.then_some(source))
             .collect(),
         audio_bitrate: i64::from(audio.bitrate_kbps) * 1000,
-        buffer: Duration::from_secs(config.buffer.length_secs.into()),
+        // Reserve room for `after_secs` so a "before + after" clip (BUF-04)
+        // never evicts the "before" window while waiting for the "after" tail.
+        buffer: Duration::from_secs(
+            u64::from(config.buffer.length_secs) + u64::from(config.buffer.after_secs),
+        ),
         max_buffer_bytes: (config.buffer.max_memory_mb as usize).saturating_mul(1 << 20),
         pause,
         auto_pause: Some(Arc::clone(&AUTO_PAUSED)),
@@ -602,6 +609,7 @@ fn control(
     let mut recording: Option<ActiveRecording> = None;
     let mut reload_pending = false;
     let mut auto_pause_reason: Option<AutoPauseReason> = None;
+    let mut pending_clips: Vec<PendingClip> = Vec::new();
     update_presence(
         &presence,
         games.as_ref(),
@@ -611,6 +619,37 @@ fn control(
         clips_saved_session,
     );
     loop {
+        // Flush any "before + after" clips (BUF-04) whose tail has finished.
+        let now = Instant::now();
+        let mut i = 0;
+        while i < pending_clips.len() {
+            if pending_clips[i].due <= now {
+                let pending = pending_clips.remove(i);
+                let total = Duration::from_secs(
+                    u64::from(pending.before_secs) + u64::from(pending.after_secs),
+                );
+                let res = execute_save_clip(
+                    &pipeline,
+                    &active,
+                    &base_config,
+                    pending.game,
+                    total,
+                    library.as_ref(),
+                    sync.as_ref(),
+                    &notifier,
+                    &thumbnails,
+                    &mut clips_saved_session,
+                    &presence,
+                    games.as_ref(),
+                    &recording,
+                );
+                if let Some(reply) = pending.reply {
+                    let _ = reply.send(res);
+                }
+            } else {
+                i += 1;
+            }
+        }
         let game_active = games.as_ref().and_then(Detector::current).is_some();
         let poll_auto_pause = pipeline.is_some() && auto_pause_policy(&base_config).any_enabled();
         let poll_game = (only_while_gaming && pipeline.is_some())
@@ -622,6 +661,7 @@ fn control(
             poll_game || poll_auto_pause,
             next_counters,
         );
+        let timeout = next_pending_timeout(timeout, &pending_clips);
         let command = match timeout {
             Some(wait) => inbox.recv_timeout(wait),
             None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
@@ -819,69 +859,46 @@ fn control(
         };
         let buffer_secs = active.config.buffer.length_secs;
         let response = match request {
-            Request::SaveClip { duration_secs } => {
+            Request::SaveClip {
+                duration_secs,
+                after_secs,
+            } => {
                 // BUF-03: past the buffer's length, the whole buffer.
                 let secs = duration_secs.map_or(buffer_secs, |secs| secs.clamp(1, buffer_secs));
+                let after = after_secs
+                    .unwrap_or(active.config.buffer.after_secs)
+                    .min(60);
                 let game = playing(games.as_ref(), &active.pipeline);
-                let result = match &pipeline {
-                    Some(pipeline) => save(
-                        pipeline,
-                        &active.folder,
-                        &game,
-                        Duration::from_secs(secs.into()),
-                    ),
-                    None => Err(anyhow!("no game is running")),
-                };
-                match result {
-                    Ok((path, at, length, markers)) => {
-                        info!(
-                            "clip saved: {} ({:.1} s)",
-                            path.display(),
-                            length.as_secs_f64()
-                        );
-                        if let Some((sidecar, sidecar_path)) =
-                            record(library.as_ref(), &path, at, |id| {
-                                let mut sidecar =
-                                    clip_sidecar(id, &active.pipeline, at, length, game, true);
-                                sidecar.markers_ms = markers
-                                    .iter()
-                                    .map(|m| u64::try_from(m.as_millis()).unwrap_or(u64::MAX))
-                                    .collect();
-                                sidecar
-                            })
-                            && let Some(worker) = &sync
-                        {
-                            worker.enqueue_clip(&base_config, &sidecar, &path, &sidecar_path);
-                        }
-                        notifier.clip_saved(&path, length);
-                        retain(
-                            library.as_ref(),
-                            &base_config.retention.local,
-                            sync.as_ref(),
-                        );
-                        // Full: a pass is already due, which sees this clip.
-                        let _ = thumbnails.try_send(());
-                        clips_saved_session = clips_saved_session.saturating_add(1);
-                        update_presence(
-                            &presence,
-                            games.as_ref(),
-                            &pipeline,
-                            &recording,
-                            active.config.buffer.length_secs,
-                            clips_saved_session,
-                        );
-                        Response::ClipSaved {
-                            path,
-                            duration_ms: u64::try_from(length.as_millis()).unwrap_or(u64::MAX),
-                        }
-                    }
-                    Err(e) => {
-                        let message = format!("cannot save the clip: {e}");
-                        error!("{message}");
-                        notifier.clip_failed(&e.to_string());
-                        Response::Error { message }
-                    }
+                if after > 0 && pipeline.is_some() {
+                    info!(
+                        "before + after clip scheduled: {secs} s before + {after} s after (BUF-04)"
+                    );
+                    let now = Instant::now();
+                    pending_clips.push(PendingClip {
+                        due: now + Duration::from_secs(after.into()),
+                        triggered_at: now,
+                        before_secs: secs,
+                        after_secs: after,
+                        game,
+                        reply,
+                    });
+                    continue;
                 }
+                execute_save_clip(
+                    &pipeline,
+                    &active,
+                    &base_config,
+                    game,
+                    Duration::from_secs(secs.into()),
+                    library.as_ref(),
+                    sync.as_ref(),
+                    &notifier,
+                    &thumbnails,
+                    &mut clips_saved_session,
+                    &presence,
+                    games.as_ref(),
+                    &recording,
+                )
             }
             Request::SaveScreenshot => {
                 let game = playing(games.as_ref(), &active.pipeline);
@@ -1111,6 +1128,30 @@ fn control(
             );
         }
     }
+    // Flush any pending "before + after" clips before stopping the pipeline so
+    // no requested clip is ever lost on shutdown.
+    for pending in pending_clips.drain(..) {
+        let total =
+            Duration::from_secs(u64::from(pending.before_secs)) + pending.triggered_at.elapsed();
+        let res = execute_save_clip(
+            &pipeline,
+            &active,
+            &base_config,
+            pending.game,
+            total,
+            library.as_ref(),
+            sync.as_ref(),
+            &notifier,
+            &thumbnails,
+            &mut clips_saved_session,
+            &presence,
+            games.as_ref(),
+            &recording,
+        );
+        if let Some(reply) = pending.reply {
+            let _ = reply.send(res);
+        }
+    }
     if let (Some(rec), Some(pipeline)) = (recording.take(), &mut pipeline) {
         match pipeline.stop_recording() {
             Ok((length, markers)) => {
@@ -1139,6 +1180,91 @@ fn control(
     }
     if let Some(pipeline) = pipeline {
         stop_pipeline(pipeline);
+    }
+}
+
+/// A "before + after" clip waiting for its trailing seconds to be captured
+/// before saving from the replay buffer (BUF-04).
+struct PendingClip {
+    due: Instant,
+    triggered_at: Instant,
+    before_secs: u32,
+    after_secs: u32,
+    game: Game,
+    reply: Option<Sender<Response>>,
+}
+
+fn next_pending_timeout(base: Option<Duration>, pending: &[PendingClip]) -> Option<Duration> {
+    let earliest = pending.iter().map(|p| p.due).min()?;
+    let wait = earliest.saturating_duration_since(Instant::now());
+    Some(match base {
+        Some(b) => b.min(wait),
+        None => wait,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_save_clip(
+    pipeline: &Option<Pipeline>,
+    active: &Active,
+    base_config: &Config,
+    game: Game,
+    length: Duration,
+    library: Option<&Library>,
+    sync: Option<&SyncWorker>,
+    notifier: &Notifier,
+    thumbnails: &SyncSender<()>,
+    clips_saved_session: &mut u32,
+    presence: &DiscordPresence,
+    games: Option<&Detector>,
+    recording: &Option<ActiveRecording>,
+) -> Response {
+    let result = match pipeline {
+        Some(pipeline) => save(pipeline, &active.folder, &game, length),
+        None => Err(anyhow!("no game is running")),
+    };
+    match result {
+        Ok((path, at, length, markers)) => {
+            info!(
+                "clip saved: {} ({:.1} s)",
+                path.display(),
+                length.as_secs_f64()
+            );
+            if let Some((sidecar, sidecar_path)) = record(library, &path, at, |id| {
+                let mut sidecar = clip_sidecar(id, &active.pipeline, at, length, game, true);
+                sidecar.markers_ms = markers
+                    .iter()
+                    .map(|m| u64::try_from(m.as_millis()).unwrap_or(u64::MAX))
+                    .collect();
+                sidecar
+            }) && let Some(worker) = sync
+            {
+                worker.enqueue_clip(base_config, &sidecar, &path, &sidecar_path);
+            }
+            notifier.clip_saved(&path, length);
+            retain(library, &base_config.retention.local, sync);
+            // Full: a pass is already due, which sees this clip.
+            let _ = thumbnails.try_send(());
+            *clips_saved_session = clips_saved_session.saturating_add(1);
+            update_presence(
+                presence,
+                games,
+                pipeline,
+                recording,
+                active.config.buffer.length_secs,
+                *clips_saved_session,
+            );
+            Response::ClipSaved {
+                path,
+                duration_ms: u64::try_from(length.as_millis()).unwrap_or(u64::MAX),
+            }
+        }
+        Err(e) => {
+            let message = format!("cannot save the clip: {e}");
+            error!("{message}");
+            notifier.clip_failed(&e.to_string());
+            Response::Error { message }
+        }
     }
 }
 

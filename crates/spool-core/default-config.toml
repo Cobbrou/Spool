@@ -25,6 +25,9 @@ short_clips = []
 [buffer]
 # Seconds kept in memory, and saved by save_clip: 15 to 600.
 length_secs = 30
+# Extra seconds to keep recording after pressing save_clip (BUF-04: "before +
+# after", 0 to 60). 0 saves immediately.
+after_secs = 0
 # Memory cap of the video buffer, in MB; it wins over length_secs.
 # 30 s of 1080p60 at 20 Mb/s take about 75 MB.
 max_memory_mb = 512

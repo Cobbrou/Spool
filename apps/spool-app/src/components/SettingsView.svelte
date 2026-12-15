@@ -65,6 +65,14 @@
     { value: 900, label: '15 min' },
     { value: 1800, label: '30 min' },
   ]);
+  const afterSecsOptions = $derived([
+    { value: 0, label: t('field-buffer-after-off') },
+    { value: 5, label: '+5 s' },
+    { value: 10, label: '+10 s' },
+    { value: 15, label: '+15 s' },
+    { value: 30, label: '+30 s' },
+    { value: 60, label: '+60 s' },
+  ]);
 
   let {
     configState,
@@ -746,6 +754,16 @@
               max="8192"
               step="64"
               bind:value={draft.buffer.max_memory_mb}
+            />
+          </div>
+
+          <div class="field-row">
+            <label for="buf-after">{t('field-buffer-after')}</label>
+            <Dropdown
+              id="buf-after"
+              mono
+              bind:value={draft.buffer.after_secs}
+              options={afterSecsOptions}
             />
           </div>
 

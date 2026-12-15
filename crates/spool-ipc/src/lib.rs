@@ -35,10 +35,13 @@ pub enum Request {
         protocol: u32,
     },
     /// Saves the replay buffer as a clip (BUF-02), or only its last
-    /// `duration_secs` (BUF-03).
+    /// `duration_secs` (BUF-03), optionally continuing for `after_secs`
+    /// after the press (BUF-04).
     SaveClip {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         duration_secs: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after_secs: Option<u32>,
     },
     /// Saves what the capture shows as a PNG (LIB-09).
     SaveScreenshot,
@@ -446,9 +449,11 @@ mod tests {
         let mut buffer = Vec::new();
         let whole = Request::SaveClip {
             duration_secs: None,
+            after_secs: None,
         };
         let short = Request::SaveClip {
             duration_secs: Some(15),
+            after_secs: Some(5),
         };
         write(&mut buffer, &whole).unwrap();
         assert_eq!(&buffer[4..], br#"{"type":"save_clip"}"#);
@@ -504,7 +509,8 @@ mod tests {
         assert_eq!(
             client
                 .request(&Request::SaveClip {
-                    duration_secs: None
+                    duration_secs: None,
+                    after_secs: None,
                 })
                 .unwrap(),
             Response::Error {

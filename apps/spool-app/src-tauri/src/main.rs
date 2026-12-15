@@ -527,6 +527,7 @@ fn daemon_action(action: String) -> Result<String, String> {
     let request = match action.as_str() {
         "save_clip" => Request::SaveClip {
             duration_secs: None,
+            after_secs: None,
         },
         "save_screenshot" => Request::SaveScreenshot,
         "start_recording" => Request::StartRecording,

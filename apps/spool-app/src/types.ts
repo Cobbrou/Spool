@@ -143,6 +143,7 @@ export type Config = {
   };
   buffer: {
     length_secs: number;
+    after_secs: number;
     max_memory_mb: number;
     only_while_gaming: boolean;
     pause_on_lock: boolean;

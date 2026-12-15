@@ -107,6 +107,7 @@ impl Drop for LocalApiServer {
 #[derive(Deserialize, Default)]
 struct ClipBody {
     duration_secs: Option<u32>,
+    after_secs: Option<u32>,
 }
 
 #[derive(Deserialize, Default)]
@@ -188,6 +189,7 @@ where
         ("POST", "/v1/clip") => match parse_optional_json::<ClipBody>(&req.body) {
             Ok(body) => response_to_json(handler(Request::SaveClip {
                 duration_secs: body.duration_secs,
+                after_secs: body.after_secs,
             })),
             Err(e) => ("400 Bad Request", json!({ "ok": false, "error": e })),
         },
@@ -401,9 +403,13 @@ mod tests {
                 audio_discontinuities: 0,
                 stopped_threads: Vec::new(),
             }),
-            Request::SaveClip { duration_secs } => Response::ClipSaved {
+            Request::SaveClip {
+                duration_secs,
+                after_secs,
+            } => Response::ClipSaved {
                 path: PathBuf::from("C:/Clips/clip.mp4"),
-                duration_ms: u64::from(duration_secs.unwrap_or(30)) * 1000,
+                duration_ms: u64::from(duration_secs.unwrap_or(30) + after_secs.unwrap_or(0))
+                    * 1000,
             },
             Request::Mark => Response::Marked,
             Request::ToggleMicMute { muted } => Response::MicMuted {

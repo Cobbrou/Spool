@@ -182,6 +182,17 @@ fn run(args: &[&str]) -> anyhow::Result<()> {
         ["export", clip, size] => return export(clip, size),
         ["clip"] => Request::SaveClip {
             duration_secs: None,
+            after_secs: None,
+        },
+        ["clip", "--after", after] => Request::SaveClip {
+            duration_secs: None,
+            after_secs: Some(
+                after
+                    .parse()
+                    .ok()
+                    .filter(|&s| s <= 60)
+                    .context("`--after` takes a whole number of seconds from 0 to 60")?,
+            ),
         },
         ["clip", secs] => Request::SaveClip {
             duration_secs: Some(
@@ -189,6 +200,22 @@ fn run(args: &[&str]) -> anyhow::Result<()> {
                     .ok()
                     .filter(|&secs| secs > 0)
                     .context("`clip` takes a whole number of seconds, from 1")?,
+            ),
+            after_secs: None,
+        },
+        ["clip", secs, "--after", after] => Request::SaveClip {
+            duration_secs: Some(
+                secs.parse()
+                    .ok()
+                    .filter(|&secs| secs > 0)
+                    .context("`clip` takes a whole number of seconds, from 1")?,
+            ),
+            after_secs: Some(
+                after
+                    .parse()
+                    .ok()
+                    .filter(|&s| s <= 60)
+                    .context("`--after` takes a whole number of seconds from 0 to 60")?,
             ),
         },
         ["screenshot"] => Request::SaveScreenshot,

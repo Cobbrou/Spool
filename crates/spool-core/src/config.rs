@@ -17,6 +17,9 @@ pub const TEMPLATE: &str = include_str!("../default-config.toml");
 /// Length of the replay buffer, in seconds (BUF-01).
 const BUFFER_LENGTH: RangeInclusive<u32> = 15..=600;
 
+/// Extra seconds kept after pressing Save Clip (BUF-04: "before + after").
+const BUFFER_AFTER: RangeInclusive<u32> = 0..=60;
+
 /// Linear gain range for per-track audio volume (AUD-06): 0% (mute) to 200% (+6 dB).
 const AUDIO_VOLUME: RangeInclusive<f32> = 0.0..=2.0;
 
@@ -37,6 +40,12 @@ pub enum ConfigError {
         BUFFER_LENGTH.end()
     )]
     BufferLength { path: PathBuf, value: u32 },
+    #[error(
+        "{path}: buffer.after_secs is {value}, it must be between {} and {}",
+        BUFFER_AFTER.start(),
+        BUFFER_AFTER.end()
+    )]
+    BufferAfter { path: PathBuf, value: u32 },
     #[error(
         "{path}: the short clip on \"{keys}\" is {secs} s long, it must be between 1 s and \
          buffer.length_secs ({length} s)"
@@ -131,6 +140,9 @@ pub struct ShortClip {
 #[serde(default, deny_unknown_fields)]
 pub struct Buffer {
     pub length_secs: u32,
+    /// Extra seconds to keep recording after pressing Save Clip (BUF-04:
+    /// "before + after", `0..=60`; `0` saves immediately).
+    pub after_secs: u32,
     pub max_memory_mb: u32,
     /// Only run the capture and encoding pipeline while a game is detected
     /// (BUF-08).
@@ -212,6 +224,7 @@ pub struct GameProfile {
     pub bitrate_kbps: Option<u32>,
     pub qp: Option<u8>,
     pub buffer_length_secs: Option<u32>,
+    pub buffer_after_secs: Option<u32>,
     pub audio_system: Option<bool>,
     pub audio_system_volume: Option<f32>,
     pub audio_microphone: Option<bool>,
@@ -625,6 +638,7 @@ impl Default for Buffer {
     fn default() -> Self {
         Self {
             length_secs: 30,
+            after_secs: 0,
             max_memory_mb: 512,
             only_while_gaming: false,
             pause_on_lock: true,
@@ -740,6 +754,9 @@ impl Config {
             if let Some(length_secs) = profile.buffer_length_secs {
                 config.buffer.length_secs = length_secs;
             }
+            if let Some(after_secs) = profile.buffer_after_secs {
+                config.buffer.after_secs = after_secs;
+            }
             if let Some(system) = profile.audio_system {
                 config.audio.system = system;
             }
@@ -838,6 +855,12 @@ impl Config {
                 value: length,
             });
         }
+        if !BUFFER_AFTER.contains(&self.buffer.after_secs) {
+            return Err(ConfigError::BufferAfter {
+                path: path.to_owned(),
+                value: self.buffer.after_secs,
+            });
+        }
         if let Some(short) = self
             .hotkeys
             .short_clips
@@ -886,6 +909,14 @@ impl Config {
                 return Err(ConfigError::BufferLength {
                     path: path.to_owned(),
                     value: length,
+                });
+            }
+            if let Some(after) = profile.buffer_after_secs
+                && !BUFFER_AFTER.contains(&after)
+            {
+                return Err(ConfigError::BufferAfter {
+                    path: path.to_owned(),
+                    value: after,
                 });
             }
             if let Some(volume) = profile.audio_system_volume {
