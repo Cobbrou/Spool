@@ -527,6 +527,35 @@ fn daemon_action(action: String) -> Result<String, String> {
     }
 }
 
+/// The connection that holds spoold's hotkeys paused while a hotkey field
+/// records keys: spoold registers them again when it closes, even if the
+/// window crashes.
+static HOTKEY_PAUSE: Mutex<Option<Client>> = Mutex::new(None);
+
+/// Pauses spoold's global hotkeys, which would otherwise take the keys a
+/// hotkey field records, or registers them again.
+#[tauri::command(async)]
+fn pause_hotkeys(paused: bool) -> Result<(), String> {
+    let mut held = HOTKEY_PAUSE.lock().unwrap_or_else(PoisonError::into_inner);
+    if !paused {
+        // Closing the connection resumes them.
+        *held = None;
+        return Ok(());
+    }
+    if held.is_none() {
+        let mut client = Client::connect().map_err(|e| e.to_string())?;
+        match client
+            .request(&Request::PauseHotkeys { paused })
+            .map_err(|e| e.to_string())?
+        {
+            Response::HotkeysPaused { .. } => *held = Some(client),
+            Response::Error { message } => return Err(message),
+            other => return Err(format!("unexpected daemon response: {other:?}")),
+        }
+    }
+    Ok(())
+}
+
 /// Probes local GPUs and available encoders and returns recommended settings
 /// (ENC-09).
 #[tauri::command(async)]
@@ -964,6 +993,7 @@ fn main() {
             save_config,
             daemon_status,
             daemon_action,
+            pause_hotkeys,
             start_daemon,
             check_update,
             install_update,

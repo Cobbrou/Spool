@@ -69,6 +69,7 @@ enum PlatformCommand {
         check_automatically: bool,
         reply: Sender<Result<(), PlatformError>>,
     },
+    Pause(bool),
 }
 
 /// Handle to push live updates (such as reloaded hotkeys) to the message loop
@@ -103,21 +104,32 @@ impl PlatformHandle {
         check_automatically: bool,
     ) -> Result<(), PlatformError> {
         let (reply, response) = mpsc::channel();
+        self.send(PlatformCommand::Reload {
+            hotkeys,
+            check_automatically,
+            reply,
+        })?;
+        response.recv().map_err(|_| PlatformError::Stopped)?
+    }
+
+    /// Releases the global hotkeys while `paused` (the window records a key
+    /// combination they hold), then registers them again.
+    pub fn pause_hotkeys(&self, paused: bool) -> Result<(), PlatformError> {
+        self.send(PlatformCommand::Pause(paused))
+    }
+
+    fn send(&self, command: PlatformCommand) -> Result<(), PlatformError> {
         self.sender
-            .send(PlatformCommand::Reload {
-                hotkeys,
-                check_automatically,
-                reply,
-            })
+            .send(command)
             .map_err(|_| PlatformError::Stopped)?;
         // SAFETY: `thread_id` is the Win32 thread ID captured in `channel()`;
         // posting an application-defined message with zero WPARAM/LPARAM is
-        // safe even if the thread has already exited (in which case `recv`
-        // returns `Disconnected`).
+        // safe even if the thread has already exited (in which case a reply
+        // `recv` returns `Disconnected`).
         unsafe {
             let _ = PostThreadMessageW(self.thread_id, WM_RELOAD, WPARAM(0), LPARAM(0));
         }
-        response.recv().map_err(|_| PlatformError::Stopped)?
+        Ok(())
     }
 }
 
@@ -187,6 +199,20 @@ impl RegisteredHotkeys {
         }
     }
 
+    /// Registers every hotkey again, after [`Self::unregister_all`]; a key
+    /// another program took in between is logged.
+    fn register_all(&self, manager: &GlobalHotKeyManager) {
+        let keys = [Some(self.save_clip), self.screenshot, self.record]
+            .into_iter()
+            .flatten()
+            .chain(self.short_clips.iter().map(|(key, _, _)| *key));
+        for key in keys {
+            if let Err(e) = manager.register(key) {
+                tracing::warn!("cannot register hotkey {key:?} again: {e}");
+            }
+        }
+    }
+
     fn reload(
         &mut self,
         manager: &GlobalHotKeyManager,
@@ -203,16 +229,7 @@ impl RegisteredHotkeys {
         if let Err(source) = manager.register(new_save) {
             // Best-effort restore of the previous hotkeys so the user is not
             // left without working bindings.
-            let _ = manager.register(self.save_clip);
-            if let Some(shot) = self.screenshot {
-                let _ = manager.register(shot);
-            }
-            if let Some(rec) = self.record {
-                let _ = manager.register(rec);
-            }
-            for (key, _, _) in &self.short_clips {
-                let _ = manager.register(*key);
-            }
+            self.register_all(manager);
             return Err(PlatformError::Register {
                 hotkey: bindings.save_clip.clone(),
                 source,
@@ -339,14 +356,29 @@ pub fn run(
         .with_icon(icon()?)
         .build()?;
 
-    let apply_reloads = |registered: &mut RegisteredHotkeys| {
+    // Whether the hotkeys are released for the window (PlatformHandle::pause_hotkeys).
+    let mut paused = false;
+    let mut apply_reloads = |registered: &mut RegisteredHotkeys| {
         for command in inbox.0.try_iter() {
             match command {
+                PlatformCommand::Pause(pause) if pause != paused => {
+                    paused = pause;
+                    if pause {
+                        registered.unregister_all(&manager);
+                    } else {
+                        registered.register_all(&manager);
+                    }
+                    tracing::info!("hotkeys {}", if pause { "paused" } else { "resumed" });
+                }
+                PlatformCommand::Pause(_) => {}
                 PlatformCommand::Reload {
                     hotkeys,
                     check_automatically,
                     reply,
                 } => {
+                    if std::mem::take(&mut paused) {
+                        registered.register_all(&manager);
+                    }
                     let outcome = registered.reload(&manager, &hotkeys);
                     if outcome.is_ok() {
                         let mut args = FluentArgs::new();

@@ -121,6 +121,12 @@ pub fn run(config: Config, path: PathBuf) -> anyhow::Result<()> {
                 response.recv().unwrap_or_else(|_| stopping())
             }
             Request::ReloadConfig => reload_config(&ipc_path, &platform_handle, &ipc_updates, &ipc),
+            Request::PauseHotkeys { paused } => match platform_handle.pause_hotkeys(paused) {
+                Ok(()) => Response::HotkeysPaused { paused },
+                Err(e) => Response::Error {
+                    message: e.to_string(),
+                },
+            },
             request => ask(&ipc, request),
         })
     })?;
@@ -859,11 +865,12 @@ fn control(
                 recording: recording.is_some(),
             }),
             // Answered by the IPC server and the `updates` thread.
-            Request::Hello { .. } | Request::CheckUpdate | Request::ReloadConfig => {
-                Response::Error {
-                    message: "unexpected request".into(),
-                }
-            }
+            Request::Hello { .. }
+            | Request::CheckUpdate
+            | Request::ReloadConfig
+            | Request::PauseHotkeys { .. } => Response::Error {
+                message: "unexpected request".into(),
+            },
         };
         let apply_deferred = matches!(response, Response::RecordingStopped { .. });
         if let Some(reply) = reply {

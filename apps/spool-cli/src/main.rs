@@ -201,7 +201,9 @@ fn run(args: &[&str]) -> anyhow::Result<()> {
         Response::UpToDate { version } => println!("Spool {version} is up to date"),
         Response::ConfigReloaded => println!("Configuration reloaded"),
         Response::Error { message } => bail!("{message}"),
-        Response::Hello { .. } => bail!("spoold answered out of turn"),
+        Response::Hello { .. } | Response::HotkeysPaused { .. } => {
+            bail!("spoold answered out of turn")
+        }
     }
     Ok(())
 }

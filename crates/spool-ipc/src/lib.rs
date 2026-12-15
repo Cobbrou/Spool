@@ -20,7 +20,7 @@ use thiserror::Error;
 use tracing::warn;
 
 /// Bumped on any change an older peer cannot read.
-pub const PROTOCOL: u32 = 6;
+pub const PROTOCOL: u32 = 7;
 
 /// The largest message either side accepts.
 const MAX_MESSAGE: usize = 1 << 20;
@@ -49,6 +49,12 @@ pub enum Request {
     /// Reloads `config.toml` from disk, re-registering hotkeys and applying
     /// changed settings without restarting the daemon.
     ReloadConfig,
+    /// Releases the global hotkeys while `paused`, so that the window can
+    /// record a key combination they hold. They come back when asked, or
+    /// when the connection that paused them closes.
+    PauseHotkeys {
+        paused: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -84,6 +90,9 @@ pub enum Response {
     },
     /// `config.toml` was reloaded and applied.
     ConfigReloaded,
+    HotkeysPaused {
+        paused: bool,
+    },
     /// The request failed; `message` is meant for the user.
     Error {
         message: String,
@@ -220,9 +229,27 @@ impl Server {
     }
 }
 
-fn answer(mut stream: Stream, handle: &dyn Fn(Request) -> Response) -> Result<(), IpcError> {
+fn answer(stream: Stream, handle: &dyn Fn(Request) -> Response) -> Result<(), IpcError> {
+    let mut paused = false;
+    let result = answer_requests(stream, handle, &mut paused);
+    // A window closed, or crashed, while it recorded a key combination.
+    if paused {
+        handle(Request::PauseHotkeys { paused: false });
+    }
+    result
+}
+
+/// `paused`: whether this connection holds the hotkeys paused.
+fn answer_requests(
+    mut stream: Stream,
+    handle: &dyn Fn(Request) -> Response,
+    paused: &mut bool,
+) -> Result<(), IpcError> {
     let mut greeted = false;
     while let Some(request) = read(&mut stream)? {
+        if let (true, Request::PauseHotkeys { paused: asked }) = (greeted, &request) {
+            *paused = *asked;
+        }
         let response = match request {
             Request::Hello { protocol } if protocol == PROTOCOL => {
                 greeted = true;
@@ -394,6 +421,45 @@ mod tests {
                 message: "no".into()
             }
         );
+    }
+
+    #[test]
+    fn closing_the_connection_resumes_the_hotkeys() {
+        let id = test_id("pause");
+        let server = Server::bind_as(&id).unwrap();
+        let (seen, requests) = std::sync::mpsc::channel();
+        let seen = std::sync::Mutex::new(seen);
+        thread::spawn(move || {
+            server.serve(move |request| {
+                let Request::PauseHotkeys { paused } = request else {
+                    unreachable!()
+                };
+                let _ = seen.lock().unwrap().send(paused);
+                Response::HotkeysPaused { paused }
+            })
+        });
+
+        let mut client = Client::connect_to(&id).unwrap();
+        let pause = Request::PauseHotkeys { paused: true };
+        assert_eq!(
+            client.request(&pause).unwrap(),
+            Response::HotkeysPaused { paused: true }
+        );
+        drop(client);
+        assert!(requests.recv().unwrap());
+        assert!(!requests.recv().unwrap(), "resumed on close");
+
+        // Resumed by the client itself: nothing more on close.
+        let mut client = Client::connect_to(&id).unwrap();
+        client.request(&pause).unwrap();
+        client
+            .request(&Request::PauseHotkeys { paused: false })
+            .unwrap();
+        drop(client);
+        assert!(requests.recv().unwrap());
+        assert!(!requests.recv().unwrap());
+        let late = requests.recv_timeout(std::time::Duration::from_millis(200));
+        assert!(late.is_err(), "{late:?}");
     }
 
     #[test]

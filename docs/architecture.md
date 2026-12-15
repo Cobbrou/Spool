@@ -208,7 +208,7 @@ These signatures are indicative; they are settled in phase 1, when the spikes' c
 - **Protocol**: versioned JSON messages (readable, debuggable), each prefixed with its length (`u32` little-endian, 1 MiB at most); schema shared in `spool-ipc`. Request/response plus an event stream (clip saved, upload progress, game detected…).
 - **Versioning**: every connection starts with `Hello { protocol }`; the daemon answers with its protocol and version, or an error, and each side refuses a protocol it does not speak.
 
-Implemented (protocol 4): `SaveClip { duration_secs }` (the whole buffer when absent, BUF-03), `SaveScreenshot`, `GetStatus`, `CheckUpdate` (`spool clip [<seconds>]`, `spool screenshot`, `spool status`, `spool update check`). Planned: `StartRecording`, `StopRecording`, `ReloadConfig`, `AddMarker`, `SubscribeEvents`.
+Implemented (protocol 7): `SaveClip { duration_secs }` (the whole buffer when absent, BUF-03), `SaveScreenshot`, `StartRecording`, `StopRecording`, `GetStatus`, `CheckUpdate`, `ReloadConfig` (`spool clip [<seconds>]`, `spool screenshot`, `spool record start|stop`, `spool status`, `spool update check`), and `PauseHotkeys { paused }`: the window releases the global hotkeys while a hotkey field records keys, so pressing the current hotkey records it; they come back when it asks or when its connection closes. Planned: `AddMarker`, `SubscribeEvents`.
 
 ## 7. Data and files
 

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { invoke } from '@tauri-apps/api/core';
   import { t } from '../i18n.svelte';
   import { activeModifiers, formatHotkeyEvent } from '../lib/hotkey';
 
@@ -16,16 +17,29 @@
   let heldMods = $state<string[]>([]);
   let btnEl = $state<HTMLButtonElement | undefined>(undefined);
 
+  // spoold's global hotkeys take their keys before the window sees them:
+  // released while recording, so pressing the current hotkey records it
+  // instead of saving a clip. No daemon, nothing to release.
+  function pauseHotkeys(paused: boolean) {
+    invoke('pause_hotkeys', { paused }).catch(() => {});
+  }
+
   function startRecording() {
+    if (!recording) pauseHotkeys(true);
     recording = true;
     heldMods = [];
     btnEl?.focus();
   }
 
   function stopRecording() {
+    if (recording) pauseHotkeys(false);
     recording = false;
     heldMods = [];
   }
+
+  $effect(() => () => {
+    if (recording) pauseHotkeys(false);
+  });
 
   function handleKeyDown(e: KeyboardEvent) {
     if (!recording) {
