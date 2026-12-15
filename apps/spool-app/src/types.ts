@@ -19,6 +19,7 @@ export type Item = {
     width: number;
     height: number;
     fps: number;
+    hdr?: boolean;
   };
   audio_tracks: { label: string; codec?: string }[];
   tags: string[];
@@ -187,6 +188,7 @@ export type Config = {
     height: number;
     fps: number;
     codec: 'h264' | 'hevc' | 'av1';
+    hdr: boolean;
     quality: 'low' | 'medium' | 'high' | 'ultra' | 'custom';
     rate_control: 'cbr' | 'vbr' | 'cqp';
     bitrate_kbps: number;

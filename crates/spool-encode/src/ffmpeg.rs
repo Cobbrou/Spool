@@ -21,9 +21,9 @@ use rsmpeg::avutil::{AVDictionary, AVFrame, AVHWDeviceContext, AVHWFramesContext
 use rsmpeg::error::RsmpegError;
 use rsmpeg::ffi;
 pub use spool_core::config::VideoCodec;
-use spool_gpu::d3d11::{GpuError, Nv12Converter};
+use spool_gpu::d3d11::{ColorMode, GpuError, Nv12Converter};
 use thiserror::Error;
-use tracing::warn;
+use tracing::{info, warn};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_RENDER_TARGET, ID3D11Device, ID3D11Multithread, ID3D11Texture2D,
 };
@@ -61,6 +61,37 @@ pub enum EncodeError {
     Windows(#[from] windows::core::Error),
 }
 
+/// Color space pipeline of the encoder (CAP-06 HDR capture, CAP-07 HDR → SDR
+/// tone-mapping).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ColorPipeline {
+    /// SDR BGRA input → 8-bit NV12 BT.709 output.
+    #[default]
+    Sdr,
+    /// HDR linear scRGB FP16 input → 10-bit P010 BT.2020 PQ output (CAP-06).
+    Hdr,
+    /// HDR P010 (BT.2020 PQ) input → 8-bit NV12 BT.709 SDR output (CAP-07).
+    ToneMapP010ToSdr,
+    /// HDR linear scRGB FP16 input → 8-bit NV12 BT.709 SDR output (CAP-07).
+    ToneMapFp16ToSdr,
+}
+
+impl ColorPipeline {
+    const fn converter_mode(self) -> ColorMode {
+        match self {
+            Self::Sdr => ColorMode::SdrToNv12,
+            Self::Hdr => ColorMode::HdrToP010,
+            Self::ToneMapP010ToSdr => ColorMode::HdrP010ToSdrNv12,
+            Self::ToneMapFp16ToSdr => ColorMode::HdrFp16ToSdrNv12,
+        }
+    }
+
+    /// True when the encoded bitstream is 10-bit HDR (BT.2020 PQ).
+    pub const fn is_hdr_output(self) -> bool {
+        matches!(self, Self::Hdr)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Settings {
     /// Output size; the input is scaled to it.
@@ -71,6 +102,8 @@ pub struct Settings {
     /// Requested video codec (ENC-05 H.264, ENC-06 HEVC, ENC-07 AV1).
     pub codec: VideoCodec,
     pub rate: RateControl,
+    /// Color space / HDR pipeline (CAP-06, CAP-07).
+    pub color: ColorPipeline,
 }
 
 /// Rate control (ENC-08).
@@ -210,6 +243,7 @@ impl Backend {
 pub struct VideoEncoder {
     name: &'static str,
     video_codec: VideoCodec,
+    color: ColorPipeline,
     converter: Nv12Converter,
     d3d_frames: AVHWFramesContext,
     /// Set for QSV: D3D11 frames are mapped into this derived QSV pool.
@@ -229,34 +263,84 @@ pub type H264Encoder = VideoEncoder;
 impl VideoEncoder {
     /// Opens the hardware encoder of `device` (created by
     /// [`spool_gpu::d3d11::create_device`], on the encoder's GPU) for
-    /// `settings.codec`; when HEVC or AV1 fails to open, falls back to hardware
-    /// H.264 on the same GPU before falling back to x264 on the CPU.
+    /// `settings.codec` and `settings.color`. When HDR is requested with H.264,
+    /// upgrades to HEVC for 10-bit P010 encoding; when HEVC, AV1 or 10-bit HDR
+    /// fails to open, falls back to hardware H.264 (tone-mapping to SDR if the
+    /// input is HDR) before falling back to x264 on the CPU.
     pub fn new(device: &ID3D11Device, settings: &Settings) -> Result<Self, EncodeError> {
         settings.check()?;
-        match Backend::of(device) {
-            Ok(backend) => match Self::open(device, settings, backend, settings.codec) {
-                Ok(enc) => Ok(enc),
-                Err(e) if settings.codec != VideoCodec::H264 => {
+        let sdr_fallback_color = match settings.color {
+            ColorPipeline::Hdr => ColorPipeline::ToneMapFp16ToSdr,
+            other => other,
+        };
+        let open_cpu = |reason: &EncodeError| {
+            warn!("{reason}: encoding on the CPU with x264 instead, at a cost in game FPS");
+            Self::open(
+                device,
+                settings,
+                Backend::Software,
+                VideoCodec::H264,
+                sdr_fallback_color,
+            )
+        };
+        let backend = match Backend::of(device) {
+            Ok(b) => b,
+            Err(e) => return open_cpu(&e),
+        };
+
+        if settings.color == ColorPipeline::Hdr {
+            let hdr_codec = match settings.codec {
+                VideoCodec::H264 => {
+                    info!("HDR capture requires 10-bit encoding: upgrading H.264 to HEVC");
+                    VideoCodec::Hevc
+                }
+                other => other,
+            };
+            match Self::open(device, settings, backend, hdr_codec, ColorPipeline::Hdr) {
+                Ok(enc) => return Ok(enc),
+                Err(e) if hdr_codec == VideoCodec::Av1 => {
+                    warn!("{e}: 10-bit AV1 HDR unavailable on this GPU, trying 10-bit HEVC HDR");
+                    if let Ok(enc) = Self::open(
+                        device,
+                        settings,
+                        backend,
+                        VideoCodec::Hevc,
+                        ColorPipeline::Hdr,
+                    ) {
+                        return Ok(enc);
+                    }
                     warn!(
-                        "{e}: {} hardware encoding unavailable on this GPU, falling back to hardware H.264",
-                        settings.codec.as_str()
+                        "10-bit HEVC HDR unavailable on this GPU, falling back to SDR tone-mapped H.264"
                     );
-                    Self::open(device, settings, backend, VideoCodec::H264).or_else(|h264_err| {
-                        warn!(
-                            "{h264_err}: encoding on the CPU with x264 instead, at a cost in game FPS"
-                        );
-                        Self::open(device, settings, Backend::Software, VideoCodec::H264)
-                    })
                 }
                 Err(e) => {
-                    warn!("{e}: encoding on the CPU with x264 instead, at a cost in game FPS");
-                    Self::open(device, settings, Backend::Software, VideoCodec::H264)
+                    warn!(
+                        "{e}: 10-bit {} HDR unavailable on this GPU, falling back to SDR tone-mapped H.264",
+                        hdr_codec.as_str()
+                    );
                 }
-            },
-            Err(e) => {
-                warn!("{e}: encoding on the CPU with x264 instead, at a cost in game FPS");
-                Self::open(device, settings, Backend::Software, VideoCodec::H264)
             }
+            return Self::open(
+                device,
+                settings,
+                backend,
+                VideoCodec::H264,
+                ColorPipeline::ToneMapFp16ToSdr,
+            )
+            .or_else(|e| open_cpu(&e));
+        }
+
+        match Self::open(device, settings, backend, settings.codec, settings.color) {
+            Ok(enc) => Ok(enc),
+            Err(e) if settings.codec != VideoCodec::H264 => {
+                warn!(
+                    "{e}: {} hardware encoding unavailable on this GPU, falling back to hardware H.264",
+                    settings.codec.as_str()
+                );
+                Self::open(device, settings, backend, VideoCodec::H264, settings.color)
+                    .or_else(|h264_err| open_cpu(&h264_err))
+            }
+            Err(e) => open_cpu(&e),
         }
     }
 
@@ -272,8 +356,9 @@ impl VideoEncoder {
             fps: 30,
             codec,
             rate: RateControl::Vbr(1_000_000),
+            color: ColorPipeline::Sdr,
         };
-        let encoder = Self::open(device, &probe_settings, backend, codec)?;
+        let encoder = Self::open(device, &probe_settings, backend, codec, ColorPipeline::Sdr)?;
         Ok(encoder.name())
     }
 
@@ -287,6 +372,7 @@ impl VideoEncoder {
         settings: &Settings,
         backend: Backend,
         video_codec: VideoCodec,
+        color: ColorPipeline,
     ) -> Result<Self, EncodeError> {
         let fps_i32 = settings.check()?;
         let Settings {
@@ -300,6 +386,7 @@ impl VideoEncoder {
         let encoder = backend.name(video_codec);
         let qsv = backend == Backend::Intel;
         let software = backend == Backend::Software;
+        let hdr_out = color.is_hdr_output();
 
         // The encoder (and QSV's runtime) use the immediate context from their
         // own threads.
@@ -325,7 +412,11 @@ impl VideoEncoder {
         {
             let frames = d3d_frames.data();
             frames.format = ffi::AV_PIX_FMT_D3D11;
-            frames.sw_format = ffi::AV_PIX_FMT_NV12;
+            frames.sw_format = if hdr_out {
+                ffi::AV_PIX_FMT_P010LE
+            } else {
+                ffi::AV_PIX_FMT_NV12
+            };
             frames.width = width as i32;
             frames.height = height as i32;
             // Dynamic pool: one texture per surface, reused once the encoder
@@ -393,10 +484,16 @@ impl VideoEncoder {
                 (*c).flags |= ffi::AV_CODEC_FLAG_QSCALE as i32;
                 (*c).global_quality = i32::from(qp) * ffi::FF_QP2LAMBDA as i32;
             }
-            // What the converter produces.
-            (*c).colorspace = ffi::AVCOL_SPC_BT709;
-            (*c).color_primaries = ffi::AVCOL_PRI_BT709;
-            (*c).color_trc = ffi::AVCOL_TRC_BT709;
+            // What the converter produces: BT.2020 PQ (10-bit HDR) or BT.709 (SDR).
+            if hdr_out {
+                (*c).colorspace = ffi::AVCOL_SPC_BT2020_NCL;
+                (*c).color_primaries = ffi::AVCOL_PRI_BT2020;
+                (*c).color_trc = ffi::AVCOL_TRC_SMPTE2084;
+            } else {
+                (*c).colorspace = ffi::AVCOL_SPC_BT709;
+                (*c).color_primaries = ffi::AVCOL_PRI_BT709;
+                (*c).color_trc = ffi::AVCOL_TRC_BT709;
+            }
             (*c).color_range = ffi::AVCOL_RANGE_MPEG;
             // SPS/PPS in extradata: MP4 needs it, and clips remuxed from the
             // buffer get it from the stream parameters.
@@ -434,6 +531,9 @@ impl VideoEncoder {
         if let Some(rc) = rc {
             options = options.set(c"rc", rc, 0);
         }
+        if hdr_out && video_codec == VideoCodec::Hevc {
+            options = options.set(c"profile", c"main10", 0);
+        }
         if let RateControl::Cqp(qp) = rate {
             // AV1 on NVENC and AMF takes qindex in 0..=255 (vs 0..=51 for
             // H.264/HEVC); scale linearly so the same config `qp` gives
@@ -467,7 +567,14 @@ impl VideoEncoder {
         Ok(Self {
             name: encoder,
             video_codec,
-            converter: Nv12Converter::new(device, width, height, fps)?,
+            color,
+            converter: Nv12Converter::new_with_mode(
+                device,
+                width,
+                height,
+                fps,
+                color.converter_mode(),
+            )?,
             d3d_frames,
             qsv_frames,
             cpu_frame,
@@ -488,6 +595,11 @@ impl VideoEncoder {
     /// fell back on a GPU that does not support it).
     pub fn codec(&self) -> VideoCodec {
         self.video_codec
+    }
+
+    /// True when the encoder is outputting 10-bit HDR (BT.2020 PQ, CAP-06).
+    pub fn is_hdr(&self) -> bool {
+        self.color.is_hdr_output()
     }
 
     /// Stream parameters (codec, size, SPS/PPS) for the muxer.
@@ -650,6 +762,7 @@ mod tests {
             fps: FPS,
             codec: VideoCodec::H264,
             rate: RateControl::Cbr(2_000_000),
+            color: ColorPipeline::Sdr,
         }
     }
 
@@ -752,9 +865,13 @@ mod tests {
                 ] {
                     let settings = Settings { rate, ..settings() };
                     // Basic Render has no video processor, hence no encoder.
-                    let Ok(mut encoder) =
-                        VideoEncoder::open(&device, &settings, backend, VideoCodec::H264)
-                    else {
+                    let Ok(mut encoder) = VideoEncoder::open(
+                        &device,
+                        &settings,
+                        backend,
+                        VideoCodec::H264,
+                        ColorPipeline::Sdr,
+                    ) else {
                         break;
                     };
                     let name = encoder.name();
@@ -814,9 +931,16 @@ mod tests {
             fps: FPS,
             codec: VideoCodec::H264,
             rate: RateControl::Vbr(20_000_000),
+            color: ColorPipeline::Sdr,
         };
-        let mut encoder =
-            VideoEncoder::open(&device, &settings, Backend::Software, VideoCodec::H264).unwrap();
+        let mut encoder = VideoEncoder::open(
+            &device,
+            &settings,
+            Backend::Software,
+            VideoCodec::H264,
+            ColorPipeline::Sdr,
+        )
+        .unwrap();
         let mut bytes = 0;
         let mut out = |p: EncodedPacket<'_>| bytes += p.data.len();
         let frames = 5 * i64::from(FPS);

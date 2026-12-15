@@ -1,6 +1,7 @@
 //! GPU device and colour conversion (`docs/architecture.md` §2.1).
 //!
-//! D3D11 only for now; HDR (FP16 → P010) and Linux come in later phases.
+//! D3D11 on Windows (SDR BGRA → NV12, HDR FP16 → P010, and HDR → SDR
+//! tone-mapping); Linux comes in phase 5.
 
 #[cfg(target_os = "windows")]
 pub mod adapters;
@@ -12,3 +13,4 @@ pub mod decode;
 pub mod screenshot;
 #[cfg(target_os = "windows")]
 pub mod thumbnail;
+pub mod tonemap;

@@ -4,8 +4,10 @@
 
 use std::fmt;
 
+use windows::Win32::Graphics::Dxgi::Common::DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_OUTPUT_DESC, IDXGIDevice, IDXGIFactory1,
+    IDXGIOutput6,
 };
 use windows::Win32::Graphics::Gdi::{DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW};
 use windows::core::{Interface, PCWSTR};
@@ -35,6 +37,8 @@ pub struct Display {
     pub refresh_hz: Option<u32>,
     /// Holds the desktop's origin: the main display.
     pub main: bool,
+    /// True when Windows reports HDR (BT.2020 PQ) active on this display (CAP-06).
+    pub hdr: bool,
 }
 
 /// Every adapter, in DXGI enumeration order.
@@ -58,6 +62,12 @@ pub fn adapters() -> Result<Vec<Adapter>, GpuError> {
         while let Ok(output) = unsafe { adapter.EnumOutputs(displays.len() as u32) } {
             // SAFETY: valid output; plain getter.
             let desc: DXGI_OUTPUT_DESC = unsafe { output.GetDesc()? };
+            let hdr = output
+                .cast::<IDXGIOutput6>()
+                .ok()
+                // SAFETY: valid IDXGIOutput6; plain getter.
+                .and_then(|out6| unsafe { out6.GetDesc1().ok() })
+                .is_some_and(|d| d.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020);
             let rect = desc.DesktopCoordinates;
             displays.push(Display {
                 name: text(&desc.DeviceName),
@@ -65,6 +75,7 @@ pub fn adapters() -> Result<Vec<Adapter>, GpuError> {
                 height: rect.bottom - rect.top,
                 refresh_hz: refresh_hz(&desc.DeviceName),
                 main: rect.left == 0 && rect.top == 0,
+                hdr,
             });
         }
         adapters.push(Adapter {
@@ -77,6 +88,21 @@ pub fn adapters() -> Result<Vec<Adapter>, GpuError> {
         });
     }
     Ok(adapters)
+}
+
+/// Returns whether the display named `device_name` (or the main display when
+/// `None`) currently has Windows HDR (BT.2020 PQ) enabled (CAP-06).
+pub fn display_is_hdr(device_name: Option<&str>) -> bool {
+    let Ok(list) = adapters() else {
+        return false;
+    };
+    list.iter()
+        .flat_map(|a| &a.displays)
+        .find(|d| match device_name {
+            Some(name) => d.name.eq_ignore_ascii_case(name),
+            None => d.main,
+        })
+        .is_some_and(|d| d.hdr)
 }
 
 fn refresh_hz(device: &[u16; 32]) -> Option<u32> {
@@ -122,8 +148,11 @@ impl fmt::Display for Adapter {
                 Some(hz) => write!(f, " at {hz} Hz")?,
                 None => write!(f, " at an unknown rate")?,
             }
-            if d.main {
-                write!(f, " (main)")?;
+            match (d.main, d.hdr) {
+                (true, true) => write!(f, " (main, HDR)")?,
+                (true, false) => write!(f, " (main)")?,
+                (false, true) => write!(f, " (HDR)")?,
+                (false, false) => {}
             }
         }
         Ok(())
@@ -160,6 +189,7 @@ mod tests {
                 height: 1080,
                 refresh_hz: Some(144),
                 main: true,
+                hdr: false,
             }],
         };
         assert_eq!(

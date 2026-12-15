@@ -44,6 +44,7 @@ fn make_clip(
             width: 1920,
             height: 1080,
             fps: 60,
+            hdr: false,
         },
         audio_tracks: vec![AudioTrack {
             label: "system audio".into(),

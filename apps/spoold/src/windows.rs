@@ -28,7 +28,7 @@ use spool_library::{
 };
 use spool_pipeline::{
     AudioInput, AudioProcessLoopback, AudioProcessLoopbackMode, AudioSource, CaptureBackend,
-    Pipeline, PipelineError, RateControl, VideoSettings,
+    ColorPipeline, Pipeline, PipelineError, RateControl, VideoSettings,
 };
 use spool_platform::{
     Action, AutoPausePolicy, AutoPauseReason, CaptureMode, DiscordPresence, HotkeyBindings,
@@ -481,6 +481,11 @@ fn pipeline_config(
                 config::RateControl::Cbr => RateControl::Cbr(i64::from(video.target_kbps()) * 1000),
                 config::RateControl::Vbr => RateControl::Vbr(i64::from(video.target_kbps()) * 1000),
                 config::RateControl::Cqp => RateControl::Cqp(video.target_qp()),
+            },
+            color: if video.hdr {
+                ColorPipeline::Hdr
+            } else {
+                ColorPipeline::Sdr
             },
         },
         min_update_interval: video
@@ -1060,15 +1065,17 @@ fn control(
                             rec.path.display(),
                             length.as_secs_f64()
                         );
-                        let actual_codec = pipeline
+                        let actual_video = pipeline
                             .as_ref()
-                            .map_or(active.pipeline.video.codec, Pipeline::video_codec);
+                            .map_or((active.pipeline.video.codec, false), |p| {
+                                (p.video_codec(), p.video_is_hdr())
+                            });
                         if let Some((sidecar, sidecar_path)) =
                             record(library.as_ref(), &rec.path, rec.at, |id| {
                                 let mut sidecar = clip_sidecar(
                                     id,
                                     &active.pipeline,
-                                    actual_codec,
+                                    actual_video,
                                     rec.at,
                                     length,
                                     rec.game,
@@ -1226,13 +1233,13 @@ fn control(
                     rec.path.display(),
                     length.as_secs_f64()
                 );
-                let actual_codec = pipeline.video_codec();
+                let actual_video = (pipeline.video_codec(), pipeline.video_is_hdr());
                 if let Some((sidecar, sidecar_path)) =
                     record(library.as_ref(), &rec.path, rec.at, |id| {
                         let mut sidecar = clip_sidecar(
                             id,
                             &active.pipeline,
-                            actual_codec,
+                            actual_video,
                             rec.at,
                             length,
                             rec.game,
@@ -1304,12 +1311,14 @@ fn execute_save_clip(
                 path.display(),
                 length.as_secs_f64()
             );
-            let actual_codec = pipeline
+            let actual_video = pipeline
                 .as_ref()
-                .map_or(active.pipeline.video.codec, Pipeline::video_codec);
+                .map_or((active.pipeline.video.codec, false), |p| {
+                    (p.video_codec(), p.video_is_hdr())
+                });
             if let Some((sidecar, sidecar_path)) = record(library, &path, at, |id| {
                 let mut sidecar =
-                    clip_sidecar(id, &active.pipeline, actual_codec, at, length, game, true);
+                    clip_sidecar(id, &active.pipeline, actual_video, at, length, game, true);
                 sidecar.markers_ms = markers
                     .iter()
                     .map(|m| u64::try_from(m.as_millis()).unwrap_or(u64::MAX))
@@ -1833,7 +1842,7 @@ fn record(
 fn clip_sidecar(
     id: String,
     config: &spool_pipeline::Config,
-    codec: spool_pipeline::VideoCodec,
+    (codec, hdr): (spool_pipeline::VideoCodec, bool),
     at: Timestamp,
     length: Duration,
     game: Game,
@@ -1852,6 +1861,7 @@ fn clip_sidecar(
             width: config.video.width,
             height: config.video.height,
             fps: config.video.fps,
+            hdr,
         },
         audio_tracks: mix
             .into_iter()
@@ -1890,6 +1900,7 @@ fn screenshot_sidecar(
             width,
             height,
             fps: 0,
+            hdr: false,
         },
         audio_tracks: Vec::new(),
         tags: Vec::new(),

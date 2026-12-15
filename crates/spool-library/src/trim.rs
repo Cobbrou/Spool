@@ -80,6 +80,11 @@ fn derive_clip<E: Display>(
     sidecar.duration_ms = duration_ms;
     sidecar.path = Some(path.clone());
     sidecar.sha256 = None;
+    if action == "export" {
+        // Exports re-encode to SDR H.264 (with HDR → SDR tone-mapping, CAP-07).
+        sidecar.video.codec = "h264".into();
+        sidecar.video.hdr = false;
+    }
     // BUF-07: keep markers that fall inside the trimmed range, shifted to the
     // new clip's start.
     if let Some(start) = trim_start {

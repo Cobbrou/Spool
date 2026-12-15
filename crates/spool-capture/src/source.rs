@@ -9,6 +9,7 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_TEXTURE2D_DESC, ID3D11Device,
     ID3D11DeviceContext, ID3D11Texture2D,
 };
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
 use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET};
 use windows::Win32::Graphics::Gdi::HMONITOR;
 
@@ -67,11 +68,13 @@ pub enum Backend {
 /// The newest captured frame.
 #[derive(Debug)]
 pub struct Frame {
-    /// BGRA texture owned by the source, bindable as a video processor input
+    /// Captured texture owned by the source (`B8G8R8A8_UNORM` in SDR or
+    /// `R16G16B16A16_FLOAT` in HDR), bindable as a video processor input
     /// (render target + shader resource). Overwritten by the next
     /// [`VideoSource::next_frame`] that finds a new frame; recreated (a new
-    /// pointer) when the captured size changes.
+    /// pointer) when the captured size or format changes.
     pub texture: ID3D11Texture2D,
+    pub format: DXGI_FORMAT,
     pub width: u32,
     pub height: u32,
     /// Capture time of the frame, in 100 ns units of QPC: the clock of
@@ -90,21 +93,30 @@ pub trait VideoSource {
 /// Starts capturing `target` with `backend` on `device`.
 /// `min_update_interval`: see [`WgcSource::new`] (DXGI ignores it).
 /// `cursor`: include the mouse cursor (CAP-08; DXGI does not draw it).
+/// `hdr`: capture linear scRGB FP16 via WGC (CAP-06; DXGI falls back to SDR).
 pub fn open(
     device: &ID3D11Device,
     target: Target,
     backend: Backend,
     min_update_interval: Option<Duration>,
     cursor: bool,
+    hdr: bool,
 ) -> Result<Box<dyn VideoSource>, CaptureError> {
     let wgc = || {
-        let source = WgcSource::new(device, target, min_update_interval, cursor)?;
-        tracing::info!("capture: Windows.Graphics.Capture");
+        let source = WgcSource::new(device, target, min_update_interval, cursor, hdr)?;
+        if hdr {
+            tracing::info!("capture: Windows.Graphics.Capture (HDR FP16)");
+        } else {
+            tracing::info!("capture: Windows.Graphics.Capture");
+        }
         Ok::<_, CaptureError>(source)
     };
     let dxgi = |monitor: Option<HMONITOR>| {
         if cursor {
             tracing::warn!("DXGI Desktop Duplication does not capture the mouse cursor");
+        }
+        if hdr {
+            tracing::warn!("DXGI Desktop Duplication does not capture HDR FP16; capturing SDR");
         }
         let source = DxgiSource::new(device, monitor)?;
         tracing::info!("capture: DXGI Desktop Duplication");
@@ -151,7 +163,10 @@ pub(crate) fn copy_into(
     // SAFETY: valid texture and out-pointer.
     unsafe { surface.GetDesc(&mut desc) };
 
-    let reuse = matches!(frame, Some(f) if (f.width, f.height) == (desc.Width, desc.Height));
+    let reuse = matches!(
+        frame,
+        Some(f) if (f.width, f.height, f.format) == (desc.Width, desc.Height, desc.Format)
+    );
     if !reuse {
         let own = D3D11_TEXTURE2D_DESC {
             BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
@@ -164,6 +179,7 @@ pub(crate) fn copy_into(
         unsafe { device.CreateTexture2D(&own, None, Some(&mut texture))? };
         *frame = texture.map(|texture| Frame {
             texture,
+            format: desc.Format,
             width: desc.Width,
             height: desc.Height,
             time_100ns: 0,

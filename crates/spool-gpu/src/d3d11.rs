@@ -19,10 +19,13 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0,
     D3D11_VIDEO_PROCESSOR_STREAM, D3D11_VIDEO_USAGE_OPTIMAL_SPEED, D3D11_VPIV_DIMENSION_TEXTURE2D,
     D3D11_VPOV_DIMENSION_TEXTURE2DARRAY, D3D11CreateDevice, ID3D11Device, ID3D11Texture2D,
-    ID3D11VideoContext, ID3D11VideoDevice, ID3D11VideoProcessor, ID3D11VideoProcessorEnumerator,
-    ID3D11VideoProcessorInputView, ID3D11VideoProcessorOutputView,
+    ID3D11VideoContext, ID3D11VideoContext1, ID3D11VideoDevice, ID3D11VideoProcessor,
+    ID3D11VideoProcessorEnumerator, ID3D11VideoProcessorInputView, ID3D11VideoProcessorOutputView,
 };
-use windows::Win32::Graphics::Dxgi::Common::DXGI_RATIONAL;
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709, DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709,
+    DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020, DXGI_RATIONAL,
+};
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
 use windows::core::Interface;
 
@@ -76,9 +79,27 @@ pub fn create_device(adapter: u32) -> Result<ID3D11Device, GpuError> {
     device.ok_or_else(|| windows::core::Error::empty().into())
 }
 
-/// BGRA (full range) → NV12 (BT.709, limited range), scaled to the output
-/// size. Views are cached per texture: no allocation once the encoder's
-/// surface pool and the captured texture are stable.
+/// Input → output color space conversion mode for [`Nv12Converter`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ColorMode {
+    /// SDR BGRA (`B8G8R8A8_UNORM`, full range) → NV12 (BT.709, limited range).
+    #[default]
+    SdrToNv12,
+    /// HDR scRGB (`R16G16B16A16_FLOAT`, linear FP16) → P010 (BT.2020 PQ,
+    /// limited range) (CAP-06).
+    HdrToP010,
+    /// HDR P010 (BT.2020 PQ, limited range) → SDR NV12 (BT.709, limited range)
+    /// hardware tone-mapping (CAP-07).
+    HdrP010ToSdrNv12,
+    /// HDR scRGB (`R16G16B16A16_FLOAT`, linear FP16) → SDR NV12 (BT.709,
+    /// limited range) hardware tone-mapping (CAP-07).
+    HdrFp16ToSdrNv12,
+}
+
+/// BGRA/FP16/P010 → NV12/P010 GPU colour converter, scaled to the output size
+/// with aspect-ratio-preserving letterboxing (CAP-13). Views are cached per
+/// texture: no allocation once the encoder's surface pool and the input
+/// texture are stable.
 pub struct Nv12Converter {
     video_device: ID3D11VideoDevice,
     video_context: ID3D11VideoContext,
@@ -97,9 +118,21 @@ pub struct Nv12Converter {
 }
 
 impl Nv12Converter {
-    /// A converter producing `width` × `height` NV12 frames at `fps` (a hint
-    /// for the driver) on `device`, which must have video support.
+    /// A converter producing `width` × `height` SDR NV12 frames at `fps` (a
+    /// hint for the driver) on `device`, which must have video support.
     pub fn new(device: &ID3D11Device, width: u32, height: u32, fps: u32) -> Result<Self, GpuError> {
+        Self::new_with_mode(device, width, height, fps, ColorMode::SdrToNv12)
+    }
+
+    /// A converter configured for `mode` (SDR, 10-bit HDR P010, or HDR → SDR
+    /// tone-mapping) producing `width` × `height` frames at `fps` on `device`.
+    pub fn new_with_mode(
+        device: &ID3D11Device,
+        width: u32,
+        height: u32,
+        fps: u32,
+        mode: ColorMode,
+    ) -> Result<Self, GpuError> {
         let video_device: ID3D11VideoDevice = device.cast()?;
         // SAFETY: plain getter on a valid device.
         let video_context: ID3D11VideoContext = unsafe { device.GetImmediateContext()? }.cast()?;
@@ -123,15 +156,41 @@ impl Nv12Converter {
         let (vp_enum, vp) = unsafe {
             let vp_enum = video_device.CreateVideoProcessorEnumerator(&content)?;
             let vp = video_device.CreateVideoProcessor(&vp_enum, 0)?;
-            // Bitfield: Usage (bit 0), RGB_Range (bit 1, 0 = full),
-            // YCbCr_Matrix (bit 2, 1 = BT.709), YCbCr_xvYCC (bit 3),
-            // Nominal_Range (bits 4-5, 1 = 16-235).
-            let input = D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: 0 };
-            let output = D3D11_VIDEO_PROCESSOR_COLOR_SPACE {
-                _bitfield: (1 << 2) | (1 << 4),
-            };
-            video_context.VideoProcessorSetStreamColorSpace(&vp, 0, &input);
-            video_context.VideoProcessorSetOutputColorSpace(&vp, &output);
+            match mode {
+                ColorMode::SdrToNv12 => {
+                    // Bitfield: Usage (bit 0), RGB_Range (bit 1, 0 = full),
+                    // YCbCr_Matrix (bit 2, 1 = BT.709), YCbCr_xvYCC (bit 3),
+                    // Nominal_Range (bits 4-5, 1 = 16-235).
+                    let input = D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: 0 };
+                    let output = D3D11_VIDEO_PROCESSOR_COLOR_SPACE {
+                        _bitfield: (1 << 2) | (1 << 4),
+                    };
+                    video_context.VideoProcessorSetStreamColorSpace(&vp, 0, &input);
+                    video_context.VideoProcessorSetOutputColorSpace(&vp, &output);
+                }
+                ColorMode::HdrToP010
+                | ColorMode::HdrP010ToSdrNv12
+                | ColorMode::HdrFp16ToSdrNv12 => {
+                    let vc1: ID3D11VideoContext1 = video_context.cast()?;
+                    let (in_cs, out_cs) = match mode {
+                        ColorMode::HdrToP010 => (
+                            DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709,
+                            DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020,
+                        ),
+                        ColorMode::HdrP010ToSdrNv12 => (
+                            DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020,
+                            DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709,
+                        ),
+                        ColorMode::HdrFp16ToSdrNv12 => (
+                            DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709,
+                            DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709,
+                        ),
+                        ColorMode::SdrToNv12 => unreachable!(),
+                    };
+                    vc1.VideoProcessorSetStreamColorSpace1(&vp, 0, in_cs);
+                    vc1.VideoProcessorSetOutputColorSpace1(&vp, out_cs);
+                }
+            }
             // Black bars where the input's aspect ratio leaves room (CAP-13).
             let black = D3D11_VIDEO_COLOR {
                 Anonymous: D3D11_VIDEO_COLOR_0 {

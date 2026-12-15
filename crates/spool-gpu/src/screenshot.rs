@@ -15,6 +15,7 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_CPU_ACCESS_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE,
     D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING, ID3D11Device, ID3D11Multithread, ID3D11Texture2D,
 };
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_R16G16B16A16_FLOAT};
 use windows::Win32::Graphics::Dxgi::DXGI_ERROR_WAS_STILL_DRAWING;
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_ContainerFormatJpeg, GUID_ContainerFormatPng,
@@ -28,6 +29,7 @@ use windows::Win32::System::Com::{
 use windows::core::{GUID, HSTRING, Interface};
 
 use crate::d3d11::GpuError;
+use crate::tonemap::scrgb_fp16_to_srgb_bgra;
 
 /// A frame on the CPU: BGRA rows of `width` pixels, without padding.
 pub struct Image {
@@ -42,6 +44,7 @@ pub struct Image {
 pub struct Snapshot {
     device: ID3D11Device,
     staging: ID3D11Texture2D,
+    format: DXGI_FORMAT,
     width: u32,
     height: u32,
 }
@@ -85,6 +88,7 @@ pub fn snapshot(device: &ID3D11Device, texture: &ID3D11Texture2D) -> Result<Snap
     Ok(Snapshot {
         device: device.clone(),
         staging,
+        format: desc.Format,
         width: desc.Width,
         height: desc.Height,
     })
@@ -117,19 +121,26 @@ impl Snapshot {
             }
         }
         let (width, height) = (self.width as usize, self.height as usize);
-        let row = width * 4;
-        let mut bgra = Vec::with_capacity(row * height);
-        for y in 0..height {
-            // SAFETY: Map succeeded: `height` rows of `RowPitch` bytes, each
-            // starting with `width` BGRA pixels, readable until Unmap.
-            let line = unsafe {
-                std::slice::from_raw_parts(
-                    mapped.pData.cast::<u8>().add(y * mapped.RowPitch as usize),
-                    row,
-                )
-            };
-            bgra.extend_from_slice(line);
-        }
+        let pitch = mapped.RowPitch as usize;
+        let bgra = if self.format == DXGI_FORMAT_R16G16B16A16_FLOAT {
+            // SAFETY: Map succeeded: `height` rows of `pitch` bytes holding
+            // R16G16B16A16_FLOAT pixels, readable until Unmap.
+            let raw =
+                unsafe { std::slice::from_raw_parts(mapped.pData.cast::<u8>(), pitch * height) };
+            scrgb_fp16_to_srgb_bgra(raw, width, height, pitch)
+        } else {
+            let row = width * 4;
+            let mut bgra = Vec::with_capacity(row * height);
+            for y in 0..height {
+                // SAFETY: Map succeeded: `height` rows of `RowPitch` bytes, each
+                // starting with `width` BGRA pixels, readable until Unmap.
+                let line = unsafe {
+                    std::slice::from_raw_parts(mapped.pData.cast::<u8>().add(y * pitch), row)
+                };
+                bgra.extend_from_slice(line);
+            }
+            bgra
+        };
         // SAFETY: mapped above; nothing borrows the mapping any more.
         unsafe { context.Unmap(&self.staging, 0) };
         Ok(Image {

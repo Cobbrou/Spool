@@ -6,7 +6,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use spool_buffer::Packet;
-use spool_encode::ffmpeg::{EncodedPacket, RateControl, Settings, VideoCodec, VideoEncoder};
+use spool_encode::ffmpeg::{
+    ColorPipeline, EncodedPacket, RateControl, Settings, VideoCodec, VideoEncoder,
+};
 use spool_gpu::d3d11::create_device;
 use spool_gpu::decode::{FrameReader, VideoInfo};
 use spool_mux::mp4::{Track, read_audio, write};
@@ -87,7 +89,7 @@ pub fn export(
 }
 
 /// The encoder settings for the video `info` at `bitrate`.
-fn settings(info: VideoInfo, bitrate: i64) -> Settings {
+fn settings(info: VideoInfo, bitrate: i64, p010_hdr: bool) -> Settings {
     let (num, den) = info.frame_rate;
     let fps = ((num + den / 2) / den.max(1)).max(1);
     let (width, height) = frame_size(info.width, info.height, fps, bitrate);
@@ -97,6 +99,13 @@ fn settings(info: VideoInfo, bitrate: i64) -> Settings {
         fps,
         codec: VideoCodec::H264,
         rate: RateControl::Vbr(bitrate),
+        // CAP-07: tone-map decoded 10-bit P010 HDR clips to SDR BT.709 so
+        // exported clips look accurate on SDR players and chat apps.
+        color: if p010_hdr {
+            ColorPipeline::ToneMapP010ToSdr
+        } else {
+            ColorPipeline::Sdr
+        },
     }
 }
 
@@ -108,10 +117,14 @@ fn encode(
     bitrate: i64,
 ) -> Result<(VideoEncoder, Vec<Packet>), ExportError> {
     let mut reader = FrameReader::open(device, clip, |info| {
-        let s = settings(info, bitrate);
+        let s = settings(info, bitrate, false);
         (s.width, s.height)
     })?;
-    let settings = settings(reader.info(), bitrate);
+    let p010_hdr = reader.info().hdr && reader.is_p010();
+    if p010_hdr {
+        info!("export: tone-mapping HDR clip to SDR BT.709 (CAP-07)");
+    }
+    let settings = settings(reader.info(), bitrate, p010_hdr);
     let mut encoder = VideoEncoder::new(device, &settings)?;
     let mut packets = Vec::new();
     let mut keep = |p: EncodedPacket<'_>| {
@@ -181,6 +194,7 @@ mod tests {
             fps: FPS,
             codec: VideoCodec::H264,
             rate: RateControl::Vbr(8_000_000),
+            color: ColorPipeline::Sdr,
         };
         let mut encoder = VideoEncoder::new(&device, &settings).unwrap();
         let mut video = Vec::new();

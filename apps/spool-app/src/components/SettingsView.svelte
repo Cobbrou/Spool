@@ -675,6 +675,14 @@
           </div>
           <p class="hint">{t('field-video-codec-hint')}</p>
 
+          <label class="toggle-row">
+            <input type="checkbox" bind:checked={draft.video.hdr} />
+            <div>
+              <span>{t('field-video-hdr')}</span>
+              <p class="hint">{t('field-video-hdr-hint')}</p>
+            </div>
+          </label>
+
           <div class="field-row">
             <label for="video-quality">{t('field-video-quality')}</label>
             <Dropdown id="video-quality" bind:value={draft.video.quality} options={qualityOptions} />

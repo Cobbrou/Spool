@@ -14,6 +14,8 @@ pub struct ProbedDisplay {
     pub height: u32,
     pub refresh_hz: Option<u32>,
     pub main: bool,
+    #[serde(default)]
+    pub hdr: bool,
 }
 
 /// Capabilities of one graphics adapter.
@@ -171,6 +173,7 @@ pub fn probe() -> ProbeReport {
                 height: u32::try_from(d.height).unwrap_or(0),
                 refresh_hz: d.refresh_hz,
                 main: d.main,
+                hdr: d.hdr,
             })
             .collect();
         probed.push(ProbedAdapter {
@@ -205,6 +208,7 @@ mod tests {
             height: h,
             refresh_hz: Some(hz),
             main,
+            hdr: false,
         }
     }
 

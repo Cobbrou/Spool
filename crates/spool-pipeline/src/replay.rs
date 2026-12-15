@@ -45,7 +45,7 @@ pub use spool_audio::process_loopback::{
 };
 pub use spool_audio::wasapi::Endpoint as AudioSource;
 pub use spool_capture::Backend as CaptureBackend;
-pub use spool_encode::ffmpeg::{RateControl, Settings as VideoSettings, VideoCodec};
+pub use spool_encode::ffmpeg::{ColorPipeline, RateControl, Settings as VideoSettings, VideoCodec};
 
 /// Whether this system supports window capture (Windows.Graphics.Capture,
 /// Windows 10 1903+).
@@ -564,6 +564,13 @@ impl Pipeline {
         }
     }
 
+    /// True when the active encoder is outputting 10-bit HDR (BT.2020 PQ, CAP-06).
+    pub fn video_is_hdr(&self) -> bool {
+        self.video
+            .as_ref()
+            .is_some_and(|v| v.parameters.color_trc == rsmpeg::ffi::AVCOL_TRC_SMPTE2084)
+    }
+
     /// Packets the current or last manual recording dropped because the
     /// disk could not keep up (BUF-11).
     pub fn recording_dropped_packets(&self) -> u64 {
@@ -729,29 +736,60 @@ fn run_video(
             Some(interval)
         })
     };
+    // CAP-06: only capture/encode HDR FP16 → P010 when HDR is requested,
+    // WGC is used, and the target display actually has HDR active in Windows.
+    let resolve_monitor_target = || {
+        config
+            .monitor
+            .as_deref()
+            .and_then(|name| {
+                let found = spool_capture::find_monitor(name);
+                if found.is_none() {
+                    warn!("monitor \"{name}\" not found: falling back to the primary monitor");
+                }
+                found.map(Target::Monitor)
+            })
+            .unwrap_or(Target::PrimaryMonitor)
+    };
+    let hdr_capture =
+        if config.video.color == ColorPipeline::Hdr && config.backend != CaptureBackend::Dxgi {
+            let display_hdr = match &config.window {
+                None => {
+                    let target = resolve_monitor_target();
+                    let name = wgc::monitor_name(target);
+                    spool_gpu::adapters::display_is_hdr(name.as_deref())
+                }
+                Some(_) => spool_gpu::adapters::adapters()
+                    .ok()
+                    .is_some_and(|list| list.iter().flat_map(|a| &a.displays).any(|d| d.hdr)),
+            };
+            if !display_hdr {
+                info!("HDR capture requested, but the display is in SDR mode; capturing SDR");
+            }
+            display_hdr
+        } else {
+            false
+        };
+    let effective_video = VideoSettings {
+        color: if hdr_capture {
+            ColorPipeline::Hdr
+        } else {
+            ColorPipeline::Sdr
+        },
+        ..config.video
+    };
     let open_initial_source =
         |device: &_| -> Result<Option<Box<dyn spool_capture::VideoSource>>, PipelineError> {
             match &config.window {
                 None => {
-                    let target = config
-                    .monitor
-                    .as_deref()
-                    .and_then(|name| {
-                        let found = spool_capture::find_monitor(name);
-                        if found.is_none() {
-                            warn!(
-                                "monitor \"{name}\" not found: falling back to the primary monitor"
-                            );
-                        }
-                        found.map(Target::Monitor)
-                    })
-                    .unwrap_or(Target::PrimaryMonitor);
+                    let target = resolve_monitor_target();
                     Ok(Some(open(
                         device,
                         target,
                         config.backend,
                         interval(target),
                         config.cursor,
+                        hdr_capture,
                     )?))
                 }
                 // Opened once the game runs: fail now if it never could be.
@@ -763,15 +801,20 @@ fn run_video(
             }
         };
     let mut source = open_initial_source(&device)?;
-    let mut encoder = VideoEncoder::new(&device, &config.video)?;
-    let s = &config.video;
+    let mut encoder = VideoEncoder::new(&device, &effective_video)?;
+    let s = &effective_video;
     info!(
-        "video: {} {}x{} at {} fps, {:?}",
+        "video: {} {}x{} at {} fps, {:?}{}",
         encoder.name(),
         s.width,
         s.height,
         s.fps,
-        s.rate
+        s.rate,
+        if encoder.is_hdr() {
+            ", HDR 10-bit PQ"
+        } else {
+            ""
+        }
     );
     let _ = ready.send(Opened {
         parameters: encoder.parameters().clone(),
@@ -846,6 +889,7 @@ fn run_video(
                     config.backend,
                     interval(target),
                     config.cursor,
+                    hdr_capture,
                 ) {
                     Ok(opened) => {
                         info!("capturing the window of {exe}");
@@ -918,7 +962,7 @@ fn run_video(
                 match create_device(config.adapter)
                     .map_err(PipelineError::from)
                     .and_then(|d| {
-                        let enc = VideoEncoder::new(&d, &config.video)?;
+                        let enc = VideoEncoder::new(&d, &effective_video)?;
                         let src = open_initial_source(&d)?;
                         Ok((d, enc, src))
                     }) {
@@ -1462,6 +1506,7 @@ mod tests {
                 fps: 60,
                 codec: VideoCodec::H264,
                 rate: RateControl::Vbr(8_000_000),
+                color: ColorPipeline::Sdr,
             },
             min_update_interval: None,
             audio: vec![AudioInput {

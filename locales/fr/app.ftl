@@ -502,3 +502,8 @@ field-codec-h264 = H.264 (par défaut, compatibilité maximale)
 field-codec-hevc = HEVC / H.265 (fichiers plus légers)
 field-codec-av1 = AV1 (fichiers les plus légers, GPU récents)
 field-video-codec-hint = Bascule automatiquement sur H.264 matériel si le GPU ne prend pas en charge HEVC ou AV1.
+
+# Capture HDR et tone-mapping (CAP-06, CAP-07)
+field-video-hdr = Capture HDR (10 bits PQ)
+field-video-hdr-hint = Capture en 10 bits BT.2020 PQ lorsque l’écran est en mode HDR (bascule H.264 vers HEVC). Reste en SDR sur un écran SDR.
+export-hdr-tonemap-hint = Clip HDR : converti automatiquement en SDR (BT.709) par tone-mapping à l’export pour une lecture universelle.

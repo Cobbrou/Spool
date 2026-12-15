@@ -227,7 +227,7 @@
         {/if}
         {#if item.video?.codec}
           <dt>{t('player-codec')}</dt>
-          <dd class="mono">{item.video.codec.toUpperCase()}</dd>
+          <dd class="mono">{item.video.codec.toUpperCase()}{item.video.hdr ? ' · HDR' : ''}</dd>
         {/if}
         {#if !screenshot}
           <dt>{t('player-duration')}</dt>

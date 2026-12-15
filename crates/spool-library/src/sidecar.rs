@@ -94,6 +94,10 @@ pub struct Video {
     pub width: u32,
     pub height: u32,
     pub fps: u32,
+    /// True when the clip was captured and encoded in 10-bit HDR (BT.2020 PQ,
+    /// CAP-06). Absent in older and SDR sidecars.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hdr: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -324,6 +328,7 @@ pub(crate) mod tests {
                 width: 1920,
                 height: 1080,
                 fps: 60,
+                hdr: false,
             },
             audio_tracks: vec![AudioTrack {
                 label: "system audio".into(),

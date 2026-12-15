@@ -110,6 +110,7 @@ mod tests {
                 width: 1920,
                 height: 1080,
                 fps: 60,
+                hdr: false,
             },
             audio_tracks: Vec::new(),
             tags: tags.iter().map(|s| (*s).to_owned()).collect(),

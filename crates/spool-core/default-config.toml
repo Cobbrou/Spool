@@ -98,6 +98,10 @@ fps = 60
 # files, ENC-06) or "av1" (smallest files, recent GPUs, ENC-07). Falls back to
 # hardware H.264 if the GPU does not support the requested codec.
 codec = "h264"
+# Capture and encode in 10-bit HDR (BT.2020 PQ) when the captured display is
+# in HDR mode (CAP-06). Upgrades H.264 to HEVC for 10-bit encoding and falls
+# back to SDR when the display is SDR or 10-bit hardware encoding is unavailable.
+hdr = false
 # Picture quality: "low", "medium", "high" or "ultra", scaled to the size
 # and fps above (high: about 20 Mb/s at 1080p60); "custom" takes
 # bitrate_kbps or qp below.

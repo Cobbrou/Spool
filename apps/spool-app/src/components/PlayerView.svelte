@@ -745,7 +745,7 @@
               {exporting ? t('export-saving') : t('export-save')}
             </button>
           </div>
-          <p class="muted">{t('export-hint')}</p>
+          <p class="muted">{item.video?.hdr ? t('export-hdr-tonemap-hint') : t('export-hint')}</p>
           <button class="btn btn-sm" disabled={posting} onclick={handlePostToDiscord} title={t('discord-post-hint')}>
             {posting ? t('discord-posting') : t('discord-post')}
           </button>
@@ -770,7 +770,7 @@
           {#if item.video?.codec}
             <div>
               <dt>{t('player-codec')}</dt>
-              <dd class="mono">{item.video.codec.toUpperCase()}</dd>
+              <dd class="mono">{item.video.codec.toUpperCase()}{item.video.hdr ? ' · HDR' : ''}</dd>
             </div>
           {/if}
           {#if item.kind !== 'screenshot'}

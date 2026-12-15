@@ -15,7 +15,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     use std::time::Duration;
 
     use spool_pipeline::{
-        CaptureBackend, Config, Pipeline, RateControl, VideoCodec, VideoSettings,
+        CaptureBackend, ColorPipeline, Config, Pipeline, RateControl, VideoCodec, VideoSettings,
     };
 
     let mut config = Config {
@@ -30,6 +30,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             fps: 60,
             codec: VideoCodec::H264,
             rate: RateControl::Cbr(20_000_000),
+            color: ColorPipeline::Sdr,
         },
         min_update_interval: None,
         audio: Vec::new(),

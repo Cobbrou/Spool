@@ -237,6 +237,7 @@ pub struct GameProfile {
     pub height: Option<u32>,
     pub fps: Option<u32>,
     pub codec: Option<VideoCodec>,
+    pub hdr: Option<bool>,
     pub quality: Option<Quality>,
     pub rate_control: Option<RateControl>,
     pub bitrate_kbps: Option<u32>,
@@ -268,6 +269,9 @@ pub struct Video {
     pub fps: u32,
     /// Video codec (ENC-05..ENC-07): `"h264"`, `"hevc"`, or `"av1"`.
     pub codec: VideoCodec,
+    /// Capture and encode in 10-bit HDR (BT.2020 PQ) when the captured display
+    /// is in HDR mode (CAP-06).
+    pub hdr: bool,
     pub quality: Quality,
     pub rate_control: RateControl,
     /// `Quality::Custom` only.
@@ -746,6 +750,7 @@ impl Default for Video {
             height: 1080,
             fps: 60,
             codec: VideoCodec::H264,
+            hdr: false,
             quality: Quality::High,
             rate_control: RateControl::Vbr,
             bitrate_kbps: 20_000,
@@ -837,6 +842,9 @@ impl Config {
             }
             if let Some(codec) = profile.codec {
                 config.video.codec = codec;
+            }
+            if let Some(hdr) = profile.hdr {
+                config.video.hdr = hdr;
             }
             if let Some(quality) = profile.quality {
                 config.video.quality = quality;
@@ -1688,10 +1696,17 @@ type = "gdrive"
         // Per-game profile can override codec (GAME-03, ENC-06, ENC-07).
         let with_profile = parse(
             "[games.profiles.\"Valorant\"]\n\
-             codec = \"hevc\"",
+             codec = \"hevc\"\n\
+             hdr = true",
         )
         .unwrap();
         let effective = with_profile.for_game("Valorant", "VALORANT.exe");
         assert_eq!(effective.video.codec, VideoCodec::Hevc);
+        assert!(effective.video.hdr);
+
+        // Global HDR flag defaults to false and parses when set (CAP-06).
+        assert!(!base.video.hdr);
+        let hdr = parse("[video]\nhdr = true").unwrap();
+        assert!(hdr.video.hdr);
     }
 }

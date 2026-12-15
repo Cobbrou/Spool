@@ -654,12 +654,17 @@ fn probe() -> anyhow::Result<()> {
                 adapter.index, adapter.name, adapter.dedicated_mb, enc, codecs
             );
             for d in &adapter.displays {
-                let main = if d.main { " (main)" } else { "" };
+                let tags = match (d.main, d.hdr) {
+                    (true, true) => " (main, HDR)",
+                    (true, false) => " (main)",
+                    (false, true) => " (HDR)",
+                    (false, false) => "",
+                };
                 let hz = d
                     .refresh_hz
                     .map(|h| format!(" @ {h} Hz"))
                     .unwrap_or_default();
-                println!("  {} {}x{}{}{}", d.name, d.width, d.height, hz, main);
+                println!("  {} {}x{}{}{}", d.name, d.width, d.height, hz, tags);
             }
         }
         let rec = &report.recommended;

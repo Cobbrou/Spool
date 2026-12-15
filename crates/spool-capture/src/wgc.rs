@@ -41,7 +41,8 @@ use crate::source::{CaptureError, Frame, Target, VideoSource, copy_into, map_win
 
 /// Buffers of the WGC frame pool. Phase 0: 4 buffers change nothing.
 const POOL_BUFFERS: i32 = 2;
-const FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
+const SDR_FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
+const HDR_FORMAT: DirectXPixelFormat = DirectXPixelFormat::R16G16B16A16Float;
 
 /// A running WGC capture session.
 pub struct WgcSource {
@@ -51,6 +52,7 @@ pub struct WgcSource {
     item: GraphicsCaptureItem,
     pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
+    format: DirectXPixelFormat,
     pool_size: SizeInt32,
     closed_token: i64,
     arrived_token: i64,
@@ -66,11 +68,14 @@ impl WgcSource {
     /// grid); every captured frame costs the game FPS (phase 0), so it should
     /// follow the encoding rate. Ignored before Windows 11 24H2. `cursor`
     /// controls whether the mouse pointer is included in the capture (CAP-08).
+    /// `hdr` captures linear scRGB FP16 (`R16G16B16A16Float`, CAP-06) instead
+    /// of 8-bit SDR BGRA.
     pub fn new(
         device: &ID3D11Device,
         target: Target,
         min_update_interval: Option<Duration>,
         cursor: bool,
+        hdr: bool,
     ) -> Result<Self, CaptureError> {
         // SAFETY: no preconditions. Fails harmlessly (S_FALSE or
         // RPC_E_CHANGED_MODE) if this thread is already initialized.
@@ -111,10 +116,11 @@ impl WgcSource {
             }),
         )?;
 
+        let format = if hdr { HDR_FORMAT } else { SDR_FORMAT };
         let pool_size = item.Size()?;
         let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
             &rt_device,
-            FORMAT,
+            format,
             POOL_BUFFERS,
             pool_size,
         )?;
@@ -148,6 +154,7 @@ impl WgcSource {
             item,
             pool,
             session,
+            format,
             pool_size,
             closed_token,
             arrived_token,
@@ -180,7 +187,7 @@ impl WgcSource {
         if size != self.pool_size {
             frame.Close()?;
             self.pool
-                .Recreate(&self.rt_device, FORMAT, POOL_BUFFERS, size)
+                .Recreate(&self.rt_device, self.format, POOL_BUFFERS, size)
                 .map_err(map_windows_error)?;
             self.pool_size = size;
             return Ok(false);
@@ -249,6 +256,40 @@ impl Drop for WgcSource {
 pub fn update_interval(refresh_hz: u32, fps: u32) -> Duration {
     let refresh = Duration::from_secs(1) / refresh_hz.max(1);
     refresh * (refresh_hz / fps.max(1)).max(1) - refresh / 4
+}
+
+/// Device name (e.g. `\\.\DISPLAY1`) of the monitor showing `target`, if
+/// Windows reports one.
+pub fn monitor_name(target: Target) -> Option<String> {
+    // SAFETY: both calls return a monitor whatever the input (the primary one
+    // by default); a stale window handle gives the primary monitor.
+    let monitor = unsafe {
+        match target {
+            Target::Window(hwnd) => MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY),
+            Target::Monitor(hmon) => hmon,
+            Target::PrimaryMonitor => {
+                MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY)
+            }
+        }
+    };
+    let mut info = MONITORINFOEXW {
+        monitorInfo: MONITORINFO {
+            cbSize: size_of::<MONITORINFOEXW>() as u32,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    // SAFETY: `info` is a MONITORINFOEXW whose cbSize says so.
+    let ok = unsafe { GetMonitorInfoW(monitor, (&raw mut info).cast()).as_bool() };
+    if !ok {
+        return None;
+    }
+    let len = info
+        .szDevice
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(info.szDevice.len());
+    Some(String::from_utf16_lossy(&info.szDevice[..len]))
 }
 
 /// Refresh rate of the monitor that shows `target`, if Windows reports one.
@@ -339,7 +380,8 @@ mod tests {
     #[ignore = "needs a GPU and an interactive desktop session"]
     fn captures_the_primary_monitor() {
         let device = spool_gpu::d3d11::create_device(0).unwrap();
-        let mut source = WgcSource::new(&device, Target::PrimaryMonitor, None, false).unwrap();
+        let mut source =
+            WgcSource::new(&device, Target::PrimaryMonitor, None, false, false).unwrap();
         // WGC delivers the current content right after the start.
         let frame = source.next_frame(Duration::from_secs(2)).unwrap().unwrap();
         assert!(frame.width > 0 && frame.height > 0);
