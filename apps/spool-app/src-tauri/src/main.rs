@@ -148,7 +148,7 @@ fn item(clip: Clip, thumbnails: Option<&Path>) -> Item {
 }
 
 /// Toggles the favorite flag of `path` in its sidecar and index (LIB-06).
-#[tauri::command]
+#[tauri::command(async)]
 fn toggle_favorite(path: PathBuf) -> Result<Item, String> {
     let db = paths::library_db().ok_or("cannot find the local application data folder")?;
     let library = Library::open(&db).map_err(|e| e.to_string())?;
@@ -162,7 +162,7 @@ fn toggle_favorite(path: PathBuf) -> Result<Item, String> {
 }
 
 /// Replaces the tag list of `path` in its sidecar and index (LIB-06).
-#[tauri::command]
+#[tauri::command(async)]
 fn set_tags(path: PathBuf, tags: Vec<String>) -> Result<Item, String> {
     let db = paths::library_db().ok_or("cannot find the local application data folder")?;
     let library = Library::open(&db).map_err(|e| e.to_string())?;
@@ -256,7 +256,7 @@ fn delete_clip(path: PathBuf) -> Result<(), String> {
 
 /// Puts the clip or screenshot at `path` on the clipboard as a file
 /// (SHR-01), to paste it into Discord, a chat or a folder.
-#[tauri::command]
+#[tauri::command(async)]
 fn copy(path: PathBuf) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     return spool_platform::copy_file(&path).map_err(|e| e.to_string());
@@ -269,7 +269,7 @@ fn copy(path: PathBuf) -> Result<(), String> {
 
 /// Opens the folder containing `path` (or `path` itself if it is a directory)
 /// in the system file manager.
-#[tauri::command]
+#[tauri::command(async)]
 fn open_folder(path: PathBuf) -> Result<(), String> {
     let dir = if path.is_dir() {
         path
@@ -288,7 +288,7 @@ fn open_folder(path: PathBuf) -> Result<(), String> {
 }
 
 /// Reads `config.toml`, reporting whether it existed yet (for UX-06).
-#[tauri::command]
+#[tauri::command(async)]
 fn get_config() -> Result<ConfigState, String> {
     let config_path = paths::config_file().ok_or("cannot find the configuration folder")?;
     let first_run = !config_path.exists();
@@ -485,7 +485,7 @@ async fn install_update(app: AppHandle) -> Result<(), String> {
 }
 
 /// Opens a Spool GitHub release notes URL in the default browser.
-#[tauri::command]
+#[tauri::command(async)]
 fn open_release_notes(url: String) -> Result<(), String> {
     if !url.starts_with("https://github.com/Cobbrou/Spool/") {
         return Err("only Spool GitHub URLs may be opened".into());
@@ -575,7 +575,7 @@ struct GameArtworkInfo {
 
 /// Resolves local icons and cover art for the given games from Steam's local
 /// library cache and Spool's local game cache (GAME-04, zero network calls).
-#[tauri::command]
+#[tauri::command(async)]
 fn game_artwork(games: Vec<GameArtworkQuery>) -> HashMap<String, GameArtworkInfo> {
     #[cfg(target_os = "windows")]
     let steam = spool_games::steam_dir();
@@ -690,7 +690,7 @@ fn list_audio_devices() -> AudioDevices {
 }
 
 /// Opens the local crash reports and minidumps folder (PRV-05).
-#[tauri::command]
+#[tauri::command(async)]
 fn open_crashes_folder() -> Result<(), String> {
     let dir = paths::crashes_dir().ok_or("cannot find the local application data folder")?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -954,7 +954,9 @@ fn storage_logout(backend_id: String) -> Result<(), String> {
 /// Generates a shareable URL for a synced clip (SHR-02).
 #[tauri::command]
 async fn storage_share_link(clip_id: String, backend_id: Option<String>) -> Result<String, String> {
-    let (config, queue) = config_and_queue()?;
+    let (config, queue) = tauri::async_runtime::spawn_blocking(config_and_queue)
+        .await
+        .map_err(|e| e.to_string())??;
     let secrets: Arc<dyn SecretStore> = Arc::new(KeychainSecrets::default());
     clip_share_link(&config, &queue, &secrets, &clip_id, backend_id.as_deref())
         .await
@@ -972,7 +974,7 @@ fn config_and_queue() -> Result<(Config, SyncQueue), String> {
 }
 
 /// Whether a Discord webhook is saved in the OS keychain (SHR-03).
-#[tauri::command]
+#[tauri::command(async)]
 fn discord_webhook_set() -> Result<bool, String> {
     discord::load_webhook(&KeychainSecrets::default())
         .map(|url| url.is_some())
@@ -981,7 +983,7 @@ fn discord_webhook_set() -> Result<bool, String> {
 
 /// Saves the Discord webhook in the OS keychain, or forgets it when `url`
 /// is empty.
-#[tauri::command]
+#[tauri::command(async)]
 fn discord_save_webhook(url: String) -> Result<(), String> {
     let secrets = KeychainSecrets::default();
     if url.trim().is_empty() {
@@ -996,7 +998,9 @@ fn discord_save_webhook(url: String) -> Result<(), String> {
 /// else its share link when it is synced.
 #[tauri::command]
 async fn discord_post(path: PathBuf, message: String) -> Result<(), String> {
-    let (config, queue) = config_and_queue()?;
+    let (config, queue) = tauri::async_runtime::spawn_blocking(config_and_queue)
+        .await
+        .map_err(|e| e.to_string())??;
     discord::post_clip(
         &config,
         &queue,
