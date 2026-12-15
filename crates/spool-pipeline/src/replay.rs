@@ -28,13 +28,14 @@ use spool_mux::mp4::{self, FragmentedWriter, MuxError, StreamSpec};
 use thiserror::Error;
 use tracing::{info, warn};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows::Win32::System::Threading::{
     AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW,
     CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, GetCurrentThread, INFINITE,
     SetThreadPriority, SetWaitableTimer, THREAD_MODE_BACKGROUND_BEGIN, THREAD_MODE_BACKGROUND_END,
     THREAD_PRIORITY_BELOW_NORMAL, TIMER_ALL_ACCESS, WaitForSingleObject,
 };
-use windows::core::{PCWSTR, w};
+use windows::core::{HSTRING, PCWSTR, w};
 
 pub use spool_audio::wasapi::Endpoint as AudioSource;
 pub use spool_capture::Backend as CaptureBackend;
@@ -58,6 +59,12 @@ const WINDOW_SEARCH: Duration = Duration::from_secs(1);
 const PAUSE_POLL: Duration = Duration::from_millis(50);
 /// Bounded packet queue between the encode threads and `record-mux` (BUF-05).
 const RECORDER_QUEUE: usize = 512;
+/// Free space a clip needs on top of its packets: the MP4 index and the
+/// mixed audio track (BUF-10).
+const CLIP_HEADROOM: u64 = 64 << 20;
+/// Free space a manual recording needs to start: its size is unknown, so a
+/// few minutes at a high bitrate (BUF-10).
+const RECORDING_HEADROOM: u64 = 1 << 30;
 
 #[derive(Debug, Error)]
 pub enum PipelineError {
@@ -79,6 +86,14 @@ pub enum PipelineError {
     AlreadyRecording,
     #[error("no recording is in progress")]
     NotRecording,
+    #[error(
+        "not enough disk space in {dir}: {needed} MB needed, {free} MB free. Free up space or choose another clips folder"
+    )]
+    DiskFull {
+        dir: PathBuf,
+        needed: u64,
+        free: u64,
+    },
     #[error("cannot start the {name} thread: {source}")]
     Spawn {
         name: String,
@@ -301,6 +316,7 @@ impl Pipeline {
         if self.recording.is_some() {
             return Err(PipelineError::AlreadyRecording);
         }
+        ensure_space(path, RECORDING_HEADROOM)?;
         let video = self.video.as_ref().ok_or(PipelineError::Empty)?;
         let mut streams = Vec::with_capacity(1 + self.audio.len());
         let mut time_bases = Vec::with_capacity(1 + self.audio.len());
@@ -376,6 +392,9 @@ impl Pipeline {
                 (audio_clip(&lock(&track.buffer), span.clone()), span.start)
             })
             .collect();
+        let bytes = |packets: &[Packet]| packets.iter().map(|p| p.data.len() as u64).sum::<u64>();
+        let needed = bytes(&packets) + audio.iter().map(|(p, _)| bytes(p)).sum::<u64>();
+        ensure_space(path, needed + CLIP_HEADROOM)?;
 
         // Lower CPU and disk I/O priority while mixing/muxing so clip saves do
         // not contend with the running game or capture threads (after releasing
@@ -1042,6 +1061,28 @@ fn fps(settings: &VideoSettings) -> i32 {
     i32::try_from(settings.fps).unwrap_or(i32::MAX)
 }
 
+/// Fails with [`PipelineError::DiskFull`] when the volume holding `path` has
+/// less than `needed` bytes free for this user (BUF-10), rather than writing
+/// a truncated file. A volume that cannot be queried passes: the write
+/// reports its own error.
+fn ensure_space(path: &Path, needed: u64) -> Result<(), PipelineError> {
+    let dir = path.parent().unwrap_or(path);
+    let mut free = 0;
+    // SAFETY: `free` outlives the call; the name is a NUL-terminated HSTRING.
+    match unsafe { GetDiskFreeSpaceExW(&HSTRING::from(dir), Some(&mut free), None, None) } {
+        Ok(()) if free < needed => Err(PipelineError::DiskFull {
+            dir: dir.to_path_buf(),
+            needed: needed.div_ceil(1 << 20),
+            free: free >> 20,
+        }),
+        Ok(()) => Ok(()),
+        Err(e) => {
+            warn!(dir = %dir.display(), "cannot read the free disk space: {e}");
+            Ok(())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::ffi::CString;
@@ -1050,6 +1091,18 @@ mod tests {
     use rsmpeg::ffi;
 
     use super::*;
+
+    #[test]
+    fn refuses_to_write_past_the_free_disk_space() {
+        let path = std::env::temp_dir().join("clip.mp4");
+        ensure_space(&path, 0).unwrap();
+        assert!(matches!(
+            ensure_space(&path, u64::MAX),
+            Err(PipelineError::DiskFull { needed, .. }) if needed == u64::MAX.div_ceil(1 << 20)
+        ));
+        // A volume that cannot be queried passes.
+        ensure_space(Path::new(r"Q:\no such volume\clip.mp4"), u64::MAX).unwrap();
+    }
 
     /// 30 s of a ramp, encoded: every sample differs.
     fn ramp(sign: f32) -> (AVCodecParameters, Vec<Packet>) {
