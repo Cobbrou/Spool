@@ -226,6 +226,11 @@ fn hotkey_bindings(config: &Config) -> HotkeyBindings {
             .iter()
             .map(|short| (short.keys.clone(), short.secs))
             .collect(),
+        gamepad_save_clip: config.hotkeys.gamepad_save_clip.clone(),
+        gamepad_screenshot: config.hotkeys.gamepad_screenshot.clone(),
+        gamepad_record: config.hotkeys.gamepad_record.clone(),
+        gamepad_mic_mute: config.hotkeys.gamepad_mic_mute.clone(),
+        gamepad_mark: config.hotkeys.gamepad_mark.clone(),
     }
 }
 

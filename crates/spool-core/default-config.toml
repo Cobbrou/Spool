@@ -21,6 +21,14 @@ mark = ""
 # and this Alt+F9 the last 30 s:
 # short_clips = [{ keys = "Alt+F9", secs = 30 }]
 short_clips = []
+# Optional XInput gamepad button combos (UX-05); empty: disabled.
+# Buttons: LB, RB, LT, RT, LS, RS, Back, Start, DPadUp/Down/Left/Right, A, B, X, Y.
+# Example: gamepad_save_clip = "LB+RB+Back"
+gamepad_save_clip = ""
+gamepad_screenshot = ""
+gamepad_record = ""
+gamepad_mic_mute = ""
+gamepad_mark = ""
 
 [buffer]
 # Seconds kept in memory, and saved by save_clip: 15 to 600.

@@ -140,6 +140,11 @@ export type Config = {
     mic_mute: string;
     mark: string;
     short_clips: ShortClip[];
+    gamepad_save_clip: string;
+    gamepad_screenshot: string;
+    gamepad_record: string;
+    gamepad_mic_mute: string;
+    gamepad_mark: string;
   };
   buffer: {
     length_secs: number;

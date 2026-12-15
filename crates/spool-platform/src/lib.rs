@@ -13,6 +13,8 @@ mod clipboard;
 mod crash;
 pub mod discord;
 #[cfg(target_os = "windows")]
+mod gamepad;
+#[cfg(target_os = "windows")]
 mod i18n;
 mod keychain;
 #[cfg(target_os = "windows")]

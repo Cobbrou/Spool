@@ -20,6 +20,7 @@
   import { convertFileSrc, invoke } from '@tauri-apps/api/core';
   import { getVersion } from '@tauri-apps/api/app';
   import Dropdown from './Dropdown.svelte';
+  import GamepadRecorder from './GamepadRecorder.svelte';
   import HotkeyRecorder from './HotkeyRecorder.svelte';
   import StorageBackends from './StorageBackends.svelte';
   import { getLocaleMode, setLocaleMode, t, type LocaleMode } from '../i18n.svelte';
@@ -934,6 +935,58 @@
             <button class="btn btn-sm" onclick={addShortClip} disabled={!newShortKeys.trim()}>
               {t('field-hotkey-short-add')}
             </button>
+          </div>
+
+          <hr class="divider" />
+
+          <div>
+            <h3>{t('field-gamepad-title')}</h3>
+            <p class="hint">{t('field-gamepad-hint')}</p>
+          </div>
+          <div class="field-row">
+            <label for="gp-clip">{t('field-hotkey-clip')}</label>
+            <div class="inline-controls">
+              {#if draft.hotkeys.gamepad_save_clip}
+                <button class="btn btn-sm btn-ghost" onclick={() => (draft.hotkeys.gamepad_save_clip = '')}>{t('field-remove')}</button>
+              {/if}
+              <GamepadRecorder id="gp-clip" bind:value={draft.hotkeys.gamepad_save_clip} placeholder={t('field-hotkey-none')} />
+            </div>
+          </div>
+          <div class="field-row">
+            <label for="gp-ss">{t('field-hotkey-screenshot')}</label>
+            <div class="inline-controls">
+              {#if draft.hotkeys.gamepad_screenshot}
+                <button class="btn btn-sm btn-ghost" onclick={() => (draft.hotkeys.gamepad_screenshot = '')}>{t('field-remove')}</button>
+              {/if}
+              <GamepadRecorder id="gp-ss" bind:value={draft.hotkeys.gamepad_screenshot} placeholder={t('field-hotkey-none')} />
+            </div>
+          </div>
+          <div class="field-row">
+            <label for="gp-rec">{t('field-hotkey-record')}</label>
+            <div class="inline-controls">
+              {#if draft.hotkeys.gamepad_record}
+                <button class="btn btn-sm btn-ghost" onclick={() => (draft.hotkeys.gamepad_record = '')}>{t('field-remove')}</button>
+              {/if}
+              <GamepadRecorder id="gp-rec" bind:value={draft.hotkeys.gamepad_record} placeholder={t('field-hotkey-none')} />
+            </div>
+          </div>
+          <div class="field-row">
+            <label for="gp-mic">{t('field-hotkey-mic-mute')}</label>
+            <div class="inline-controls">
+              {#if draft.hotkeys.gamepad_mic_mute}
+                <button class="btn btn-sm btn-ghost" onclick={() => (draft.hotkeys.gamepad_mic_mute = '')}>{t('field-remove')}</button>
+              {/if}
+              <GamepadRecorder id="gp-mic" bind:value={draft.hotkeys.gamepad_mic_mute} placeholder={t('field-hotkey-none')} />
+            </div>
+          </div>
+          <div class="field-row">
+            <label for="gp-mark">{t('field-hotkey-mark')}</label>
+            <div class="inline-controls">
+              {#if draft.hotkeys.gamepad_mark}
+                <button class="btn btn-sm btn-ghost" onclick={() => (draft.hotkeys.gamepad_mark = '')}>{t('field-remove')}</button>
+              {/if}
+              <GamepadRecorder id="gp-mark" bind:value={draft.hotkeys.gamepad_mark} placeholder={t('field-hotkey-none')} />
+            </div>
           </div>
         </div>
       {:else if tab === 'games'}

@@ -28,6 +28,10 @@ use crate::i18n::Strings;
 /// when a [`PlatformCommand`] is queued.
 const WM_RELOAD: u32 = WM_APP + 1;
 
+/// Application-defined Win32 message posted by [`crate::gamepad::GamepadListener`]
+/// when a gamepad hotkey triggers.
+const WM_GAMEPAD: u32 = WM_APP + 2;
+
 #[derive(Debug, Error)]
 pub enum PlatformError {
     #[error("the hotkey \"{hotkey}\" is not valid: {source}")]
@@ -55,8 +59,8 @@ pub enum PlatformError {
     Stopped,
 }
 
-/// Hotkeys to register with Windows (UX-01, BUF-03, BUF-05, LIB-09).
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Hotkeys to register with Windows (UX-01, UX-05, BUF-03, BUF-05, LIB-09).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HotkeyBindings {
     pub save_clip: String,
     pub screenshot: String,
@@ -66,11 +70,17 @@ pub struct HotkeyBindings {
     /// BUF-07; empty: none.
     pub mark: String,
     pub short_clips: Vec<(String, u32)>,
+    /// UX-05 XInput gamepad button combos; empty: none.
+    pub gamepad_save_clip: String,
+    pub gamepad_screenshot: String,
+    pub gamepad_record: String,
+    pub gamepad_mic_mute: String,
+    pub gamepad_mark: String,
 }
 
 enum PlatformCommand {
     Reload {
-        hotkeys: HotkeyBindings,
+        hotkeys: Box<HotkeyBindings>,
         check_automatically: bool,
         reply: Sender<Result<(), PlatformError>>,
     },
@@ -173,7 +183,7 @@ impl PlatformHandle {
     ) -> Result<(), PlatformError> {
         let (reply, response) = mpsc::channel();
         self.send(PlatformCommand::Reload {
-            hotkeys,
+            hotkeys: Box::new(hotkeys),
             check_automatically,
             reply,
         })?;
@@ -471,6 +481,11 @@ pub fn run(
         .with_icon(icon()?)
         .build()?;
 
+    // SAFETY: `GetCurrentThreadId` has no preconditions and always succeeds.
+    let wake_thread_id = unsafe { GetCurrentThreadId() };
+    let gamepad =
+        crate::gamepad::GamepadListener::start(bindings, inbox.hwnd, wake_thread_id, WM_GAMEPAD);
+
     // Whether the hotkeys are released for the window (PlatformHandle::pause_hotkeys).
     let mut paused = false;
     let mut apply_reloads = |registered: &mut RegisteredHotkeys| {
@@ -483,6 +498,7 @@ pub fn run(
                     } else {
                         registered.register_all(&manager);
                     }
+                    gamepad.set_paused(pause);
                     tracing::info!("hotkeys {}", if pause { "paused" } else { "resumed" });
                 }
                 PlatformCommand::Pause(_) => {}
@@ -493,9 +509,11 @@ pub fn run(
                 } => {
                     if std::mem::take(&mut paused) {
                         registered.register_all(&manager);
+                        gamepad.set_paused(false);
                     }
                     let outcome = registered.reload(&manager, &hotkeys);
                     if outcome.is_ok() {
+                        gamepad.reload(&hotkeys);
                         let mut args = FluentArgs::new();
                         args.set("hotkey", hotkeys.save_clip.as_str());
                         save.set_text(strings.get("tray-save-clip", Some(&args)));
@@ -533,6 +551,9 @@ pub fn run(
             if let Some(action) = registered.action_for(event.id) {
                 on_action(action);
             }
+        }
+        for action in gamepad.try_iter() {
+            on_action(action);
         }
         for event in MenuEvent::receiver().try_iter() {
             if event.id == *save.id() {
@@ -651,6 +672,7 @@ mod tests {
             mic_mute: "Ctrl+Alt+Shift+F19".into(),
             mark: "Ctrl+Alt+Shift+F18".into(),
             short_clips: vec![("Ctrl+Alt+Shift+F23".into(), 10)],
+            ..Default::default()
         };
         let mut registered = RegisteredHotkeys::register(&manager, &initial).unwrap();
         let mic = registered.mic_mute.unwrap();
@@ -689,6 +711,7 @@ mod tests {
             mic_mute: String::new(),
             mark: String::new(),
             short_clips: vec![("Ctrl+Alt+Shift+F23".into(), 15)],
+            ..Default::default()
         };
         let mut registered = RegisteredHotkeys::register(&manager, &initial).unwrap();
         let old_save = registered.save_clip;

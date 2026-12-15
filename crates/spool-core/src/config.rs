@@ -86,6 +86,13 @@ pub enum ConfigError {
     },
     #[error("{path}: api.port is {value}, it must be between 1024 and 65535")]
     InvalidApiPort { path: PathBuf, value: u16 },
+    #[error("{path}: {field} \"{value}\" is invalid: {source}")]
+    InvalidGamepadHotkey {
+        path: PathBuf,
+        field: &'static str,
+        value: String,
+        source: crate::gamepad::GamepadComboError,
+    },
     #[error("cannot change {path}: {source}")]
     Edit {
         path: PathBuf,
@@ -126,6 +133,16 @@ pub struct Hotkeys {
     pub mark: String,
     /// More hotkeys, each saving only the end of the buffer (BUF-03).
     pub short_clips: Vec<ShortClip>,
+    /// Gamepad button combo for Save Clip (UX-05, XInput); empty: none.
+    pub gamepad_save_clip: String,
+    /// Gamepad button combo for Screenshot (UX-05, XInput); empty: none.
+    pub gamepad_screenshot: String,
+    /// Gamepad button combo for Manual Recording (UX-05, XInput); empty: none.
+    pub gamepad_record: String,
+    /// Gamepad button combo for Microphone Mute (UX-05, XInput); empty: none.
+    pub gamepad_mic_mute: String,
+    /// Gamepad button combo for Mark Moment (UX-05, XInput); empty: none.
+    pub gamepad_mark: String,
 }
 
 /// A hotkey that saves the last `secs` seconds of the buffer (BUF-03).
@@ -630,6 +647,11 @@ impl Default for Hotkeys {
             mic_mute: String::new(),
             mark: String::new(),
             short_clips: Vec::new(),
+            gamepad_save_clip: String::new(),
+            gamepad_screenshot: String::new(),
+            gamepad_record: String::new(),
+            gamepad_mic_mute: String::new(),
+            gamepad_mark: String::new(),
         }
     }
 }
@@ -971,6 +993,27 @@ impl Config {
                 path: path.to_owned(),
                 value: self.api.port,
             });
+        }
+        for (field, value) in [
+            ("hotkeys.gamepad_save_clip", &self.hotkeys.gamepad_save_clip),
+            (
+                "hotkeys.gamepad_screenshot",
+                &self.hotkeys.gamepad_screenshot,
+            ),
+            ("hotkeys.gamepad_record", &self.hotkeys.gamepad_record),
+            ("hotkeys.gamepad_mic_mute", &self.hotkeys.gamepad_mic_mute),
+            ("hotkeys.gamepad_mark", &self.hotkeys.gamepad_mark),
+        ] {
+            if !value.trim().is_empty() {
+                value
+                    .parse::<crate::gamepad::GamepadCombo>()
+                    .map_err(|source| ConfigError::InvalidGamepadHotkey {
+                        path: path.to_owned(),
+                        field,
+                        value: value.clone(),
+                        source,
+                    })?;
+            }
         }
         Ok(())
     }
@@ -1464,6 +1507,39 @@ type = "gdrive"
         assert!(matches!(
             parse("[discord]\napplication_id = \"\""),
             Err(ConfigError::InvalidDiscordApplicationId { .. })
+        ));
+    }
+
+    #[test]
+    fn parses_and_validates_gamepad_hotkeys() {
+        let cfg = parse(
+            "[hotkeys]\n\
+             gamepad_save_clip = \"LB+RB+Back\"\n\
+             gamepad_screenshot = \"LB+RB+Y\"\n\
+             gamepad_record = \"LS+RS\"\n\
+             gamepad_mic_mute = \"LB+DPadDown\"\n\
+             gamepad_mark = \"LB+DPadUp\"",
+        )
+        .unwrap();
+        assert_eq!(cfg.hotkeys.gamepad_save_clip, "LB+RB+Back");
+        assert_eq!(cfg.hotkeys.gamepad_screenshot, "LB+RB+Y");
+        assert_eq!(cfg.hotkeys.gamepad_record, "LS+RS");
+        assert_eq!(cfg.hotkeys.gamepad_mic_mute, "LB+DPadDown");
+        assert_eq!(cfg.hotkeys.gamepad_mark, "LB+DPadUp");
+
+        assert!(matches!(
+            parse("[hotkeys]\ngamepad_save_clip = \"LB+Bogus\""),
+            Err(ConfigError::InvalidGamepadHotkey {
+                field: "hotkeys.gamepad_save_clip",
+                ..
+            })
+        ));
+        assert!(matches!(
+            parse("[hotkeys]\ngamepad_mark = \"LB+L1\""),
+            Err(ConfigError::InvalidGamepadHotkey {
+                field: "hotkeys.gamepad_mark",
+                ..
+            })
         ));
     }
 }
