@@ -5,6 +5,7 @@
 //! the clips' thumbnails (LIB-03), the `games` thread follows the game
 //! being played (GAME-01).
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1264,14 +1265,15 @@ fn new_file(
     Ok(path)
 }
 
-/// The clip index (LIB-01), rebuilt from the sidecars when empty: new, or
-/// deleted to repair it. Without it clips are still saved, with their sidecar.
+/// The clip index (LIB-01), checked at start and rebuilt from the sidecars
+/// when empty: new, deleted to repair it, or set aside as corrupt (LIB-11).
+/// Without it clips are still saved, with their sidecar.
 fn open_library(folder: &Path) -> Option<Library> {
     let Some(path) = paths::library_db() else {
         warn!("cannot find the local application data folder: clips are not indexed");
         return None;
     };
-    let mut library = match Library::open(&path) {
+    let mut library = match Library::open_checked(&path) {
         Ok(library) => library,
         Err(e) => {
             warn!("{e}: clips are not indexed");
@@ -1370,8 +1372,10 @@ fn make_thumbnails(adapter: u32, wake: &Receiver<()>) {
             return;
         }
     };
+    // Clips that would not decode, by ID, with their file's modification time.
+    let mut failed = HashMap::new();
     loop {
-        let made = library.update_thumbnails(&dir, |clip, path| {
+        let made = library.update_thumbnails(&dir, &mut failed, |clip, path| {
             // The middle of the clip: past the run-up to what was clipped.
             let middle = Duration::from_millis(clip.sidecar.duration_ms / 2);
             thumbnailer

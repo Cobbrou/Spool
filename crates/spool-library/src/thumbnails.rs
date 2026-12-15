@@ -3,10 +3,11 @@
 //! hands in (`spool-gpu` on Windows) and deleted once its clip leaves the
 //! index ([ADR-0018](../../docs/adr/0018-thumbnails.md)).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use tracing::{debug, warn};
 
@@ -28,12 +29,13 @@ impl Library {
     /// other file in `dir` (a deleted clip's thumbnail, a `.part` left by a
     /// crash) is deleted. Screenshots get none: they are images already.
     /// Returns how many thumbnails were made. A clip `make` fails on is
-    /// logged and tried again next time.
-    // ponytail: a clip that never decodes is tried, and logged, on every
-    // call; remember failures if such clips turn up.
+    /// logged and noted in `failed` with the time its file was modified
+    /// (LIB-11): it is tried again only once that file changes, so a clip
+    /// that never decodes is not decoded, and logged, on every call.
     pub fn update_thumbnails<E: Display>(
         &self,
         dir: &Path,
+        failed: &mut HashMap<String, SystemTime>,
         mut make: impl FnMut(&Clip, &Path) -> Result<(), E>,
     ) -> Result<usize, LibraryError> {
         fs::create_dir_all(dir).map_err(|source| LibraryError::Write {
@@ -60,12 +62,20 @@ impl Library {
         let mut made = 0;
         for clip in clips.iter().filter(|clip| clip.sidecar.kind == Kind::Clip) {
             let thumbnail = thumbnail_path(dir, &clip.sidecar.id);
-            if thumbnail.exists() {
+            let modified = fs::metadata(&clip.path).and_then(|m| m.modified()).ok();
+            if thumbnail.exists()
+                || modified.is_some() && failed.get(&clip.sidecar.id) == modified.as_ref()
+            {
                 continue;
             }
             match make(clip, &thumbnail) {
                 Ok(()) => made += 1,
-                Err(e) => warn!("no thumbnail for {}: {e}", clip.path.display()),
+                Err(e) => {
+                    warn!("no thumbnail for {}: {e}", clip.path.display());
+                    if let Some(modified) = modified {
+                        failed.insert(clip.sidecar.id.clone(), modified);
+                    }
+                }
             }
         }
         Ok(made)
@@ -100,32 +110,44 @@ mod tests {
             let mut sidecar = sample(id);
             sidecar.kind = kind;
             let clip = dir.join(format!("{id}.{}", kind.extension()));
+            fs::write(&clip, b"").unwrap();
             library.add(&clip, &sidecar).unwrap();
         }
         fs::create_dir_all(&thumbnails).unwrap();
+        let mut failed = HashMap::new();
         // `a` has one already; a deleted clip's, and a crash's leftover.
         for name in ["a.jpg", "gone.jpg", "x.jpg.part"] {
             fs::write(thumbnails.join(name), b"").unwrap();
         }
 
         let mut asked = Vec::new();
-        let made = library.update_thumbnails(&thumbnails, |clip, path| {
+        let made = library.update_thumbnails(&thumbnails, &mut failed, |clip, path| {
             asked.push(clip.sidecar.id.clone());
             fs::write(path, b"").map_err(|e| e.to_string())
         });
         assert_eq!((made.unwrap(), asked), (1, vec!["b".to_owned()]));
         assert_eq!(files(&thumbnails), ["a.jpg", "b.jpg"]);
 
-        // A failure is logged, not returned, and tried again next time.
+        // A failure is logged, not returned, and tried again only once the
+        // clip's file changes (LIB-11).
         fs::remove_file(thumbnails.join("b.jpg")).unwrap();
         let mut tries = 0;
-        for _ in 0..2 {
-            let made = library.update_thumbnails(&thumbnails, |_, _| {
+        let mut update = |failed: &mut HashMap<_, _>| {
+            let made = library.update_thumbnails(&thumbnails, failed, |_, _| {
                 tries += 1;
                 Err("corrupt")
             });
             assert_eq!(made.unwrap(), 0);
-        }
+        };
+        update(&mut failed);
+        update(&mut failed);
+        fs::File::options()
+            .write(true)
+            .open(dir.join("b.mp4"))
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH)
+            .unwrap();
+        update(&mut failed);
         assert_eq!(tries, 2);
         drop(library);
         fs::remove_dir_all(&dir).unwrap();

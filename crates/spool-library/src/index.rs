@@ -77,8 +77,46 @@ pub struct Clip {
 }
 
 impl Library {
-    /// Opens the index at `path`, creating or migrating it.
+    /// Opens the index at `path`, creating or migrating it. An index SQLite
+    /// finds corrupt on the way (LIB-11) is set aside as `library.db.corrupt`
+    /// and a new, empty one takes its place: the caller rebuilds it from the
+    /// sidecars, as it does a new index.
     pub fn open(path: &Path) -> Result<Self, LibraryError> {
+        match Self::connect(path) {
+            Err(e) if e.is_corrupt() => {
+                warn!("{e}: setting it aside, the index is rebuilt from the sidecars");
+                set_aside(path)?;
+                Self::connect(path)
+            }
+            result => result,
+        }
+    }
+
+    /// [`Library::open`], then `PRAGMA quick_check` over every page: corruption
+    /// that the schema reads at open do not reach. It reads the whole index,
+    /// so spoold runs it once, at start, not every opening.
+    // ponytail: corruption that appears while spoold runs is caught at its
+    // next start; recover on SQLITE_CORRUPT from any query if it turns up.
+    pub fn open_checked(path: &Path) -> Result<Self, LibraryError> {
+        let library = Self::open(path)?;
+        let check = library
+            .db
+            .query_row("PRAGMA quick_check(1)", [], |row| row.get::<_, String>(0))
+            .map_err(LibraryError::from);
+        match check {
+            Ok(report) if report == "ok" => return Ok(library),
+            Ok(report) => warn!("library index {} is corrupt: {report}", path.display()),
+            Err(e) if e.is_corrupt() => warn!("{e}"),
+            Err(e) => return Err(e),
+        }
+        warn!("setting it aside, the index is rebuilt from the sidecars");
+        // Windows cannot rename a file that is still open.
+        drop(library);
+        set_aside(path)?;
+        Self::connect(path)
+    }
+
+    fn connect(path: &Path) -> Result<Self, LibraryError> {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir).map_err(|source| LibraryError::Write {
                 path: dir.to_owned(),
@@ -348,6 +386,28 @@ impl Library {
     }
 }
 
+/// Renames a corrupt index and its WAL files to `library.db.corrupt*`, kept
+/// for a bug report and replaced by the next one set aside.
+fn set_aside(path: &Path) -> Result<(), LibraryError> {
+    for suffix in ["", "-wal", "-shm"] {
+        let mut from = path.as_os_str().to_owned();
+        from.push(suffix);
+        let mut to = path.as_os_str().to_owned();
+        to.push(".corrupt");
+        to.push(suffix);
+        match fs::rename(&from, &to) {
+            Err(source) if source.kind() != io::ErrorKind::NotFound => {
+                return Err(LibraryError::Write {
+                    path: from.into(),
+                    source,
+                });
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 fn insert(db: &Connection, clip: &Path, sidecar: &Sidecar) -> Result<(), LibraryError> {
     db.execute(
         "INSERT OR REPLACE INTO clips (id, path, created_at, game, duration_ms, favorite, sidecar)
@@ -607,6 +667,52 @@ mod tests {
             "CB"
         );
         drop(library);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn sets_a_corrupt_index_aside() {
+        let dir = std::env::temp_dir().join(format!("spool-corrupt-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("library.db");
+        let corrupt = dir.join("library.db.corrupt");
+
+        // Not a database at all: found at open.
+        fs::write(&db, vec![b'x'; 8192]).unwrap();
+        let library = Library::open(&db).unwrap();
+        assert_eq!(library.count().unwrap(), 0);
+        assert_eq!(fs::read(&corrupt).unwrap(), vec![b'x'; 8192]);
+        drop(library);
+
+        // A table page overwritten: only `quick_check` reads it.
+        let library = Library::open(&db).unwrap();
+        for i in 0..200 {
+            let id = format!("C{i:03}");
+            library
+                .add(&dir.join(format!("{id}.mp4")), &sample(&id))
+                .unwrap();
+        }
+        drop(library);
+        let mut bytes = fs::read(&db).unwrap();
+        let page = 4096;
+        assert!(bytes.len() > 3 * page);
+        bytes[2 * page..3 * page].fill(0xA5);
+        fs::write(&db, bytes).unwrap();
+        drop(Library::open(&db).unwrap());
+        assert_eq!(fs::read(&corrupt).unwrap()[0], b'x', "open does not see it");
+        let library = Library::open_checked(&db).unwrap();
+        assert_eq!(library.count().unwrap(), 0);
+        assert!(
+            fs::read(&corrupt).unwrap()[2 * page..3 * page]
+                .iter()
+                .all(|&b| b == 0xA5)
+        );
+
+        // A sound index is kept.
+        library.add(&dir.join("a.mp4"), &sample("A")).unwrap();
+        drop(library);
+        assert_eq!(Library::open_checked(&db).unwrap().count().unwrap(), 1);
         fs::remove_dir_all(&dir).unwrap();
     }
 

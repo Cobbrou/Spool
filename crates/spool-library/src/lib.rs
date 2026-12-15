@@ -66,3 +66,22 @@ pub enum LibraryError {
         message: String,
     },
 }
+
+impl LibraryError {
+    /// Whether SQLite found the index corrupt, or not a database at all
+    /// (LIB-11): an index to set aside and rebuild, not to report.
+    pub(crate) fn is_corrupt(&self) -> bool {
+        let source = match self {
+            Self::Open { source, .. } | Self::Index(source) => source,
+            Self::Migrate {
+                source: rusqlite_migration::Error::RusqliteError { err, .. },
+                ..
+            } => err,
+            _ => return false,
+        };
+        matches!(
+            source.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase)
+        )
+    }
+}
