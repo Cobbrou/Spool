@@ -18,6 +18,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { convertFileSrc, invoke } from '@tauri-apps/api/core';
+  import { getVersion } from '@tauri-apps/api/app';
   import Dropdown from './Dropdown.svelte';
   import HotkeyRecorder from './HotkeyRecorder.svelte';
   import StorageBackends from './StorageBackends.svelte';
@@ -83,6 +84,8 @@
   let syncSummary = $state<QueueSummary | null>(null);
   let webhookSet = $state(false);
   let webhookUrl = $state('');
+  // Spool's own version, shown whether or not updates were checked.
+  let appVersion = $state<string | null>(null);
 
   const filteredDetectedGames = $derived.by(() => {
     const q = detectedFilter.trim().toLowerCase();
@@ -91,6 +94,7 @@
   });
 
   onMount(async () => {
+    getVersion().then((v) => (appVersion = v), () => {});
     const cacheFresh =
       cachedDisplays !== null &&
       cachedDetectedGames !== null &&
@@ -518,8 +522,8 @@
             <div class="update-top">
               <div>
                 <h3>{t('update-section-title')}</h3>
-                {#if updateInfo}
-                  <p class="hint">{t('update-current-version', { version: updateInfo.current_version })}</p>
+                {#if appVersion}
+                  <p class="hint">{t('update-current-version', { version: appVersion })}</p>
                 {/if}
               </div>
               <button class="btn btn-sm" onclick={onCheckUpdate} disabled={checkingUpdate}>
