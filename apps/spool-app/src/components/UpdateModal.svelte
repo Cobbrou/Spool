@@ -19,27 +19,56 @@
   let downloaded = $state(0);
   let total = $state<number | null>(null);
   let error = $state<string | null>(null);
+  let modalEl = $state<HTMLDivElement | undefined>(undefined);
 
   const percent = $derived(
     total && total > 0 ? Math.min(100, Math.round((downloaded / total) * 100)) : null,
   );
 
   function formatMb(bytes: number): string {
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    return t('update-modal-mb', { mb: (bytes / (1024 * 1024)).toFixed(1) });
   }
 
   onMount(() => {
+    let cancelled = false;
     let unlisten: UnlistenFn | null = null;
     void listen<UpdateProgress>('update-progress', (event) => {
       downloaded = event.payload.downloaded;
       total = event.payload.total;
     }).then((fn) => {
-      unlisten = fn;
+      if (cancelled) fn();
+      else unlisten = fn;
     });
+    const firstBtn = modalEl?.querySelector<HTMLElement>('button:not([disabled])');
+    firstBtn?.focus();
     return () => {
+      cancelled = true;
       if (unlisten) unlisten();
     };
   });
+
+  function handleKeydown(e: KeyboardEvent) {
+    if (e.key === 'Escape' && !installing) {
+      e.preventDefault();
+      onClose();
+      return;
+    }
+    if (e.key === 'Tab' && modalEl) {
+      const focusable = Array.from(
+        modalEl.querySelectorAll<HTMLElement>('button:not([disabled]), [tabindex]:not([tabindex="-1"])'),
+      );
+      if (focusable.length === 0) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    }
+  }
 
   async function confirmInstall() {
     installing = true;
@@ -57,8 +86,10 @@
   }
 </script>
 
+<svelte:window onkeydown={handleKeydown} />
+
 <div class="backdrop" role="dialog" aria-modal="true" aria-labelledby="update-modal-title">
-  <div class="modal">
+  <div class="modal" bind:this={modalEl}>
     <header class="modal-header">
       <h2 id="update-modal-title">{t('update-modal-title', { version: update.version })}</h2>
     </header>
@@ -165,7 +196,8 @@
   .bar {
     height: 8px;
     border-radius: var(--radius-pill);
-    background: var(--bg-elevated);
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
     overflow: hidden;
   }
 

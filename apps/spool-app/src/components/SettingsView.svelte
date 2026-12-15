@@ -221,6 +221,31 @@
   let newGameExe = $state('');
   let newGameName = $state('');
   let newExclude = $state('');
+  let pendingAddedStorageIds: string[] = [];
+
+  const resolutionOptions = $derived.by(() => {
+    if (!draft) return RESOLUTIONS;
+    const key = `${draft.video.width}x${draft.video.height}`;
+    if (RESOLUTIONS.some((r) => r.value === key)) return RESOLUTIONS;
+    return [...RESOLUTIONS, { value: key, label: `${draft.video.width} × ${draft.video.height}` }];
+  });
+
+  const fpsOptions = $derived.by(() => {
+    if (!draft) return FPS;
+    if (FPS.some((f) => f.value === draft!.video.fps)) return FPS;
+    return [...FPS, { value: draft.video.fps, label: `${draft.video.fps} FPS` }];
+  });
+
+  function cleanupUnsavedStorageSecrets() {
+    for (const id of pendingAddedStorageIds) {
+      invoke('storage_logout', { backendId: id }).catch(() => {});
+    }
+    pendingAddedStorageIds = [];
+  }
+
+  $effect(() => () => {
+    cleanupUnsavedStorageSecrets();
+  });
 
   $effect(() => {
     if (configState) {
@@ -251,7 +276,8 @@
   function addShortClip() {
     if (!draft) return;
     const keys = newShortKeys.trim();
-    const secs = Math.max(1, Math.min(draft.buffer.length_secs, Math.round(newShortSecs)));
+    const raw = Number(newShortSecs);
+    const secs = Math.max(1, Math.min(draft.buffer.length_secs, Number.isFinite(raw) && raw >= 1 ? Math.round(raw) : 15));
     if (!keys) return;
     draft.hotkeys.short_clips = [...draft.hotkeys.short_clips, { keys, secs }];
     newShortKeys = '';
@@ -291,6 +317,7 @@
   }
 
   function discard() {
+    cleanupUnsavedStorageSecrets();
     if (configState) {
       draft = structuredClone($state.snapshot(configState.config));
     }
@@ -301,6 +328,13 @@
     saving = true;
     try {
       const payload = structuredClone($state.snapshot(draft));
+      // Guard cleared numeric inputs so NaN/null never reaches Rust serde.
+      if (!Number.isFinite(payload.video.qp) || payload.video.qp < 1) {
+        payload.video.qp = configState?.config.video.qp ?? 23;
+      }
+      if (!Number.isFinite(payload.video.bitrate_kbps) || payload.video.bitrate_kbps < 100) {
+        payload.video.bitrate_kbps = configState?.config.video.bitrate_kbps ?? 15000;
+      }
       // Normalize empty optional folder string to null.
       if (payload.storage.folder !== null && payload.storage.folder.trim() === '') {
         payload.storage.folder = null;
@@ -315,6 +349,10 @@
       for (const backend of configState?.config.storage.backends ?? []) {
         if (!kept.has(backend.id)) invoke('storage_logout', { backendId: backend.id }).catch(() => {});
       }
+      for (const id of pendingAddedStorageIds) {
+        if (!kept.has(id)) invoke('storage_logout', { backendId: id }).catch(() => {});
+      }
+      pendingAddedStorageIds = [];
       onSaved(payload);
       onToast(t('settings-saved'), 'success');
     } catch (e) {
@@ -354,18 +392,18 @@
   </header>
 
   <div class="settings-body">
-    <nav class="tabs" aria-label={t('settings-title')}>
-      <button class="tab" class:active={tab === 'general'} onclick={() => (tab = 'general')}>{t('settings-tab-general')}</button>
-      <button class="tab" class:active={tab === 'capture'} onclick={() => (tab = 'capture')}>{t('settings-tab-capture')}</button>
-      <button class="tab" class:active={tab === 'audio'} onclick={() => (tab = 'audio')}>{t('settings-tab-audio')}</button>
-      <button class="tab" class:active={tab === 'hotkeys'} onclick={() => (tab = 'hotkeys')}>{t('settings-tab-hotkeys')}</button>
-      <button class="tab" class:active={tab === 'games'} onclick={() => (tab = 'games')}>{t('settings-tab-games')}</button>
-      <button class="tab" class:active={tab === 'storage'} onclick={() => (tab = 'storage')}>{t('settings-tab-storage')}</button>
-    </nav>
+    <div class="tabs" role="tablist" aria-label={t('settings-title')}>
+      <button class="tab" role="tab" aria-selected={tab === 'general'} class:active={tab === 'general'} onclick={() => (tab = 'general')}>{t('settings-tab-general')}</button>
+      <button class="tab" role="tab" aria-selected={tab === 'capture'} class:active={tab === 'capture'} onclick={() => (tab = 'capture')}>{t('settings-tab-capture')}</button>
+      <button class="tab" role="tab" aria-selected={tab === 'audio'} class:active={tab === 'audio'} onclick={() => (tab = 'audio')}>{t('settings-tab-audio')}</button>
+      <button class="tab" role="tab" aria-selected={tab === 'hotkeys'} class:active={tab === 'hotkeys'} onclick={() => (tab = 'hotkeys')}>{t('settings-tab-hotkeys')}</button>
+      <button class="tab" role="tab" aria-selected={tab === 'games'} class:active={tab === 'games'} onclick={() => (tab = 'games')}>{t('settings-tab-games')}</button>
+      <button class="tab" role="tab" aria-selected={tab === 'storage'} class:active={tab === 'storage'} onclick={() => (tab = 'storage')}>{t('settings-tab-storage')}</button>
+    </div>
 
-    <div class="panel">
+    <div class="panel" role="tabpanel">
       {#if !draft}
-        <p class="muted">Loading…</p>
+        <p class="muted">{t('settings-loading')}</p>
       {:else if tab === 'general'}
         <div class="field-group">
           <div class="field-row">
@@ -546,14 +584,14 @@
               id="video-res"
               mono
               value={currentResolutionKey()}
-              options={RESOLUTIONS}
+              options={resolutionOptions}
               onchange={setResolution}
             />
           </div>
 
           <div class="field-row">
             <label for="video-fps">{t('field-video-fps')}</label>
-            <Dropdown id="video-fps" mono bind:value={draft.video.fps} options={FPS} />
+            <Dropdown id="video-fps" mono bind:value={draft.video.fps} options={fpsOptions} />
           </div>
 
           <div class="field-row">
@@ -757,7 +795,7 @@
               placeholder={t('field-games-detected-search')}
             />
             <div class="detected-list">
-              {#each filteredDetectedGames as game (game.dir)}
+              {#each filteredDetectedGames as game, idx (`${game.name}:${game.dir}:${idx}`)}
                 <div class="detected-row">
                   {#if game.icon}
                     <img class="detected-icon" src={convertFileSrc(game.icon)} alt="" loading="lazy" />
@@ -952,7 +990,13 @@
             />
           </div>
 
-          <StorageBackends bind:storage={draft.storage} {onToast} />
+          <StorageBackends
+            bind:storage={draft.storage}
+            {onToast}
+            onAddedId={(id) => {
+              pendingAddedStorageIds = [...pendingAddedStorageIds, id];
+            }}
+          />
         </div>
       {/if}
     </div>

@@ -16,7 +16,6 @@ daemon-online = Spool actif
 daemon-offline = Démon arrêté
 daemon-recording = Enregistrement
 daemon-playing = En jeu : { $game }
-daemon-idle = Prêt · tampon { $seconds } s
 daemon-action-clip = Enregistrer un clip
 daemon-action-screenshot = Capture d'écran
 daemon-action-record-start = Enregistrer
@@ -126,7 +125,7 @@ language-fr = Français
 
 # Paramètres
 settings-title = Paramètres
-settings-subtitle = Les modifications sont enregistrées dans config.toml. Redémarrez le démon pour appliquer les réglages de capture ou les raccourcis.
+settings-subtitle = Les modifications sont enregistrées dans config.toml et appliquées automatiquement lorsque le démon tourne.
 settings-save = Enregistrer
 settings-saving = Enregistrement…
 settings-saved = Paramètres enregistrés
@@ -280,7 +279,7 @@ field-sync-retried = { $count ->
 }
 field-sync-pause-gaming = Mettre en pause les envois pendant un jeu
 field-sync-concurrency = Envois simultanés max
-field-sync-bandwidth = Limite de bande passante (ko/s)
+field-sync-bandwidth = Limite de bande passante (kb/s)
 field-sync-bandwidth-hint = Laissez vide pour une vitesse d'envoi illimitée.
 field-storage-backends = Stockage externe
 field-storage-backends-empty = Aucun stockage externe : les clips restent sur ce PC.
@@ -367,3 +366,11 @@ sidebar-sync-failed = { $count ->
 settings-wizard-hint = Relancer la configuration du premier démarrage : qualité, tampon, audio et raccourcis.
 field-device-default = par défaut
 field-monitor-main = principal
+toast-region = Notifications
+toast-dismiss = Fermer
+settings-loading = Chargement…
+share-link = Copier le lien
+share-link-copied = Lien de partage copié
+share-link-error = Impossible d'obtenir le lien : { $error }
+media-load-error = Impossible de charger le fichier média.
+update-modal-mb = { $mb } Mo

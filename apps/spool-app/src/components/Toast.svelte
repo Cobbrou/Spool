@@ -1,17 +1,18 @@
 <script lang="ts">
   import X from '@lucide/svelte/icons/x';
+  import { t } from '../i18n.svelte';
   import type { ToastMessage } from '../types';
 
   let { toasts, onDismiss }: { toasts: ToastMessage[]; onDismiss: (id: number) => void } = $props();
 </script>
 
 {#if toasts.length > 0}
-  <div class="toast-stack" role="region" aria-live="polite" aria-label="Notifications">
+  <div class="toast-stack" role="region" aria-live="polite" aria-label={t('toast-region')}>
     {#each toasts as toast (toast.id)}
       <div class="toast toast-{toast.tone}" role={toast.tone === 'error' ? 'alert' : 'status'}>
         <span class="dot" aria-hidden="true"></span>
         <span class="text">{toast.text}</span>
-        <button class="close" onclick={() => onDismiss(toast.id)} aria-label="Dismiss"><X size={14} /></button>
+        <button class="close" onclick={() => onDismiss(toast.id)} aria-label={t('toast-dismiss')}><X size={14} /></button>
       </div>
     {/each}
   </div>

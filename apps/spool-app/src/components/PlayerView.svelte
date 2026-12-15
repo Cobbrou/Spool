@@ -1,5 +1,6 @@
 <script lang="ts">
   import ArrowLeft from '@lucide/svelte/icons/arrow-left';
+  import Link2 from '@lucide/svelte/icons/link-2';
   import Star from '@lucide/svelte/icons/star';
   import X from '@lucide/svelte/icons/x';
   import { convertFileSrc, invoke } from '@tauri-apps/api/core';
@@ -43,10 +44,13 @@
   let exporting = $state(false);
   let posting = $state(false);
   let copied = $state(false);
+  let sharingLink = $state(false);
+  let mediaError = $state(false);
   let confirmDelete = $state(false);
   let deleting = $state(false);
   let newTag = $state('');
   let savingTags = $state(false);
+  let deleteTimer: ReturnType<typeof setTimeout> | null = null;
 
   const speedOptions = SPEEDS.map((s) => ({ value: s, label: `${s}×` }));
   const trackOptions = $derived(item.audio_tracks.map((audio, i) => ({ value: i, label: trackName(audio.label) })));
@@ -58,6 +62,10 @@
     const id = item.id;
     if (id === loadedId) return;
     loadedId = id;
+    if (deleteTimer) {
+      clearTimeout(deleteTimer);
+      deleteTimer = null;
+    }
     const secs = item.duration_ms / 1000;
     speed = 1;
     track = 0;
@@ -66,8 +74,16 @@
     trimStart = 0;
     trimEnd = secs;
     copied = false;
+    mediaError = false;
     confirmDelete = false;
     newTag = '';
+  });
+
+  $effect(() => () => {
+    if (deleteTimer) {
+      clearTimeout(deleteTimer);
+      deleteTimer = null;
+    }
   });
 
   const maxSec = $derived(Math.max(durationSec, item.duration_ms / 1000, 0.1));
@@ -93,6 +109,19 @@
       onToast(t('copy-done'), 'success');
     } catch (e) {
       onToast(t('copy-error', { error: String(e) }), 'error');
+    }
+  }
+
+  async function handleShareLink() {
+    sharingLink = true;
+    try {
+      const url = await invoke<string>('storage_share_link', { clipId: item.id, backendId: null });
+      await navigator.clipboard.writeText(url);
+      onToast(t('share-link-copied'), 'success');
+    } catch (e) {
+      onToast(t('share-link-error', { error: String(e) }), 'error');
+    } finally {
+      sharingLink = false;
     }
   }
 
@@ -183,10 +212,16 @@
   async function handleDelete() {
     if (!confirmDelete) {
       confirmDelete = true;
-      setTimeout(() => {
+      if (deleteTimer) clearTimeout(deleteTimer);
+      deleteTimer = setTimeout(() => {
         confirmDelete = false;
+        deleteTimer = null;
       }, 4000);
       return;
+    }
+    if (deleteTimer) {
+      clearTimeout(deleteTimer);
+      deleteTimer = null;
     }
     deleting = true;
     try {
@@ -198,8 +233,10 @@
   }
 
   function handleKeydown(e: KeyboardEvent) {
-    const tag = (e.target as HTMLElement | null)?.tagName;
-    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if (e.ctrlKey || e.altKey || e.metaKey) return;
+    const target = e.target as HTMLElement | null;
+    const tag = target?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return;
 
     if (e.key === 'Escape') {
       onBack();
@@ -208,13 +245,16 @@
       handleToggleFavorite();
     } else if (item.kind !== 'screenshot' && video) {
       if (e.key === ' ') {
+        if (tag === 'BUTTON' || tag === 'VIDEO') return;
         e.preventDefault();
         if (video.paused) void video.play();
         else video.pause();
       } else if (e.key === 'ArrowLeft') {
+        if (tag === 'VIDEO') return;
         e.preventDefault();
         video.currentTime = Math.max(0, video.currentTime - 5);
       } else if (e.key === 'ArrowRight') {
+        if (tag === 'VIDEO') return;
         e.preventDefault();
         video.currentTime = Math.min(maxSec, video.currentTime + 5);
       } else if (e.key === 'i' || e.key === 'I') {
@@ -252,6 +292,10 @@
         {t('library-favorite')}
       </button>
       <button class="btn" onclick={handleOpenFolder}>{t('player-open-folder')}</button>
+      <button class="btn" onclick={handleShareLink} disabled={sharingLink} title={t('share-link')}>
+        <Link2 size={15} aria-hidden="true" />
+        {t('share-link')}
+      </button>
       <button
         class="btn"
         class:btn-danger={confirmDelete}
@@ -270,8 +314,14 @@
   <div class="player-body">
     <div class="stage-col">
       <div class="media-stage">
-        {#if item.kind === 'screenshot'}
-          <img src={convertFileSrc(item.path)} alt={t('library-screenshot')} />
+        {#if mediaError}
+          <p class="media-error" role="alert">{t('media-load-error')}</p>
+        {:else if item.kind === 'screenshot'}
+          <img
+            src={convertFileSrc(item.path)}
+            alt={t('library-screenshot')}
+            onerror={() => (mediaError = true)}
+          />
         {:else}
           <!-- svelte-ignore a11y_media_has_caption: game clips have no captions -->
           <video
@@ -282,6 +332,7 @@
             autoplay
             controlslist="nodownload noplaybackrate noremoteplayback"
             disablepictureinpicture
+            onerror={() => (mediaError = true)}
             onloadedmetadata={() => {
               if (video && Number.isFinite(video.duration) && video.duration > 0) {
                 durationSec = video.duration;

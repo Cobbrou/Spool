@@ -236,11 +236,28 @@
                     muted
                     autoplay
                     loop
+                    onerror={() => {
+                      if (hovered === item.id) hovered = null;
+                    }}
                   ></video>
                 {:else if item.thumbnail}
-                  <img src={convertFileSrc(item.thumbnail)} alt="" loading="lazy" />
+                  <img
+                    src={convertFileSrc(item.thumbnail)}
+                    alt=""
+                    loading="lazy"
+                    onerror={(e) => {
+                      (e.currentTarget as HTMLImageElement).style.visibility = 'hidden';
+                    }}
+                  />
                 {:else if screenshot}
-                  <img src={convertFileSrc(item.path)} alt="" loading="lazy" />
+                  <img
+                    src={convertFileSrc(item.path)}
+                    alt=""
+                    loading="lazy"
+                    onerror={(e) => {
+                      (e.currentTarget as HTMLImageElement).style.visibility = 'hidden';
+                    }}
+                  />
                 {:else}
                   <span class="blank"></span>
                 {/if}

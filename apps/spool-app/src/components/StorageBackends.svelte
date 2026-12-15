@@ -15,9 +15,11 @@
   let {
     storage = $bindable(),
     onToast,
+    onAddedId,
   }: {
     storage: Config['storage'];
     onToast: (text: string, tone?: 'info' | 'success' | 'error') => void;
+    onAddedId?: (id: string) => void;
   } = $props();
 
   const KINDS: Kind[] = ['gdrive', 'onedrive', 'dropbox', 's3', 'webdav', 'sftp', 'local'];
@@ -142,6 +144,7 @@
       }
       storage.backends.push(backend);
       setUpload(backend.id, name, form.upload);
+      onAddedId?.(backend.id);
       form = emptyForm();
       adding = false;
       onToast(t('storage-added', { name }), 'success');
@@ -268,7 +271,15 @@
         <Dropdown id="storage-upload" bind:value={form.upload} options={uploadOptions} />
       </div>
       <div class="form-actions">
-        <button class="btn btn-sm btn-ghost" type="button" disabled={busy === 'new'} onclick={() => (adding = false)}>
+        <button
+          class="btn btn-sm btn-ghost"
+          type="button"
+          disabled={busy === 'new'}
+          onclick={() => {
+            form = emptyForm();
+            adding = false;
+          }}
+        >
           {t('update-modal-cancel')}
         </button>
         <button class="btn btn-sm btn-primary" type="button" disabled={!complete || busy !== null} onclick={add}>

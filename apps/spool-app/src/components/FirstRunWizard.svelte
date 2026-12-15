@@ -27,6 +27,8 @@
   let autoUpdateChoice = $state<'yes' | 'no' | null>(null);
   let saving = $state(false);
   let probe = $state<ProbeReport | null>(null);
+  let userTouchedVideo = false;
+  let modalEl = $state<HTMLDivElement | undefined>(undefined);
 
   const BUFFER_LENGTHS = [
     { value: 15, label: '15 s' },
@@ -50,10 +52,14 @@
   ]);
 
   onMount(async () => {
+    const firstBtn = modalEl?.querySelector<HTMLElement>('button:not([disabled])');
+    firstBtn?.focus();
     try {
       const report = await invoke<ProbeReport>('probe_capabilities');
       probe = report;
-      applyRecommended(report);
+      if (!userTouchedVideo) {
+        applyRecommended(report);
+      }
     } catch {
       // Non-fatal: keep default values if probing fails.
     }
@@ -69,11 +75,38 @@
   }
 
   function setResolution(w: number, h: number) {
+    userTouchedVideo = true;
     draft.video.width = w;
     draft.video.height = h;
   }
 
+  function handleKeydown(e: KeyboardEvent) {
+    if (e.key === 'Escape' && !saving) {
+      e.preventDefault();
+      onClose();
+      return;
+    }
+    if (e.key === 'Tab' && modalEl) {
+      const focusable = Array.from(
+        modalEl.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      );
+      if (focusable.length === 0) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    }
+  }
+
   async function finish() {
+    if (autoUpdateChoice === null) return;
     saving = true;
     try {
       const payload = structuredClone($state.snapshot(draft));
@@ -89,8 +122,10 @@
   }
 </script>
 
+<svelte:window onkeydown={handleKeydown} />
+
 <div class="backdrop" role="dialog" aria-modal="true" aria-labelledby="wizard-heading">
-  <div class="modal">
+  <div class="modal" bind:this={modalEl}>
     <header class="modal-header">
       <div>
         <span class="step-badge">{t('wizard-step', { current: step, total: 3 })}</span>
@@ -150,7 +185,12 @@
 
         <div class="row">
           <label for="wiz-quality">{t('field-video-quality')}</label>
-          <Dropdown id="wiz-quality" bind:value={draft.video.quality} options={qualityOptions} />
+          <Dropdown
+            id="wiz-quality"
+            bind:value={draft.video.quality}
+            options={qualityOptions}
+            onchange={() => (userTouchedVideo = true)}
+          />
         </div>
 
         <label class="toggle">
@@ -250,7 +290,7 @@
         {#if step < 3}
           <button class="btn btn-primary" onclick={() => (step += 1)}>{t('wizard-next')}</button>
         {:else}
-          <button class="btn btn-primary" onclick={finish} disabled={saving}>
+          <button class="btn btn-primary" onclick={finish} disabled={saving || autoUpdateChoice === null}>
             {saving ? t('settings-saving') : t('wizard-finish')}
           </button>
         {/if}

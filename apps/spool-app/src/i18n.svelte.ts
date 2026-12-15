@@ -39,12 +39,21 @@ const bundles: Record<'en' | 'fr', FluentBundle> = {
 
 let localeMode = $state<LocaleMode>(readStoredMode());
 
+function syncDocumentLang(): void {
+  if (typeof document !== 'undefined') {
+    document.documentElement.lang = currentLang();
+  }
+}
+
+syncDocumentLang();
+
 export function getLocaleMode(): LocaleMode {
   return localeMode;
 }
 
 export function setLocaleMode(mode: LocaleMode): void {
   localeMode = mode;
+  syncDocumentLang();
   try {
     localStorage.setItem(STORAGE_KEY, mode);
   } catch {

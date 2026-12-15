@@ -3,6 +3,7 @@
   // with its details and the same actions as the player.
   import Copy from '@lucide/svelte/icons/copy';
   import FolderOpen from '@lucide/svelte/icons/folder-open';
+  import Link2 from '@lucide/svelte/icons/link-2';
   import PanelRightClose from '@lucide/svelte/icons/panel-right-close';
   import Play from '@lucide/svelte/icons/play';
   import Star from '@lucide/svelte/icons/star';
@@ -30,11 +31,26 @@
 
   let confirmDelete = $state(false);
   let deleting = $state(false);
+  let sharingLink = $state(false);
+  let mediaError = $state(false);
+  let deleteTimer: ReturnType<typeof setTimeout> | null = null;
 
   // A pending delete confirmation never carries over to another item.
   $effect(() => {
     void item?.id;
     confirmDelete = false;
+    mediaError = false;
+    if (deleteTimer) {
+      clearTimeout(deleteTimer);
+      deleteTimer = null;
+    }
+  });
+
+  $effect(() => () => {
+    if (deleteTimer) {
+      clearTimeout(deleteTimer);
+      deleteTimer = null;
+    }
   });
 
   const dateFormatter = $derived(new Intl.DateTimeFormat(currentLang(), { dateStyle: 'medium', timeStyle: 'short' }));
@@ -56,11 +72,32 @@
     }
   }
 
+  async function shareLink(target: Item) {
+    sharingLink = true;
+    try {
+      const url = await invoke<string>('storage_share_link', { clipId: target.id, backendId: null });
+      await navigator.clipboard.writeText(url);
+      onToast(t('share-link-copied'), 'success');
+    } catch (e) {
+      onToast(t('share-link-error', { error: String(e) }), 'error');
+    } finally {
+      sharingLink = false;
+    }
+  }
+
   async function remove(target: Item) {
     if (!confirmDelete) {
       confirmDelete = true;
-      setTimeout(() => (confirmDelete = false), 4000);
+      if (deleteTimer) clearTimeout(deleteTimer);
+      deleteTimer = setTimeout(() => {
+        confirmDelete = false;
+        deleteTimer = null;
+      }, 4000);
       return;
+    }
+    if (deleteTimer) {
+      clearTimeout(deleteTimer);
+      deleteTimer = null;
     }
     deleting = true;
     try {
@@ -90,8 +127,14 @@
     <div class="body">
       <div class="preview">
         {#key item.id}
-          {#if screenshot}
-            <img src={convertFileSrc(item.path)} alt={t('library-screenshot')} />
+          {#if mediaError}
+            <p class="empty">{t('media-load-error')}</p>
+          {:else if screenshot}
+            <img
+              src={convertFileSrc(item.path)}
+              alt={t('library-screenshot')}
+              onerror={() => (mediaError = true)}
+            />
           {:else}
             <!-- svelte-ignore a11y_media_has_caption: game clips have no captions -->
             <video
@@ -101,6 +144,7 @@
               preload="metadata"
               controlslist="nodownload noplaybackrate noremoteplayback"
               disablepictureinpicture
+              onerror={() => (mediaError = true)}
             ></video>
           {/if}
         {/key}
@@ -124,6 +168,15 @@
           </button>
           <button class="btn btn-icon" onclick={() => copy(item)} aria-label={t('copy')} title={t('copy')}>
             <Copy />
+          </button>
+          <button
+            class="btn btn-icon"
+            disabled={sharingLink}
+            onclick={() => shareLink(item)}
+            aria-label={t('share-link')}
+            title={t('share-link')}
+          >
+            <Link2 />
           </button>
           <button
             class="btn btn-icon"

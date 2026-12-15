@@ -1,5 +1,18 @@
-<script lang="ts">
+<script module lang="ts">
   import { invoke } from '@tauri-apps/api/core';
+
+  // Serialize pause/resume calls across all HotkeyRecorder instances so
+  // switching directly between two fields never races `false` after `true`.
+  let pauseQueue: Promise<void> = Promise.resolve();
+
+  function enqueuePauseHotkeys(paused: boolean) {
+    pauseQueue = pauseQueue
+      .then(() => invoke<void>('pause_hotkeys', { paused }))
+      .catch(() => {});
+  }
+</script>
+
+<script lang="ts">
   import { t } from '../i18n.svelte';
   import { activeModifiers, formatHotkeyEvent } from '../lib/hotkey';
 
@@ -21,7 +34,7 @@
   // released while recording, so pressing the current hotkey records it
   // instead of saving a clip. No daemon, nothing to release.
   function pauseHotkeys(paused: boolean) {
-    invoke('pause_hotkeys', { paused }).catch(() => {});
+    enqueuePauseHotkeys(paused);
   }
 
   function startRecording() {

@@ -276,6 +276,7 @@
 
   function handleGlobalKey(e: KeyboardEvent) {
     if (open || view !== 'library' || showWizard) return;
+    if (e.ctrlKey || e.altKey || e.metaKey) return;
     const tag = (e.target as HTMLElement | null)?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
     if (e.key === '/') {
