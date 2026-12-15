@@ -38,6 +38,24 @@ pub fn export(
     let device = create_device(adapter)?;
     for pass in 1..=PASSES {
         let (encoder, video) = encode(&device, clip, bitrate)?;
+        let video_bytes: u64 = video.iter().map(|p| p.data.len() as u64).sum();
+        let payload_bytes = video_bytes.saturating_add(audio_bytes);
+        // MP4 container overhead is always positive: if raw packet payloads
+        // already exceed `max_bytes`, skip the `+faststart` + `fsync` write.
+        if payload_bytes > max_bytes {
+            if pass < PASSES {
+                info!(
+                    pass,
+                    bitrate,
+                    payload_bytes,
+                    max_bytes,
+                    "export payload exceeds limit, skipping mux and encoding again"
+                );
+                bitrate = corrected(bitrate, max_bytes, payload_bytes);
+                continue;
+            }
+            break;
+        }
         let mut tracks = vec![Track {
             parameters: encoder.parameters(),
             time_base: encoder.time_base(),

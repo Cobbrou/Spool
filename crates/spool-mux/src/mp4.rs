@@ -97,14 +97,18 @@ pub fn write_scratch(path: &Path, tracks: &[Track<'_>]) -> Result<(), MuxError> 
 /// keyframe at or before `start`, up to one GOP earlier (1 s with Spool's
 /// encoders), and the other tracks at the same instant. Returns the range
 /// actually kept, in the clip's time. `clip` is left as it is.
-// ponytail: the kept packets are held in memory (≈ 375 MB for 1 min at
-// 50 Mb/s); stream them to the muxer if long recordings (BUF-05) get trimmed.
+///
+/// Streams packets straight to the output muxer once the starting keyframe is
+/// fixed, buffering at most one GOP before `start` in RAM.
 pub fn trim(
     clip: &Path,
     path: &Path,
     start: Duration,
     end: Duration,
 ) -> Result<(Duration, Duration), MuxError> {
+    if start >= end {
+        return Err(MuxError::Empty(clip.to_owned()));
+    }
     let read = |source| MuxError::Read {
         path: clip.to_owned(),
         source,
@@ -125,56 +129,176 @@ pub fn trim(
         .ok_or_else(|| MuxError::Empty(clip.to_owned()))?;
     let video_tb = streams[video].1;
     let start_ticks = ticks(start, video_tb);
+    let end_ticks: Vec<i64> = streams.iter().map(|&(_, tb)| ticks(end, tb)).collect();
 
-    // Every packet before `end`. The video restarts at each keyframe up to
-    // `start`: it holds at most one GOP before it.
-    let mut packets: Vec<Vec<Packet>> = vec![Vec::new(); streams.len()];
+    // Phase 1: buffer at most one GOP until we pass `start_ticks` on video
+    // (after which no later keyframe <= start_ticks can appear).
+    let mut pre: Vec<Vec<Packet>> = vec![Vec::new(); streams.len()];
     let mut origin = None;
+    let mut first_streamed: Option<AVPacket> = None;
     while let Some(p) = input.read_packet().map_err(read)? {
         let index = p.stream_index as usize;
-        let Some(&(_, time_base)) = streams.get(index) else {
+        let Some(&(_, _)) = streams.get(index) else {
             continue;
         };
-        // ponytail: presentation order is decoding order, Spool's encoders
-        // make no B-frames; cut on dependencies to trim files from elsewhere.
-        if p.pts >= ticks(end, time_base) {
+        if p.pts == ffi::AV_NOPTS_VALUE || p.pts >= end_ticks[index] {
             continue;
         }
         let keyframe = p.flags & ffi::AV_PKT_FLAG_KEY as i32 != 0;
-        if index == video && keyframe && (origin.is_none() || p.pts <= start_ticks) {
-            packets[video].clear();
-            origin = Some(p.pts);
+        if index == video {
+            if keyframe && (origin.is_none() || p.pts <= start_ticks) {
+                pre[video].clear();
+                origin = Some(p.pts);
+                let kf_start = at(p.pts, video_tb);
+                for (i, (_, tb)) in streams.iter().enumerate() {
+                    if i != video {
+                        let o = ticks(kf_start, *tb);
+                        pre[i].retain(|pkt| pkt.pts >= o);
+                    }
+                }
+                pre[video].push(owned(&p));
+            } else if origin.is_some() {
+                if p.pts > start_ticks {
+                    first_streamed = Some(p);
+                    break;
+                }
+                pre[video].push(owned(&p));
+            }
+        } else if origin.is_none_or(|o| p.pts >= ticks(at(o, video_tb), streams[index].1)) {
+            pre[index].push(owned(&p));
         }
-        packets[index].push(owned(&p));
     }
-    drop(input);
     let origin = origin.ok_or_else(|| MuxError::Empty(clip.to_owned()))?;
-    // Not empty: the keyframe that set `origin` is in it.
-    let last = &packets[video][packets[video].len() - 1];
-    let kept = (at(origin, video_tb), at(last.pts + last.duration, video_tb));
-    for (index, (_, time_base)) in streams.iter().enumerate() {
-        if index != video {
-            let origin = ticks(kept.0, *time_base);
-            packets[index].retain(|p| p.pts >= origin);
-        }
-    }
-    let tracks: Vec<Track<'_>> = streams
+    let kept_start = at(origin, video_tb);
+    let origins: Vec<i64> = streams
         .iter()
-        .zip(&packets)
         .enumerate()
-        .map(|(index, ((parameters, time_base), packets))| Track {
-            parameters,
-            time_base: *time_base,
-            packets,
-            origin: if index == video {
+        .map(|(i, (_, tb))| {
+            if i == video {
                 origin
             } else {
-                ticks(kept.0, *time_base)
-            },
+                ticks(kept_start, *tb)
+            }
         })
         .collect();
-    write(path, &tracks)?;
-    Ok(kept)
+    for (i, buf) in pre.iter_mut().enumerate() {
+        if i != video {
+            let o = origins[i];
+            buf.retain(|p| p.pts >= o);
+        }
+    }
+
+    let mut part = path.as_os_str().to_owned();
+    part.push(".part");
+    let part = PathBuf::from(part);
+    let io = |source| MuxError::Io {
+        path: path.to_owned(),
+        source,
+    };
+    let ffmpeg = |source| MuxError::Ffmpeg {
+        path: path.to_owned(),
+        source,
+    };
+
+    let result = (|| -> Result<Duration, MuxError> {
+        let out_name = part
+            .to_str()
+            .and_then(|s| CString::new(s).ok())
+            .ok_or_else(|| MuxError::Path(path.to_owned()))?;
+        let mut output = AVFormatContextOutput::builder()
+            .format_name(c"mp4")
+            .filename(&out_name)
+            .build()
+            .map_err(ffmpeg)?;
+        for (parameters, time_base) in &streams {
+            let mut stream = output.new_stream();
+            stream.set_codecpar(parameters.clone());
+            stream.set_time_base(*time_base);
+        }
+        let mut opts = Some(AVDictionary::new(c"movflags", c"+faststart", 0));
+        output.write_header(&mut opts).map_err(ffmpeg)?;
+        let stream_time_bases: Vec<_> = output.streams().iter().map(|s| s.time_base).collect();
+
+        // Flush the buffered initial GOP in exact time order.
+        let pre_tracks: Vec<Track<'_>> = streams
+            .iter()
+            .zip(&pre)
+            .enumerate()
+            .map(|(i, ((parameters, time_base), packets))| Track {
+                parameters,
+                time_base: *time_base,
+                packets,
+                origin: origins[i],
+            })
+            .collect();
+        write_merged_tracks(path, &mut output, &stream_time_bases, &pre_tracks)?;
+        let mut last_video_end = pre[video]
+            .last()
+            .map_or(origin, |p| p.pts + p.duration);
+        drop(pre_tracks);
+        drop(pre);
+
+        // Phase 2: stream remaining packets directly from input to output.
+        let mut past_end = vec![false; streams.len()];
+        let mut write_av = |mut p: AVPacket| -> Result<bool, MuxError> {
+            let index = p.stream_index as usize;
+            let Some(&(_, in_tb)) = streams.get(index) else {
+                return Ok(false);
+            };
+            if p.pts == ffi::AV_NOPTS_VALUE {
+                return Ok(false);
+            }
+            if p.pts >= end_ticks[index] {
+                past_end[index] = true;
+                return Ok(past_end.iter().all(|&b| b));
+            }
+            if p.pts < origins[index] {
+                return Ok(false);
+            }
+            if index == video {
+                last_video_end = last_video_end.max(p.pts + p.duration);
+            }
+            let dts = if p.dts == ffi::AV_NOPTS_VALUE {
+                p.pts
+            } else {
+                p.dts
+            };
+            p.set_pts(p.pts - origins[index]);
+            p.set_dts(dts - origins[index]);
+            // SAFETY: clearing byte position before remuxing into a new container.
+            unsafe {
+                (*p.as_mut_ptr()).pos = -1;
+            }
+            p.rescale_ts(in_tb, stream_time_bases[index]);
+            output.interleaved_write_frame(&mut p).map_err(ffmpeg)?;
+            Ok(false)
+        };
+
+        let mut done = false;
+        if let Some(p) = first_streamed {
+            done = write_av(p)?;
+        }
+        while !done {
+            let Some(p) = input.read_packet().map_err(read)? else {
+                break;
+            };
+            done = write_av(p)?;
+        }
+        output.write_trailer().map_err(ffmpeg)?;
+        drop(output);
+        OpenOptions::new()
+            .write(true)
+            .open(&part)
+            .and_then(|file| file.sync_all())
+            .map_err(io)?;
+        fs::rename(&part, path).map_err(io)?;
+        Ok(at(last_video_end, video_tb))
+    })();
+
+    if result.is_err() {
+        let _ = fs::remove_file(&part);
+    }
+    Ok((kept_start, result?))
 }
 
 /// One stream read back from a clip, packets and all.
@@ -285,23 +409,56 @@ fn mux(path: &Path, part: &Path, tracks: &[Track<'_>], faststart: bool) -> Resul
     // The muxer may change the stream time bases in write_header.
     let stream_time_bases: Vec<_> = output.streams().iter().map(|s| s.time_base).collect();
 
-    // Feed the muxer in time order across tracks.
-    let mut order: Vec<(f64, usize, &Packet)> = tracks
-        .iter()
-        .enumerate()
-        .flat_map(|(index, track)| {
-            let seconds = f64::from(track.time_base.num) / f64::from(track.time_base.den);
-            track
-                .packets
-                .iter()
-                .map(move |p| ((p.dts - track.origin) as f64 * seconds, index, p))
-        })
-        .collect();
-    order.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // Feed the muxer in time order across tracks using an O(N) k-way merge
+    // with exact rational comparison (each track is already monotonic in dts).
+    write_merged_tracks(path, &mut output, &stream_time_bases, tracks)?;
+    output.write_trailer().map_err(ffmpeg)
+}
 
+/// Exact rational comparison: `a_dts * a_tb < b_dts * b_tb`.
+fn packet_earlier(a_dts: i64, a_tb: ffi::AVRational, b_dts: i64, b_tb: ffi::AVRational) -> bool {
+    let lhs = i128::from(a_dts) * i128::from(a_tb.num) * i128::from(b_tb.den);
+    let rhs = i128::from(b_dts) * i128::from(b_tb.num) * i128::from(a_tb.den);
+    lhs < rhs
+}
+
+/// Interleaves `tracks` (each monotonic in `dts`) into `output` in O(N) time
+/// without allocating a merged packet vector.
+fn write_merged_tracks(
+    path: &Path,
+    output: &mut AVFormatContextOutput,
+    stream_time_bases: &[ffi::AVRational],
+    tracks: &[Track<'_>],
+) -> Result<(), MuxError> {
+    let ffmpeg = |source| MuxError::Ffmpeg {
+        path: path.to_owned(),
+        source,
+    };
+    let mut cursors = vec![0usize; tracks.len()];
     let mut packet = AVPacket::new();
-    for (_, index, p) in order {
+    loop {
+        let mut best: Option<(usize, i64, ffi::AVRational)> = None;
+        for (index, track) in tracks.iter().enumerate() {
+            let Some(p) = track.packets.get(cursors[index]) else {
+                continue;
+            };
+            let rel_dts = p.dts - track.origin;
+            let earlier = match best {
+                None => true,
+                Some((_, best_dts, best_tb)) => {
+                    packet_earlier(rel_dts, track.time_base, best_dts, best_tb)
+                }
+            };
+            if earlier {
+                best = Some((index, rel_dts, track.time_base));
+            }
+        }
+        let Some((index, _, _)) = best else {
+            break;
+        };
         let track = &tracks[index];
+        let p = &track.packets[cursors[index]];
+        cursors[index] += 1;
         let size = i32::try_from(p.data.len()).map_err(|_| MuxError::Oversized(path.to_owned()))?;
         packet.set_pts(p.pts - track.origin);
         packet.set_dts(p.dts - track.origin);
@@ -329,7 +486,7 @@ fn mux(path: &Path, part: &Path, tracks: &[Track<'_>], faststart: bool) -> Resul
         };
         written.map_err(ffmpeg)?;
     }
-    output.write_trailer().map_err(ffmpeg)
+    Ok(())
 }
 
 /// One stream of a fragmented recording ([`FragmentedWriter`], BUF-05).
