@@ -380,6 +380,49 @@ impl SyncQueue {
         Ok(out)
     }
 
+    /// Returns the first `Synced` job for `clip_id` (optionally restricted to
+    /// `backend_id`), using `idx_sync_jobs_clip_id` instead of scanning all jobs.
+    pub fn find_synced_for_clip(
+        &self,
+        clip_id: &str,
+        backend_id: Option<&str>,
+    ) -> Result<Option<SyncJob>, StorageError> {
+        let conn = self.lock()?;
+        let job = match backend_id {
+            Some(backend) => conn
+                .query_row(
+                    "SELECT id, clip_id, backend_id,
+                            local_media_path, local_sidecar_path, local_thumbnail_path,
+                            remote_media_path, remote_sidecar_path, remote_thumbnail_path,
+                            status, attempts, next_attempt_at, last_error,
+                            sha256, size_bytes, etag, created_at, updated_at, synced_at
+                     FROM sync_jobs
+                     WHERE clip_id = ?1 AND backend_id = ?2 AND status = 'synced'
+                     ORDER BY id ASC
+                     LIMIT 1",
+                    params![clip_id, backend],
+                    row_to_job,
+                )
+                .optional()?,
+            None => conn
+                .query_row(
+                    "SELECT id, clip_id, backend_id,
+                            local_media_path, local_sidecar_path, local_thumbnail_path,
+                            remote_media_path, remote_sidecar_path, remote_thumbnail_path,
+                            status, attempts, next_attempt_at, last_error,
+                            sha256, size_bytes, etag, created_at, updated_at, synced_at
+                     FROM sync_jobs
+                     WHERE clip_id = ?1 AND status = 'synced'
+                     ORDER BY id ASC
+                     LIMIT 1",
+                    params![clip_id],
+                    row_to_job,
+                )
+                .optional()?,
+        };
+        Ok(job)
+    }
+
     /// Lists all jobs, optionally filtered by state.
     pub fn list(&self, state: Option<SyncState>) -> Result<Vec<SyncJob>, StorageError> {
         let conn = self.lock()?;

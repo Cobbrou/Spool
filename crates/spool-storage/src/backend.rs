@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use bytes::Bytes;
+use futures::TryStreamExt;
 use jiff::Timestamp;
 use opendal::{EntryMode, Operator, services};
 use sha2::{Digest, Sha256};
@@ -18,7 +19,7 @@ use url::Url;
 
 use crate::StorageError;
 use crate::oauth::{OAuthClient, OAuthProvider, refresh_tokens};
-use crate::queue::{SyncQueue, SyncState};
+use crate::queue::SyncQueue;
 use crate::secrets::{
     OAuthTokens, S3Credentials, SecretStore, WebDavCredentials, load_credentials,
 };
@@ -57,6 +58,8 @@ pub struct RemoteStat {
     pub size: u64,
     pub etag: Option<String>,
     pub content_md5: Option<String>,
+    /// Local SHA-256 hex digest computed while streaming `upload_file`, when available.
+    pub sha256: Option<String>,
 }
 
 /// A remote file discovered by [`StorageBackend::list`].
@@ -121,6 +124,12 @@ pub trait StorageBackend: Send + Sync {
 
     /// Lists all files recursively under `prefix`.
     async fn list(&self, prefix: &str) -> Result<Vec<RemoteEntry>, StorageError>;
+
+    /// Lightweight connectivity check under `prefix` using a non-recursive
+    /// listing bounded to at most one entry.
+    async fn probe(&self, prefix: &str) -> Result<usize, StorageError> {
+        Ok(self.list(prefix).await?.len())
+    }
 
     /// Generates a shareable link for `remote_path` when the backend supports it
     /// (SHR-02). Returns `Ok(None)` when sharing links are not supported.
@@ -388,11 +397,7 @@ pub async fn clip_share_link(
     clip_id: &str,
     backend_id: Option<&str>,
 ) -> Result<Option<Url>, StorageError> {
-    let Some(job) = queue
-        .list(Some(SyncState::Synced))?
-        .into_iter()
-        .find(|j| j.clip_id == clip_id && backend_id.is_none_or(|wanted| j.backend_id == wanted))
-    else {
+    let Some(job) = queue.find_synced_for_clip(clip_id, backend_id)? else {
         return Ok(None);
     };
     let backend_config = config
@@ -454,6 +459,7 @@ impl StorageBackend for OpenDalBackend {
             .map_err(|e| StorageError::from_opendal(&self.id, Some(remote_path), e))?;
 
         let mut buf = vec![0u8; UPLOAD_CHUNK_BYTES];
+        let mut hasher = Sha256::new();
         let mut transferred: u64 = 0;
         let bytes_per_sec = options
             .bandwidth_limit_kbps
@@ -471,6 +477,7 @@ impl StorageBackend for OpenDalBackend {
             if n == 0 {
                 break;
             }
+            hasher.update(&buf[..n]);
             writer
                 .write(Bytes::copy_from_slice(&buf[..n]))
                 .await
@@ -498,7 +505,9 @@ impl StorageBackend for OpenDalBackend {
             .await
             .map_err(|e| StorageError::from_opendal(&self.id, Some(remote_path), e))?;
 
-        self.stat(remote_path).await
+        let mut stat = self.stat(remote_path).await?;
+        stat.sha256 = Some(hex::encode(hasher.finalize()));
+        Ok(stat)
     }
 
     async fn upload_bytes(
@@ -532,14 +541,18 @@ impl StorageBackend for OpenDalBackend {
                 })?;
         }
 
-        let data = self
+        let reader = self
             .op()
             .await?
-            .read(remote_path)
+            .reader(remote_path)
+            .await
+            .map_err(|e| StorageError::from_opendal(&self.id, Some(remote_path), e))?;
+        let mut stream = reader
+            .into_bytes_stream(..)
             .await
             .map_err(|e| StorageError::from_opendal(&self.id, Some(remote_path), e))?;
 
-        // Atomic write: temporary file next to destination + flush + rename.
+        // Atomic write: stream chunks into a temporary file next to destination + flush + rename.
         let tmp_name = format!(
             ".{}.part",
             local_dest
@@ -548,31 +561,47 @@ impl StorageBackend for OpenDalBackend {
                 .unwrap_or("download")
         );
         let tmp_path = local_dest.with_file_name(tmp_name);
-        let mut file = File::create(&tmp_path)
-            .await
-            .map_err(|source| StorageError::Io {
+        let write_result: Result<(), StorageError> = async {
+            let mut file = File::create(&tmp_path)
+                .await
+                .map_err(|source| StorageError::Io {
+                    path: tmp_path.clone(),
+                    source,
+                })?;
+            while let Some(chunk) = stream
+                .try_next()
+                .await
+                .map_err(|source| StorageError::Io {
+                    path: tmp_path.clone(),
+                    source,
+                })?
+            {
+                file.write_all(&chunk)
+                    .await
+                    .map_err(|source| StorageError::Io {
+                        path: tmp_path.clone(),
+                        source,
+                    })?;
+            }
+            file.sync_all().await.map_err(|source| StorageError::Io {
                 path: tmp_path.clone(),
                 source,
             })?;
-        file.write_all(&data.to_bytes())
-            .await
-            .map_err(|source| StorageError::Io {
-                path: tmp_path.clone(),
-                source,
-            })?;
-        file.sync_all().await.map_err(|source| StorageError::Io {
-            path: tmp_path.clone(),
-            source,
-        })?;
-        drop(file);
+            drop(file);
+            fs::rename(&tmp_path, local_dest)
+                .await
+                .map_err(|source| StorageError::Io {
+                    path: local_dest.to_owned(),
+                    source,
+                })?;
+            Ok(())
+        }
+        .await;
 
-        fs::rename(&tmp_path, local_dest)
-            .await
-            .map_err(|source| StorageError::Io {
-                path: local_dest.to_owned(),
-                source,
-            })?;
-        Ok(())
+        if write_result.is_err() {
+            let _ = fs::remove_file(&tmp_path).await;
+        }
+        write_result
     }
 
     async fn read_bytes(&self, remote_path: &str) -> Result<Bytes, StorageError> {
@@ -596,6 +625,7 @@ impl StorageBackend for OpenDalBackend {
             size: meta.content_length(),
             etag: meta.etag().map(str::to_owned),
             content_md5: meta.content_md5().map(str::to_owned),
+            sha256: None,
         })
     }
 
@@ -639,6 +669,29 @@ impl StorageBackend for OpenDalBackend {
             }
         }
         Ok(out)
+    }
+
+    async fn probe(&self, prefix: &str) -> Result<usize, StorageError> {
+        let normalized = if prefix.is_empty() || prefix.ends_with('/') {
+            prefix.to_owned()
+        } else {
+            format!("{prefix}/")
+        };
+        let entries = match self
+            .op()
+            .await?
+            .list_with(&normalized)
+            .recursive(false)
+            .limit(1)
+            .await
+        {
+            Ok(list) => list,
+            Err(e) if e.kind() == opendal::ErrorKind::NotFound => return Ok(0),
+            Err(e) => {
+                return Err(StorageError::from_opendal(&self.id, Some(&normalized), e));
+            }
+        };
+        Ok(entries.len())
     }
 
     async fn share_link(&self, remote_path: &str) -> Result<Option<Url>, StorageError> {

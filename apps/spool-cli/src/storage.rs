@@ -174,11 +174,10 @@ pub fn storage_test(backend_id: &str) -> anyhow::Result<()> {
     let secrets: Arc<dyn SecretStore> = Arc::new(KeychainSecrets::default());
     let backend = build_backend(cfg, &secrets)?;
     let rt = runtime()?;
-    let entries = rt.block_on(backend.list(backend.root()))?;
+    let _ = rt.block_on(backend.probe(backend.root()))?;
     println!(
-        "connection to `{}` OK ({} object(s) under `{}`)",
+        "connection to `{}` OK (root: `{}`)",
         backend.id(),
-        entries.len(),
         backend.root()
     );
     Ok(())

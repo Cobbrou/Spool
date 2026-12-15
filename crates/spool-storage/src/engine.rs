@@ -151,7 +151,14 @@ impl SyncEngine {
             return Ok(false);
         }
         let now = Timestamp::now().as_second();
-        let Some(job) = self.queue.claim_next(now)? else {
+        let queue = self.queue.clone();
+        let claimed = tokio::task::spawn_blocking(move || queue.claim_next(now))
+            .await
+            .map_err(|e| StorageError::Backend {
+                backend: "sync-queue".into(),
+                message: e.to_string(),
+            })??;
+        let Some(job) = claimed else {
             return Ok(false);
         };
         self.execute_job(job, progress).await;
@@ -177,7 +184,14 @@ impl SyncEngine {
                 Err(_) => break,
             };
             let now = Timestamp::now().as_second();
-            let Some(job) = self.queue.claim_next(now)? else {
+            let q = self.queue.clone();
+            let claimed = tokio::task::spawn_blocking(move || q.claim_next(now))
+                .await
+                .map_err(|e| StorageError::Backend {
+                    backend: "sync-queue".into(),
+                    message: e.to_string(),
+                })??;
+            let Some(job) = claimed else {
                 drop(permit);
                 break;
             };
@@ -200,8 +214,11 @@ impl SyncEngine {
 
     /// Runs the background sync loop until `shutdown` becomes `true`.
     pub async fn run_loop(&self, mut shutdown: watch::Receiver<bool>) {
-        if let Err(e) = self.queue.recover_interrupted() {
-            warn!("sync: failed to recover interrupted jobs: {e}");
+        let q = self.queue.clone();
+        match tokio::task::spawn_blocking(move || q.recover_interrupted()).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => warn!("sync: failed to recover interrupted jobs: {e}"),
+            Err(e) => warn!("sync: failed to recover interrupted jobs: {e}"),
         }
         let mut in_game = self.in_game.clone();
 
@@ -228,16 +245,21 @@ impl SyncEngine {
             let sleep_dur = if self.is_paused_for_game() {
                 None
             } else {
-                match self.queue.next_due_at() {
-                    Ok(Some(due_at)) => {
+                let q = self.queue.clone();
+                let next_due = tokio::task::spawn_blocking(move || q.next_due_at())
+                    .await
+                    .ok()
+                    .and_then(Result::ok);
+                match next_due {
+                    Some(Some(due_at)) => {
                         let now = Timestamp::now().as_second();
                         let wait = due_at.saturating_sub(now).max(0);
                         Some(Duration::from_secs(
                             u64::try_from(wait).unwrap_or(5).clamp(1, 60),
                         ))
                     }
-                    Ok(None) => None,
-                    Err(_) => Some(Duration::from_secs(30)),
+                    Some(None) => None,
+                    None => Some(Duration::from_secs(30)),
                 }
             };
 
@@ -277,7 +299,7 @@ impl SyncEngine {
 }
 
 async fn execute_job_inner(
-    queue: &SyncQueue,
+    queue: &Arc<SyncQueue>,
     backend: Option<Arc<dyn StorageBackend>>,
     job: SyncJob,
     bandwidth_limit_kbps: Option<u32>,
@@ -285,37 +307,65 @@ async fn execute_job_inner(
     progress: Option<ProgressSink>,
 ) {
     let Some(backend) = backend else {
-        let _ = queue.mark_failed(job.id, "backend is no longer configured");
+        let q = Arc::clone(queue);
+        let job_id = job.id;
+        let _ = tokio::task::spawn_blocking(move || {
+            let _ = q.mark_failed(job_id, "backend is no longer configured");
+        })
+        .await;
         return;
     };
 
     match upload_and_verify(backend.as_ref(), &job, bandwidth_limit_kbps, progress).await {
         Ok((sha256, size_bytes, etag)) => {
-            if let Err(e) = queue.mark_synced(job.id, &sha256, size_bytes, etag.as_deref()) {
-                warn!(
-                    "sync: uploaded {} but failed to mark synced: {e}",
-                    job.clip_id
-                );
-            } else {
-                info!(
-                    clip_id = %job.clip_id,
-                    backend = %job.backend_id,
-                    remote = %job.remote_media_path,
-                    size_bytes,
-                    "sync: clip uploaded and verified"
-                );
+            let q = Arc::clone(queue);
+            let job_id = job.id;
+            let mark = tokio::task::spawn_blocking(move || {
+                q.mark_synced(job_id, &sha256, size_bytes, etag.as_deref())
+            })
+            .await;
+            match mark {
+                Ok(Ok(())) => {
+                    info!(
+                        clip_id = %job.clip_id,
+                        backend = %job.backend_id,
+                        remote = %job.remote_media_path,
+                        size_bytes,
+                        "sync: clip uploaded and verified"
+                    );
+                }
+                Ok(Err(e)) => {
+                    warn!(
+                        "sync: uploaded {} but failed to mark synced: {e}",
+                        job.clip_id
+                    );
+                }
+                Err(e) => {
+                    warn!(
+                        "sync: uploaded {} but failed to mark synced: {e}",
+                        job.clip_id
+                    );
+                }
             }
         }
         Err(err) if err.is_transient() => {
             let now = Timestamp::now().as_second();
             let msg = err.to_string();
-            match queue.mark_retry(job.id, &msg, now, base_backoff) {
-                Ok(next_at) => warn!(
+            let q = Arc::clone(queue);
+            let job_id = job.id;
+            let msg_clone = msg.clone();
+            let retry = tokio::task::spawn_blocking(move || {
+                q.mark_retry(job_id, &msg_clone, now, base_backoff)
+            })
+            .await;
+            match retry {
+                Ok(Ok(next_at)) => warn!(
                     clip_id = %job.clip_id,
                     backend = %job.backend_id,
                     next_at,
                     "sync: transient failure, scheduled retry: {msg}"
                 ),
+                Ok(Err(e)) => warn!("sync: failed to schedule retry for {}: {e}", job.clip_id),
                 Err(e) => warn!("sync: failed to schedule retry for {}: {e}", job.clip_id),
             }
         }
@@ -326,7 +376,12 @@ async fn execute_job_inner(
                 backend = %job.backend_id,
                 "sync: permanent failure: {msg}"
             );
-            let _ = queue.mark_failed(job.id, &msg);
+            let q = Arc::clone(queue);
+            let job_id = job.id;
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = q.mark_failed(job_id, &msg);
+            })
+            .await;
         }
     }
 }
@@ -337,10 +392,15 @@ async fn upload_and_verify(
     bandwidth_limit_kbps: Option<u32>,
     progress: Option<ProgressSink>,
 ) -> Result<(String, u64, Option<String>), StorageError> {
-    // 1. Compute local SHA-256 and exact byte length.
-    let (sha256, local_size) = sha256_file(&job.local_media_path).await?;
-
-    // 2. Upload the media file.
+    // 1. Read local byte length and stream the media file (computing SHA-256
+    //    in the same single pass when supported by the backend).
+    let local_size = tokio::fs::metadata(&job.local_media_path)
+        .await
+        .map_err(|source| StorageError::Io {
+            path: job.local_media_path.clone(),
+            source,
+        })?
+        .len();
     let content_type = if job.remote_media_path.ends_with(".png") {
         Some("image/png".to_owned())
     } else {
@@ -358,7 +418,7 @@ async fn upload_and_verify(
         )
         .await?;
 
-    // 3. Verify uploaded size matches local file.
+    // 2. Verify uploaded size matches local file.
     if stat.size != local_size {
         return Err(StorageError::Verification {
             path: job.remote_media_path.clone(),
@@ -369,11 +429,23 @@ async fn upload_and_verify(
         });
     }
 
-    // 4. Upload portable `.spool.json` sidecar with `sha256` populated.
-    let mut sidecar = Sidecar::read(&job.local_sidecar_path).map_err(|e| StorageError::Io {
-        path: job.local_sidecar_path.clone(),
-        source: std::io::Error::other(e.to_string()),
-    })?;
+    let sha256 = match stat.sha256 {
+        Some(hash) => hash,
+        None => sha256_file(&job.local_media_path).await?.0,
+    };
+
+    // 3. Upload portable `.spool.json` sidecar with `sha256` populated.
+    let sidecar_path = job.local_sidecar_path.clone();
+    let mut sidecar = tokio::task::spawn_blocking(move || Sidecar::read(&sidecar_path))
+        .await
+        .map_err(|e| StorageError::Io {
+            path: job.local_sidecar_path.clone(),
+            source: std::io::Error::other(e.to_string()),
+        })?
+        .map_err(|e| StorageError::Io {
+            path: job.local_sidecar_path.clone(),
+            source: std::io::Error::other(e.to_string()),
+        })?;
     sidecar.sha256 = Some(sha256.clone());
     let portable_json = sidecar
         .to_portable_json()

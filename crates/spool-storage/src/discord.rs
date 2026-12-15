@@ -137,16 +137,20 @@ pub async fn post_clip(
     clip: &Path,
     message: &str,
 ) -> Result<(), StorageError> {
-    let webhook = load_webhook(secrets.as_ref())?.ok_or_else(|| {
-        StorageError::Discord(
-            "no webhook yet: set one in Settings or with `spool discord webhook <url>`".into(),
-        )
-    })?;
+    let secrets_for_load = Arc::clone(secrets);
+    let webhook = tokio::task::spawn_blocking(move || load_webhook(secrets_for_load.as_ref()))
+        .await
+        .map_err(|e| StorageError::Discord(e.to_string()))??
+        .ok_or_else(|| {
+            StorageError::Discord(
+                "no webhook yet: set one in Settings or with `spool discord webhook <url>`".into(),
+            )
+        })?;
     let io = |source| StorageError::Io {
         path: clip.to_owned(),
         source,
     };
-    if std::fs::metadata(clip).map_err(io)?.len() <= ATTACHMENT_MAX_BYTES {
+    if tokio::fs::metadata(clip).await.map_err(io)?.len() <= ATTACHMENT_MAX_BYTES {
         return post(&webhook, message, Post::File(clip)).await;
     }
     let too_large = || {
@@ -156,11 +160,23 @@ pub async fn post_clip(
             clip.display()
         ))
     };
-    let sidecar =
-        existing_sidecar_path(&std::path::absolute(clip).map_err(io)?).ok_or_else(too_large)?;
-    let id = Sidecar::read(&sidecar)
-        .map_err(|e| StorageError::Discord(e.to_string()))?
-        .id;
+    let clip_owned = clip.to_owned();
+    let id = tokio::task::spawn_blocking(move || -> Result<Option<String>, StorageError> {
+        let abs = std::path::absolute(&clip_owned).map_err(|source| StorageError::Io {
+            path: clip_owned.clone(),
+            source,
+        })?;
+        let Some(sidecar) = existing_sidecar_path(&abs) else {
+            return Ok(None);
+        };
+        let id = Sidecar::read(&sidecar)
+            .map_err(|e| StorageError::Discord(e.to_string()))?
+            .id;
+        Ok(Some(id))
+    })
+    .await
+    .map_err(|e| StorageError::Discord(e.to_string()))??
+    .ok_or_else(too_large)?;
     let link = clip_share_link(config, queue, secrets, &id, None)
         .await?
         .ok_or_else(too_large)?;

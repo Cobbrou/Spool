@@ -838,11 +838,10 @@ fn sync_retry(clip_id: Option<String>) -> Result<usize, String> {
 async fn storage_test(backend: StorageBackendConfig) -> Result<usize, String> {
     let secrets: Arc<dyn SecretStore> = Arc::new(KeychainSecrets::default());
     let backend = build_backend(&backend, &secrets).map_err(|e| e.to_string())?;
-    let entries = backend
-        .list(backend.root())
+    backend
+        .probe(backend.root())
         .await
-        .map_err(|e| e.to_string())?;
-    Ok(entries.len())
+        .map_err(|e| e.to_string())
 }
 
 /// How long the browser has to bring an OAuth sign-in back.
