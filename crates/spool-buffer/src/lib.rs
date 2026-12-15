@@ -202,9 +202,7 @@ impl ReplayBuffer {
     /// Packets from the latest keyframe at or before `dts` (or from the
     /// oldest one if the buffer starts later), to align a track on another.
     pub fn since(&self, dts: i64) -> Vec<Packet> {
-        let after = self
-            .keyframes
-            .partition_point(|&i| self.slot(i).dts <= dts);
+        let after = self.keyframes.partition_point(|&i| self.slot(i).dts <= dts);
         let Some(&first) = self.keyframes.get(after.saturating_sub(1)) else {
             return Vec::new();
         };

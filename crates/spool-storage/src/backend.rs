@@ -568,14 +568,10 @@ impl StorageBackend for OpenDalBackend {
                     path: tmp_path.clone(),
                     source,
                 })?;
-            while let Some(chunk) = stream
-                .try_next()
-                .await
-                .map_err(|source| StorageError::Io {
-                    path: tmp_path.clone(),
-                    source,
-                })?
-            {
+            while let Some(chunk) = stream.try_next().await.map_err(|source| StorageError::Io {
+                path: tmp_path.clone(),
+                source,
+            })? {
                 file.write_all(&chunk)
                     .await
                     .map_err(|source| StorageError::Io {

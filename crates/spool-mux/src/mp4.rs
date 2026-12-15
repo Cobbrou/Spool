@@ -232,9 +232,7 @@ pub fn trim(
             })
             .collect();
         write_merged_tracks(path, &mut output, &stream_time_bases, &pre_tracks)?;
-        let mut last_video_end = pre[video]
-            .last()
-            .map_or(origin, |p| p.pts + p.duration);
+        let mut last_video_end = pre[video].last().map_or(origin, |p| p.pts + p.duration);
         drop(pre_tracks);
         drop(pre);
 
