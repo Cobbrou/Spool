@@ -248,3 +248,18 @@ clip-delete-confirm = Confirm delete?
 clip-deleted = Clip deleted
 clip-delete-error = Could not delete clip: { $error }
 
+# External storage & sync (Phase 3)
+field-sync-title = External storage & sync
+field-sync-summary = Queued: { $queued } · Uploading: { $uploading } · Synced: { $synced } · Failed: { $failed }
+field-sync-retry = Retry failed
+field-sync-retried = Re-queued { $count } failed upload(s)
+field-sync-pause-gaming = Pause uploads while a game is running
+field-sync-concurrency = Max concurrent uploads
+field-sync-bandwidth = Upload bandwidth limit (kb/s)
+field-sync-bandwidth-hint = Leave empty for unlimited upload speed.
+field-storage-backends = Configured external backends
+field-storage-backends-empty = No external storage backends configured yet. Add them in config.toml or via `spool storage`.
+field-storage-test = Test
+field-storage-test-ok = Connection OK ({ $count } remote objects)
+field-storage-test-error = Connection failed: { $error }
+

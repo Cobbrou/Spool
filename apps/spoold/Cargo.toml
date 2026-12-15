@@ -18,7 +18,9 @@ spool-ipc = { path = "../../crates/spool-ipc" }
 spool-library = { path = "../../crates/spool-library" }
 spool-pipeline = { path = "../../crates/spool-pipeline" }
 spool-platform = { path = "../../crates/spool-platform" }
+spool-storage = { path = "../../crates/spool-storage" }
 spool-update = { path = "../../crates/spool-update" }
+tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
 tracing = "0.1"
 tracing-appender = "0.2"
 tracing-subscriber = "0.3"

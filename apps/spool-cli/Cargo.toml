@@ -19,6 +19,8 @@ spool-core = { path = "../../crates/spool-core" }
 spool-ipc = { path = "../../crates/spool-ipc" }
 spool-library = { path = "../../crates/spool-library" }
 spool-platform = { path = "../../crates/spool-platform" }
+spool-storage = { path = "../../crates/spool-storage" }
+tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
 
 [lints]
 workspace = true

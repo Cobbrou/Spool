@@ -248,3 +248,18 @@ clip-delete-confirm = Confirmer ?
 clip-deleted = Clip supprimé
 clip-delete-error = Impossible de supprimer le clip : { $error }
 
+# Stockage externe et synchronisation (Phase 3)
+field-sync-title = Stockage externe et synchronisation
+field-sync-summary = En file : { $queued } · En cours : { $uploading } · Synchronisés : { $synced } · Échecs : { $failed }
+field-sync-retry = Réessayer les échecs
+field-sync-retried = { $count } envoi(s) remis en file
+field-sync-pause-gaming = Mettre en pause les envois pendant un jeu
+field-sync-concurrency = Envois simultanés max
+field-sync-bandwidth = Limite de bande passante (ko/s)
+field-sync-bandwidth-hint = Laissez vide pour une vitesse d'envoi illimitée.
+field-storage-backends = Backends externes configurés
+field-storage-backends-empty = Aucun backend de stockage externe configuré. Ajoutez-en dans config.toml ou via `spool storage`.
+field-storage-test = Tester
+field-storage-test-ok = Connexion OK ({ $count } objets distants)
+field-storage-test-error = Échec de connexion : { $error }
+

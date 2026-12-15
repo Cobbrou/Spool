@@ -26,6 +26,8 @@ spool-core = { path = "../../../crates/spool-core" }
 spool-games = { path = "../../../crates/spool-games" }
 spool-ipc = { path = "../../../crates/spool-ipc" }
 spool-library = { path = "../../../crates/spool-library" }
+spool-platform = { path = "../../../crates/spool-platform" }
+spool-storage = { path = "../../../crates/spool-storage" }
 spool-update = { path = "../../../crates/spool-update" }
 tauri = { version = "2", features = ["protocol-asset"] }
 tauri-plugin-updater = "2"
@@ -35,7 +37,6 @@ tauri-plugin-updater = "2"
 spool-audio = { path = "../../../crates/spool-audio" }
 spool-encode = { path = "../../../crates/spool-encode" }
 spool-mux = { path = "../../../crates/spool-mux" }
-spool-platform = { path = "../../../crates/spool-platform" }
 
 [lints.rust]
 unsafe_code = "forbid"

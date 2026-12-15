@@ -11,6 +11,7 @@
     InstallBlocker,
     ProbeReport,
     ProbedDisplay,
+    QueueSummary,
     ThemeMode,
     UpdateCheckResult,
   } from '../types';
@@ -52,6 +53,8 @@
   let audioDevices = $state<AudioDevices>({ outputs: [], inputs: [] });
   let detectedGames = $state<DetectedGame[]>([]);
   let detectedFilter = $state('');
+  let syncSummary = $state<QueueSummary | null>(null);
+  let testingBackend = $state<string | null>(null);
 
   const filteredDetectedGames = $derived.by(() => {
     const q = detectedFilter.trim().toLowerCase();
@@ -76,7 +79,34 @@
     } catch {
       // Non-fatal: keep Windows default option.
     }
+    try {
+      syncSummary = await invoke<QueueSummary>('sync_status');
+    } catch {
+      // Non-fatal: sync.db may not exist yet.
+    }
   });
+
+  async function retryFailedSync() {
+    try {
+      const count = await invoke<number>('sync_retry', { clipId: null });
+      onToast(t('field-sync-retried', { count }), 'success');
+      syncSummary = await invoke<QueueSummary>('sync_status');
+    } catch (e) {
+      onToast(String(e), 'error');
+    }
+  }
+
+  async function testBackend(backendId: string) {
+    testingBackend = backendId;
+    try {
+      const count = await invoke<number>('storage_test', { backendId });
+      onToast(t('field-storage-test-ok', { count }), 'success');
+    } catch (e) {
+      onToast(t('field-storage-test-error', { error: String(e) }), 'error');
+    } finally {
+      testingBackend = null;
+    }
+  }
 
   function blockerText(blocker: InstallBlocker): string {
     switch (blocker.kind) {
@@ -767,6 +797,94 @@
             <input type="checkbox" bind:checked={draft.retention.local.only_if_synced} />
             <span>{t('field-retention-synced')}</span>
           </label>
+
+          <hr class="divider" />
+
+          <div class="field-stack">
+            <span class="section-label">{t('field-sync-title')}</span>
+            {#if syncSummary}
+              <div class="field-row">
+                <p class="hint">
+                  {t('field-sync-summary', {
+                    queued: syncSummary.queued,
+                    uploading: syncSummary.uploading,
+                    synced: syncSummary.synced,
+                    failed: syncSummary.failed,
+                  })}
+                </p>
+                {#if syncSummary.failed > 0}
+                  <button class="btn-secondary" type="button" onclick={retryFailedSync}>
+                    {t('field-sync-retry')}
+                  </button>
+                {/if}
+              </div>
+            {/if}
+          </div>
+
+          <label class="toggle-row">
+            <input type="checkbox" bind:checked={draft.storage.sync.pause_while_gaming} />
+            <span>{t('field-sync-pause-gaming')}</span>
+          </label>
+
+          <div class="field-row">
+            <label for="sync-concurrency">{t('field-sync-concurrency')}</label>
+            <input
+              id="sync-concurrency"
+              class="input num-input"
+              type="number"
+              min="1"
+              max="8"
+              value={draft.storage.sync.max_concurrent_uploads}
+              oninput={(e) => {
+                if (!draft) return;
+                const v = Number(e.currentTarget.value);
+                draft.storage.sync.max_concurrent_uploads = Number.isFinite(v) && v >= 1 ? Math.round(v) : 1;
+              }}
+            />
+          </div>
+
+          <div class="field-row">
+            <div>
+              <label for="sync-bw">{t('field-sync-bandwidth')}</label>
+              <p class="hint">{t('field-sync-bandwidth-hint')}</p>
+            </div>
+            <input
+              id="sync-bw"
+              class="input num-input"
+              type="number"
+              min="100"
+              value={draft.storage.sync.bandwidth_limit_kbps ?? ''}
+              oninput={(e) => {
+                if (!draft) return;
+                const v = Number(e.currentTarget.value);
+                draft.storage.sync.bandwidth_limit_kbps = Number.isFinite(v) && v >= 1 ? Math.round(v) : null;
+              }}
+            />
+          </div>
+
+          <div class="field-stack">
+            <span class="section-label">{t('field-storage-backends')}</span>
+            {#if draft.storage.backends.length === 0}
+              <p class="hint">{t('field-storage-backends-empty')}</p>
+            {:else}
+              {#each draft.storage.backends as backend (backend.id)}
+                <div class="field-row">
+                  <label class="toggle-row">
+                    <input type="checkbox" bind:checked={backend.enabled} />
+                    <span>{backend.name} ({backend.type} · {backend.id})</span>
+                  </label>
+                  <button
+                    class="btn-secondary"
+                    type="button"
+                    disabled={testingBackend === backend.id}
+                    onclick={() => testBackend(backend.id)}
+                  >
+                    {t('field-storage-test')}
+                  </button>
+                </div>
+              {/each}
+            {/if}
+          </div>
         </div>
       {/if}
     </div>

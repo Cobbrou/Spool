@@ -1,0 +1,277 @@
+//! `spool sync`, `spool storage` and `spool share` subcommands (STO-02..STO-10,
+//! LIB-08, PRV-03, PRV-04, SHR-02).
+
+use std::sync::Arc;
+
+use anyhow::{Context, bail};
+use spool_core::config::{Config, StorageBackendConfig, StorageBackendKind};
+use spool_core::paths;
+use spool_platform::OsKeychain;
+use spool_storage::{
+    OAuthProvider, PendingAuth, S3Credentials, SecretStore, StorageBackend, StorageError,
+    SyncEngine, SyncQueue, SyncState, WebDavCredentials, build_backend, delete_credentials,
+    rebuild_from_remote, store_credentials,
+};
+use tokio::sync::watch;
+
+#[derive(Default)]
+struct KeychainSecrets(OsKeychain);
+
+impl SecretStore for KeychainSecrets {
+    fn get(&self, key: &str) -> Result<Option<String>, StorageError> {
+        self.0
+            .get(key)
+            .map_err(|e| StorageError::SecretStore(e.to_string()))
+    }
+
+    fn set(&self, key: &str, value: &str) -> Result<(), StorageError> {
+        self.0
+            .set(key, value)
+            .map_err(|e| StorageError::SecretStore(e.to_string()))
+    }
+
+    fn delete(&self, key: &str) -> Result<(), StorageError> {
+        self.0
+            .delete(key)
+            .map_err(|e| StorageError::SecretStore(e.to_string()))
+    }
+}
+
+fn load_config() -> anyhow::Result<Config> {
+    let path = paths::config_file().context("cannot find the configuration folder")?;
+    Ok(Config::load(&path)?)
+}
+
+fn open_queue() -> anyhow::Result<SyncQueue> {
+    let path = paths::sync_db().context("cannot find the local application data folder")?;
+    Ok(SyncQueue::open(&path)?)
+}
+
+fn find_backend<'a>(config: &'a Config, id: &str) -> anyhow::Result<&'a StorageBackendConfig> {
+    config
+        .storage
+        .backends
+        .iter()
+        .find(|b| b.id == id)
+        .with_context(|| format!("unknown storage backend `{id}` (check config.toml)"))
+}
+
+fn runtime() -> anyhow::Result<tokio::runtime::Runtime> {
+    Ok(tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?)
+}
+
+pub fn sync_status() -> anyhow::Result<()> {
+    let queue = open_queue()?;
+    let s = queue.summary()?;
+    println!(
+        "queued: {} | uploading: {} | synced: {} | failed: {} | remote_only: {}",
+        s.queued, s.uploading, s.synced, s.failed, s.remote_only
+    );
+    let failed = queue.list(Some(SyncState::Failed))?;
+    if !failed.is_empty() {
+        println!("\nFailed jobs:");
+        for job in failed {
+            println!(
+                "  {} -> {} ({})",
+                job.clip_id,
+                job.backend_id,
+                job.last_error.as_deref().unwrap_or("unknown error")
+            );
+        }
+    }
+    Ok(())
+}
+
+pub fn sync_retry(clip_id: Option<&str>) -> anyhow::Result<()> {
+    let queue = open_queue()?;
+    let n = queue.retry_failed(clip_id)?;
+    println!("re-queued {n} failed upload(s)");
+    Ok(())
+}
+
+pub fn sync_run() -> anyhow::Result<()> {
+    let config = load_config()?;
+    let queue = Arc::new(open_queue()?);
+    queue.recover_interrupted()?;
+
+    let secrets = KeychainSecrets::default();
+    let mut backends: Vec<Arc<dyn StorageBackend>> = Vec::new();
+    for cfg in &config.storage.backends {
+        if !cfg.enabled {
+            continue;
+        }
+        match build_backend(cfg, &secrets) {
+            Ok(b) => backends.push(b),
+            Err(e) => eprintln!("warning: skipping backend `{}`: {e}", cfg.id),
+        }
+    }
+
+    let (_tx, rx) = watch::channel(false);
+    let engine = SyncEngine::new(queue.clone(), backends, config.storage.sync, rx);
+    let rt = runtime()?;
+    let processed = rt.block_on(engine.drain_due())?;
+    let s = queue.summary()?;
+    println!(
+        "processed {processed} job(s) (queued: {}, synced: {}, failed: {})",
+        s.queued, s.synced, s.failed
+    );
+    Ok(())
+}
+
+pub fn sync_rebuild(backend_id: &str) -> anyhow::Result<()> {
+    let config = load_config()?;
+    let cfg = find_backend(&config, backend_id)?;
+    let secrets = KeychainSecrets::default();
+    let backend = build_backend(cfg, &secrets)?;
+    let rt = runtime()?;
+    let records = rt.block_on(rebuild_from_remote(backend.as_ref()))?;
+    println!(
+        "found {} remote clip(s) on `{}`:",
+        records.len(),
+        backend.id()
+    );
+    for rec in records {
+        println!(
+            "  {}  {}  {}",
+            rec.sidecar.id, rec.sidecar.game.name, rec.remote_media_path
+        );
+    }
+    Ok(())
+}
+
+pub fn storage_list() -> anyhow::Result<()> {
+    let config = load_config()?;
+    if config.storage.backends.is_empty() {
+        println!("no external storage backends configured in config.toml");
+        return Ok(());
+    }
+    for b in &config.storage.backends {
+        let kind = match &b.kind {
+            StorageBackendKind::S3 { .. } => "s3",
+            StorageBackendKind::WebDav { .. } => "webdav",
+            StorageBackendKind::GDrive { .. } => "gdrive",
+            StorageBackendKind::OneDrive { .. } => "onedrive",
+            StorageBackendKind::Dropbox { .. } => "dropbox",
+            StorageBackendKind::Sftp { .. } => "sftp",
+            StorageBackendKind::Local { .. } => "local",
+        };
+        let state = if b.enabled { "enabled" } else { "disabled" };
+        println!(
+            "{}  [{}]  {}  (root: {}, {})",
+            b.id, kind, b.name, b.root, state
+        );
+    }
+    Ok(())
+}
+
+pub fn storage_test(backend_id: &str) -> anyhow::Result<()> {
+    let config = load_config()?;
+    let cfg = find_backend(&config, backend_id)?;
+    let secrets = KeychainSecrets::default();
+    let backend = build_backend(cfg, &secrets)?;
+    let rt = runtime()?;
+    let entries = rt.block_on(backend.list(backend.root()))?;
+    println!(
+        "connection to `{}` OK ({} object(s) under `{}`)",
+        backend.id(),
+        entries.len(),
+        backend.root()
+    );
+    Ok(())
+}
+
+pub fn storage_set_s3(
+    backend_id: &str,
+    access_key_id: &str,
+    secret_access_key: &str,
+) -> anyhow::Result<()> {
+    let config = load_config()?;
+    let _ = find_backend(&config, backend_id)?;
+    let secrets = KeychainSecrets::default();
+    store_credentials(
+        &secrets,
+        backend_id,
+        &S3Credentials {
+            access_key_id: access_key_id.to_owned(),
+            secret_access_key: secret_access_key.to_owned(),
+        },
+    )?;
+    println!("stored S3 credentials for `{backend_id}` in the OS keychain");
+    Ok(())
+}
+
+pub fn storage_set_webdav(backend_id: &str, password: &str) -> anyhow::Result<()> {
+    let config = load_config()?;
+    let _ = find_backend(&config, backend_id)?;
+    let secrets = KeychainSecrets::default();
+    store_credentials(
+        &secrets,
+        backend_id,
+        &WebDavCredentials {
+            password: password.to_owned(),
+        },
+    )?;
+    println!("stored WebDAV password for `{backend_id}` in the OS keychain");
+    Ok(())
+}
+
+pub fn storage_login(backend_id: &str) -> anyhow::Result<()> {
+    let config = load_config()?;
+    let cfg = find_backend(&config, backend_id)?;
+    let (provider, client_id) = match &cfg.kind {
+        StorageBackendKind::GDrive { client_id } => (OAuthProvider::GDRIVE, client_id.as_deref()),
+        StorageBackendKind::OneDrive { client_id } => {
+            (OAuthProvider::ONEDRIVE, client_id.as_deref())
+        }
+        StorageBackendKind::Dropbox { client_id } => (OAuthProvider::DROPBOX, client_id.as_deref()),
+        _ => bail!("backend `{backend_id}` does not use OAuth sign-in"),
+    };
+    let client_id = client_id.with_context(|| {
+        format!(
+            "set `client_id` for `{backend_id}` in config.toml before signing in to {}",
+            provider.name
+        )
+    })?;
+
+    let secrets = KeychainSecrets::default();
+    let rt = runtime()?;
+    rt.block_on(async {
+        let pending = PendingAuth::start(provider, client_id).await?;
+        println!("Open this URL in your browser to authorize Spool:\n");
+        println!("  {}\n", pending.authorize_url);
+        println!("Waiting for browser callback...");
+        let _tokens = pending.finish(backend_id, &secrets).await?;
+        println!("signed in to `{backend_id}` (tokens saved in the OS keychain)");
+        Ok::<(), anyhow::Error>(())
+    })
+}
+
+pub fn storage_logout(backend_id: &str) -> anyhow::Result<()> {
+    let secrets = KeychainSecrets::default();
+    delete_credentials(&secrets, backend_id)?;
+    println!("removed credentials for `{backend_id}` from the OS keychain");
+    Ok(())
+}
+
+pub fn share_clip(clip_id: &str, backend_id: Option<&str>) -> anyhow::Result<()> {
+    let config = load_config()?;
+    let queue = open_queue()?;
+    let jobs = queue.list(Some(SyncState::Synced))?;
+    let job = jobs
+        .into_iter()
+        .find(|j| j.clip_id == clip_id && backend_id.is_none_or(|wanted| j.backend_id == wanted))
+        .with_context(|| format!("clip `{clip_id}` is not synced to any matching backend"))?;
+
+    let cfg = find_backend(&config, &job.backend_id)?;
+    let secrets = KeychainSecrets::default();
+    let backend = build_backend(cfg, &secrets)?;
+    let rt = runtime()?;
+    match rt.block_on(backend.share_link(&job.remote_media_path))? {
+        Some(url) => println!("{url}"),
+        None => bail!("backend `{}` does not support share links", job.backend_id),
+    }
+    Ok(())
+}

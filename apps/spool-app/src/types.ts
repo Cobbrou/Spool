@@ -47,6 +47,82 @@ export type CustomGame = {
   name: string;
 };
 
+export type SyncSettings = {
+  pause_while_gaming: boolean;
+  max_concurrent_uploads: number;
+  bandwidth_limit_kbps: number | null;
+};
+
+export type StorageBackendConfig =
+  | {
+      id: string;
+      name: string;
+      enabled: boolean;
+      root: string;
+      type: 's3';
+      endpoint?: string | null;
+      region?: string;
+      bucket: string;
+      public_url?: string | null;
+      presign_expiry_secs?: number | null;
+      force_path_style?: boolean;
+    }
+  | {
+      id: string;
+      name: string;
+      enabled: boolean;
+      root: string;
+      type: 'webdav';
+      endpoint: string;
+      username?: string | null;
+    }
+  | {
+      id: string;
+      name: string;
+      enabled: boolean;
+      root: string;
+      type: 'gdrive' | 'onedrive' | 'dropbox';
+      client_id?: string | null;
+    }
+  | {
+      id: string;
+      name: string;
+      enabled: boolean;
+      root: string;
+      type: 'sftp';
+      endpoint: string;
+      user: string;
+      key_path?: string | null;
+    }
+  | {
+      id: string;
+      name: string;
+      enabled: boolean;
+      root: string;
+      type: 'local';
+      path: string;
+    };
+
+export type SyncRule = {
+  name: string;
+  enabled: boolean;
+  when: {
+    favorite?: boolean | null;
+    game?: string | null;
+    tags?: string[];
+    kind?: string | null;
+  };
+  upload_to: string[];
+};
+
+export type QueueSummary = {
+  queued: number;
+  uploading: number;
+  synced: number;
+  failed: number;
+  remote_only: number;
+};
+
 export type Config = {
   hotkeys: {
     save_clip: string;
@@ -91,6 +167,9 @@ export type Config = {
   };
   storage: {
     folder: string | null;
+    sync: SyncSettings;
+    backends: StorageBackendConfig[];
+    rules: SyncRule[];
   };
   retention: {
     local: {

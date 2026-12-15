@@ -30,6 +30,8 @@ use spool_pipeline::{
 use spool_platform::{Action, HotkeyBindings, Notifier};
 use tracing::{Level, debug, error, info, warn};
 
+use crate::sync::SyncWorker;
+
 /// The game of what is saved while no game is played.
 const NO_GAME: &str = "Desktop";
 
@@ -458,7 +460,15 @@ fn control(
         }
     }
     let library = open_library(&base_folder);
-    retain(library.as_ref(), &base_config.retention.local);
+    let mut sync = SyncWorker::start(
+        &base_config,
+        games.as_ref().and_then(Detector::current).is_some(),
+    );
+    retain(
+        library.as_ref(),
+        &base_config.retention.local,
+        sync.as_ref(),
+    );
     // Rings the `thumbnails` thread; it stops once this is dropped.
     let (thumbnails, wake) = mpsc::sync_channel(1);
     let adapter = base_config.video.adapter;
@@ -485,6 +495,9 @@ fn control(
         let command = match command {
             Ok(command) => command,
             Err(RecvTimeoutError::Timeout) => {
+                if let Some(worker) = &sync {
+                    worker.set_in_game(games.as_ref().and_then(Detector::current).is_some());
+                }
                 if poll_game && recording.is_none() {
                     sync_pipeline(
                         &base_config,
@@ -511,6 +524,9 @@ fn control(
         };
         let (request, reply) = match command {
             Command::GameChanged => {
+                if let Some(worker) = &sync {
+                    worker.set_in_game(games.as_ref().and_then(Detector::current).is_some());
+                }
                 // Keep the pipeline untouched while a manual recording runs so
                 // it is never interrupted mid-recording.
                 if recording.is_none() && reacts_to_games {
@@ -555,7 +571,15 @@ fn control(
                 can_follow = can_follow_game(&base_config, games.is_some());
                 reacts_to_games =
                     only_while_gaming || !base_config.games.profiles.is_empty() || can_follow;
-                retain(library.as_ref(), &base_config.retention.local);
+                sync = SyncWorker::start(
+                    &base_config,
+                    games.as_ref().and_then(Detector::current).is_some(),
+                );
+                retain(
+                    library.as_ref(),
+                    &base_config.retention.local,
+                    sync.as_ref(),
+                );
                 if recording.is_none() {
                     if pause_changed && let Some(running) = pipeline.take() {
                         stop_pipeline(running);
@@ -612,11 +636,20 @@ fn control(
                             path.display(),
                             length.as_secs_f64()
                         );
-                        record(library.as_ref(), &path, at, |id| {
-                            clip_sidecar(id, &active.pipeline, at, length, game)
-                        });
+                        if let Some((sidecar, sidecar_path)) =
+                            record(library.as_ref(), &path, at, |id| {
+                                clip_sidecar(id, &active.pipeline, at, length, game)
+                            })
+                            && let Some(worker) = &sync
+                        {
+                            worker.enqueue_clip(&base_config, &sidecar, &path, &sidecar_path);
+                        }
                         notifier.clip_saved(&path, length);
-                        retain(library.as_ref(), &base_config.retention.local);
+                        retain(
+                            library.as_ref(),
+                            &base_config.retention.local,
+                            sync.as_ref(),
+                        );
                         // Full: a pass is already due, which sees this clip.
                         let _ = thumbnails.try_send(());
                         Response::ClipSaved {
@@ -646,11 +679,20 @@ fn control(
                             size.0,
                             size.1
                         );
-                        record(library.as_ref(), &path, at, |id| {
-                            screenshot_sidecar(id, at, size, game)
-                        });
+                        if let Some((sidecar, sidecar_path)) =
+                            record(library.as_ref(), &path, at, |id| {
+                                screenshot_sidecar(id, at, size, game)
+                            })
+                            && let Some(worker) = &sync
+                        {
+                            worker.enqueue_clip(&base_config, &sidecar, &path, &sidecar_path);
+                        }
                         notifier.screenshot_saved(&path);
-                        retain(library.as_ref(), &base_config.retention.local);
+                        retain(
+                            library.as_ref(),
+                            &base_config.retention.local,
+                            sync.as_ref(),
+                        );
                         Response::ScreenshotSaved { path }
                     }
                     Err(e) => {
@@ -713,11 +755,20 @@ fn control(
                             rec.path.display(),
                             length.as_secs_f64()
                         );
-                        record(library.as_ref(), &rec.path, rec.at, |id| {
-                            clip_sidecar(id, &active.pipeline, rec.at, length, rec.game)
-                        });
+                        if let Some((sidecar, sidecar_path)) =
+                            record(library.as_ref(), &rec.path, rec.at, |id| {
+                                clip_sidecar(id, &active.pipeline, rec.at, length, rec.game)
+                            })
+                            && let Some(worker) = &sync
+                        {
+                            worker.enqueue_clip(&base_config, &sidecar, &rec.path, &sidecar_path);
+                        }
                         notifier.recording_stopped(&rec.path, length);
-                        retain(library.as_ref(), &base_config.retention.local);
+                        retain(
+                            library.as_ref(),
+                            &base_config.retention.local,
+                            sync.as_ref(),
+                        );
                         let _ = thumbnails.try_send(());
                         Response::RecordingStopped {
                             path: rec.path,
@@ -1070,11 +1121,22 @@ fn open_library(folder: &Path) -> Option<Library> {
 }
 
 /// Applies `[retention.local]` (LIB-07): at start, then after each clip.
-fn retain(library: Option<&Library>, rules: &LocalRetention) {
-    if let Some(library) = library
-        && let Err(e) = library.apply_retention(rules, Timestamp::now())
-    {
-        warn!("retention: {e}");
+fn retain(library: Option<&Library>, rules: &LocalRetention, sync: Option<&SyncWorker>) {
+    let Some(library) = library else {
+        return;
+    };
+    let synced_ids = sync.map(SyncWorker::synced_clip_ids).unwrap_or_default();
+    match library.apply_retention_with_synced(rules, Timestamp::now(), &synced_ids) {
+        Ok(deleted) => {
+            if let Some(worker) = sync {
+                for clip in deleted {
+                    if synced_ids.contains(&clip.sidecar.id) {
+                        worker.mark_remote_only(&clip.sidecar.id);
+                    }
+                }
+            }
+        }
+        Err(e) => warn!("retention: {e}"),
     }
 }
 
@@ -1129,14 +1191,21 @@ fn record(
     file: &Path,
     at: Timestamp,
     sidecar: impl FnOnce(String) -> Sidecar,
-) {
+) -> Option<(Sidecar, PathBuf)> {
     let result = new_id(at).and_then(|id| {
         let sidecar = sidecar(id);
-        sidecar.write(file)?;
-        library.map_or(Ok(()), |library| library.add(file, &sidecar))
+        let sidecar_path = sidecar.write(file)?;
+        if let Some(library) = library {
+            library.add(file, &sidecar)?;
+        }
+        Ok((sidecar, sidecar_path))
     });
-    if let Err(e) = result {
-        warn!("{}: {e}", file.display());
+    match result {
+        Ok(written) => Some(written),
+        Err(e) => {
+            warn!("{}: {e}", file.display());
+            None
+        }
     }
 }
 

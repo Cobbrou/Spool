@@ -6,6 +6,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 #[cfg(target_os = "windows")]
+mod sync;
+#[cfg(target_os = "windows")]
 mod windows;
 
 use std::io::{self, Write};

@@ -4646,6 +4646,8 @@ dependencies = [
  "spool-library",
  "spool-mux",
  "spool-platform",
+ "spool-storage",
+ "tokio",
 ]
 
 [[package]]
@@ -4811,7 +4813,9 @@ dependencies = [
  "spool-library",
  "spool-pipeline",
  "spool-platform",
+ "spool-storage",
  "spool-update",
+ "tokio",
  "tracing",
  "tracing-appender",
  "tracing-subscriber",

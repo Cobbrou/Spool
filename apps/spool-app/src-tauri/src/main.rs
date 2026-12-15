@@ -22,6 +22,11 @@ use spool_core::config::Config;
 use spool_core::paths;
 use spool_ipc::{Client, IpcError, Request, Response, Status};
 use spool_library::{Clip, Library, Query, Sidecar, thumbnail_path, trim_clip};
+use spool_platform::OsKeychain;
+use spool_storage::{
+    QueueSummary, S3Credentials, SecretStore, StorageError, SyncQueue, SyncState,
+    WebDavCredentials, build_backend, delete_credentials, store_credentials,
+};
 use spool_update::{InstallBlocker, InstallContext, InstallSource, check_install_safety};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_updater::UpdaterExt;
@@ -363,7 +368,7 @@ fn check_update() -> Result<UpdateCheckResult, String> {
         active_game: daemon.as_ref().and_then(|d| d.status.game.as_deref()),
         recording: daemon.as_ref().is_some_and(|d| d.status.recording),
         saving_clip: false,
-        uploading: false,
+        uploading: is_upload_in_progress(),
         source: install_source,
     })
     .err();
@@ -392,7 +397,7 @@ async fn install_update(app: AppHandle) -> Result<(), String> {
         active_game: daemon.as_ref().and_then(|d| d.status.game.as_deref()),
         recording: daemon.as_ref().is_some_and(|d| d.status.recording),
         saving_clip: false,
-        uploading: false,
+        uploading: is_upload_in_progress(),
         source: install_source,
     })
     .map_err(|e| e.to_string())?;
@@ -726,6 +731,145 @@ fn ensure_daemon_running() {
     });
 }
 
+/// OS keychain adapter for `spool-storage` commands (PRV-03).
+#[derive(Default)]
+struct KeychainSecrets(OsKeychain);
+
+impl SecretStore for KeychainSecrets {
+    fn get(&self, key: &str) -> Result<Option<String>, StorageError> {
+        self.0
+            .get(key)
+            .map_err(|e| StorageError::SecretStore(e.to_string()))
+    }
+
+    fn set(&self, key: &str, value: &str) -> Result<(), StorageError> {
+        self.0
+            .set(key, value)
+            .map_err(|e| StorageError::SecretStore(e.to_string()))
+    }
+
+    fn delete(&self, key: &str) -> Result<(), StorageError> {
+        self.0
+            .delete(key)
+            .map_err(|e| StorageError::SecretStore(e.to_string()))
+    }
+}
+
+fn is_upload_in_progress() -> bool {
+    paths::sync_db()
+        .filter(|p| p.exists())
+        .and_then(|p| SyncQueue::open(&p).ok())
+        .and_then(|q| q.summary().ok())
+        .is_some_and(|s| s.uploading > 0)
+}
+
+/// Returns aggregate external-storage sync counters (STO-08).
+#[tauri::command(async)]
+fn sync_status() -> Result<QueueSummary, String> {
+    let Some(db) = paths::sync_db() else {
+        return Ok(QueueSummary::default());
+    };
+    if !db.exists() {
+        return Ok(QueueSummary::default());
+    }
+    let queue = SyncQueue::open(&db).map_err(|e| e.to_string())?;
+    queue.summary().map_err(|e| e.to_string())
+}
+
+/// Re-queues failed external-storage upload jobs (STO-08).
+#[tauri::command(async)]
+fn sync_retry(clip_id: Option<String>) -> Result<usize, String> {
+    let db = paths::sync_db().ok_or("cannot find the local application data folder")?;
+    let queue = SyncQueue::open(&db).map_err(|e| e.to_string())?;
+    queue
+        .retry_failed(clip_id.as_deref())
+        .map_err(|e| e.to_string())
+}
+
+/// Tests credentials and connectivity to a configured backend (STO-02).
+#[tauri::command]
+async fn storage_test(backend_id: String) -> Result<usize, String> {
+    let cfg_path = paths::config_file().ok_or("cannot find the configuration folder")?;
+    let config = Config::load(&cfg_path).map_err(|e| e.to_string())?;
+    let backend_cfg = config
+        .storage
+        .backends
+        .iter()
+        .find(|b| b.id == backend_id)
+        .ok_or_else(|| format!("unknown storage backend `{backend_id}`"))?;
+    let secrets = KeychainSecrets::default();
+    let backend = build_backend(backend_cfg, &secrets).map_err(|e| e.to_string())?;
+    let entries = backend
+        .list(backend.root())
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(entries.len())
+}
+
+/// Stores S3 access keys in the OS keychain (STO-04, PRV-03).
+#[tauri::command(async)]
+fn storage_set_s3(
+    backend_id: String,
+    access_key_id: String,
+    secret_access_key: String,
+) -> Result<(), String> {
+    let secrets = KeychainSecrets::default();
+    store_credentials(
+        &secrets,
+        &backend_id,
+        &S3Credentials {
+            access_key_id,
+            secret_access_key,
+        },
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// Stores a WebDAV password in the OS keychain (STO-05, PRV-03).
+#[tauri::command(async)]
+fn storage_set_webdav(backend_id: String, password: String) -> Result<(), String> {
+    let secrets = KeychainSecrets::default();
+    store_credentials(&secrets, &backend_id, &WebDavCredentials { password })
+        .map_err(|e| e.to_string())
+}
+
+/// Deletes stored credentials for a backend from the OS keychain (PRV-03).
+#[tauri::command(async)]
+fn storage_logout(backend_id: String) -> Result<(), String> {
+    let secrets = KeychainSecrets::default();
+    delete_credentials(&secrets, &backend_id).map_err(|e| e.to_string())
+}
+
+/// Generates a shareable URL for a synced clip (SHR-02).
+#[tauri::command]
+async fn storage_share_link(clip_id: String, backend_id: Option<String>) -> Result<String, String> {
+    let cfg_path = paths::config_file().ok_or("cannot find the configuration folder")?;
+    let config = Config::load(&cfg_path).map_err(|e| e.to_string())?;
+    let db = paths::sync_db().ok_or("cannot find the local application data folder")?;
+    let queue = SyncQueue::open(&db).map_err(|e| e.to_string())?;
+    let jobs = queue
+        .list(Some(SyncState::Synced))
+        .map_err(|e| e.to_string())?;
+    let job = jobs
+        .into_iter()
+        .find(|j| j.clip_id == clip_id && backend_id.as_deref().is_none_or(|w| j.backend_id == w))
+        .ok_or_else(|| format!("clip `{clip_id}` is not synced to any matching backend"))?;
+    let backend_cfg = config
+        .storage
+        .backends
+        .iter()
+        .find(|b| b.id == job.backend_id)
+        .ok_or_else(|| format!("unknown storage backend `{}`", job.backend_id))?;
+    let secrets = KeychainSecrets::default();
+    let backend = build_backend(backend_cfg, &secrets).map_err(|e| e.to_string())?;
+    backend
+        .share_link(&job.remote_media_path)
+        .await
+        .map_err(|e| e.to_string())?
+        .map(|u| u.to_string())
+        .ok_or_else(|| format!("backend `{}` does not support share links", job.backend_id))
+}
+
 fn main() {
     #[cfg(target_os = "windows")]
     if let Some(crashes) = paths::crashes_dir() {
@@ -772,7 +916,14 @@ fn main() {
             game_artwork,
             detected_games,
             list_audio_devices,
-            open_crashes_folder
+            open_crashes_folder,
+            sync_status,
+            sync_retry,
+            storage_test,
+            storage_set_s3,
+            storage_set_webdav,
+            storage_logout,
+            storage_share_link
         ])
         .run(tauri::generate_context!());
     if let Err(e) = result {

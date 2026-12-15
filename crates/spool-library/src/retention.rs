@@ -4,6 +4,7 @@
 //! a clip without a verified remote copy is never deleted
 //! (`docs/storage.md` §5).
 
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 
@@ -26,6 +27,18 @@ impl Library {
         rules: &LocalRetention,
         now: Timestamp,
     ) -> Result<Vec<Clip>, LibraryError> {
+        self.apply_retention_with_synced(rules, now, &HashSet::new())
+    }
+
+    /// Like [`Self::apply_retention`], but uses `synced_ids` (clip IDs with a
+    /// verified remote copy in external storage) to honor `rules.only_if_synced`
+    /// (`LIB-07`, `STO-08`).
+    pub fn apply_retention_with_synced(
+        &self,
+        rules: &LocalRetention,
+        now: Timestamp,
+        synced_ids: &HashSet<String>,
+    ) -> Result<Vec<Clip>, LibraryError> {
         if rules.delete_after_days.is_none() && rules.max_size_gb.is_none() {
             return Ok(Vec::new());
         }
@@ -39,15 +52,26 @@ impl Library {
             .map(|clip| fs::metadata(&clip.path).map_or(0, |m| m.len()))
             .collect();
         let (due, left) = due(&clips, &sizes, rules, now);
-        if rules.only_if_synced {
-            // ponytail: no clip has a remote copy before phase 3 storage;
-            // check its verified copy here then.
-            if !due.is_empty() {
-                info!(
-                    "retention: {} clips kept, they exist only on this PC (retention.local.only_if_synced)",
-                    due.len()
-                );
+        let (to_delete, kept_unsynced): (Vec<usize>, usize) = if rules.only_if_synced {
+            let mut eligible = Vec::new();
+            let mut skipped = 0usize;
+            for i in due {
+                if synced_ids.contains(&clips[i].sidecar.id) {
+                    eligible.push(i);
+                } else {
+                    skipped += 1;
+                }
             }
+            (eligible, skipped)
+        } else {
+            (due, 0)
+        };
+        if kept_unsynced > 0 {
+            info!(
+                "retention: {kept_unsynced} clips kept, they exist only on this PC (retention.local.only_if_synced)"
+            );
+        }
+        if to_delete.is_empty() {
             return Ok(Vec::new());
         }
         if let Some(max) = max_bytes(rules)
@@ -60,7 +84,7 @@ impl Library {
             );
         }
         let mut deleted = Vec::new();
-        for i in due {
+        for i in to_delete {
             let clip = &clips[i];
             match delete(clip).and_then(|()| self.remove(&clip.sidecar.id)) {
                 Ok(()) => {

@@ -2,6 +2,8 @@
 //! `spoold` and prints its answer, or organizes a clip of the library
 //! itself (LIB-06, EDT-01, SHR-01).
 
+mod storage;
+
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -56,6 +58,12 @@ Commands:
             the keyframe at or before <start>, up to 1 s earlier
   update check
             Ask GitHub whether a newer Spool is out
+  sync status | retry [<clip-id>] | run | rebuild <backend-id>
+            Inspect, retry, run or rebuild external storage sync
+  storage list | test <id> | login <id> | logout <id> | set-s3 <id> <key> <secret> | set-webdav <id> <password>
+            Manage external storage backends and OS keychain credentials
+  share <clip-id> [<backend-id>]
+            Generate a shareable link for a synced clip
   probe     Probe local GPUs and encoders and suggest capture settings
   help      Show this help
   version   Show the versions of spool and spoold";
@@ -87,6 +95,23 @@ fn run(args: &[&str]) -> anyhow::Result<()> {
         ["logs"] => return logs(),
         ["crashes"] => return crashes(),
         ["probe"] => return probe(),
+        ["sync", "status"] => return storage::sync_status(),
+        ["sync", "retry"] => return storage::sync_retry(None),
+        ["sync", "retry", clip_id] => return storage::sync_retry(Some(clip_id)),
+        ["sync", "run"] => return storage::sync_run(),
+        ["sync", "rebuild", backend_id] => return storage::sync_rebuild(backend_id),
+        ["storage", "list"] => return storage::storage_list(),
+        ["storage", "test", backend_id] => return storage::storage_test(backend_id),
+        ["storage", "login", backend_id] => return storage::storage_login(backend_id),
+        ["storage", "logout", backend_id] => return storage::storage_logout(backend_id),
+        ["storage", "set-s3", backend_id, key, secret] => {
+            return storage::storage_set_s3(backend_id, key, secret);
+        }
+        ["storage", "set-webdav", backend_id, password] => {
+            return storage::storage_set_webdav(backend_id, password);
+        }
+        ["share", clip_id] => return storage::share_clip(clip_id, None),
+        ["share", clip_id, backend_id] => return storage::share_clip(clip_id, Some(backend_id)),
         ["copy", clip] => return copy(clip),
         ["list", options @ ..] => return list(options),
         ["favorite", clip] => return edit(clip, |s| s.favorite = true),
