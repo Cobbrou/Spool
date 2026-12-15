@@ -137,6 +137,16 @@ export type QueueSummary = {
   remote_only: number;
 };
 
+export type SyncState = 'queued' | 'uploading' | 'synced' | 'failed' | 'remote_only';
+
+export type ClipDestinationStatus = {
+  backend_id: string;
+  backend_name: string;
+  status: SyncState;
+  last_error: string | null;
+  encrypted: boolean;
+};
+
 export type Config = {
   hotkeys: {
     save_clip: string;

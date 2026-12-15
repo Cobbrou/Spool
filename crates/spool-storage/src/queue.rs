@@ -423,6 +423,81 @@ impl SyncQueue {
         Ok(job)
     }
 
+    /// Returns all `Synced` jobs for `clip_id`, ordered by insertion (`id ASC`).
+    pub fn find_all_synced_for_clip(&self, clip_id: &str) -> Result<Vec<SyncJob>, StorageError> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, clip_id, backend_id,
+                    local_media_path, local_sidecar_path, local_thumbnail_path,
+                    remote_media_path, remote_sidecar_path, remote_thumbnail_path,
+                    status, attempts, next_attempt_at, last_error,
+                    sha256, size_bytes, etag, created_at, updated_at, synced_at
+             FROM sync_jobs
+             WHERE clip_id = ?1 AND status = 'synced'
+             ORDER BY id ASC",
+        )?;
+        let rows = stmt.query_map(params![clip_id], row_to_job)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// Lists all sync jobs for `clip_id` across every destination, ordered by `backend_id ASC`.
+    pub fn list_for_clip(&self, clip_id: &str) -> Result<Vec<SyncJob>, StorageError> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, clip_id, backend_id,
+                    local_media_path, local_sidecar_path, local_thumbnail_path,
+                    remote_media_path, remote_sidecar_path, remote_thumbnail_path,
+                    status, attempts, next_attempt_at, last_error,
+                    sha256, size_bytes, etag, created_at, updated_at, synced_at
+             FROM sync_jobs
+             WHERE clip_id = ?1
+             ORDER BY backend_id ASC, id ASC",
+        )?;
+        let rows = stmt.query_map(params![clip_id], row_to_job)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// Returns aggregate counts by status grouped per backend (`backend_id ASC`).
+    pub fn summary_by_backend(&self) -> Result<Vec<(String, QueueSummary)>, StorageError> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT backend_id, status, COUNT(*)
+             FROM sync_jobs
+             GROUP BY backend_id, status
+             ORDER BY backend_id ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })?;
+        let mut by_backend: std::collections::BTreeMap<String, QueueSummary> =
+            std::collections::BTreeMap::new();
+        for row in rows {
+            let (backend_id, status, count) = row?;
+            let count = u64::try_from(count).unwrap_or(0);
+            let entry = by_backend.entry(backend_id).or_default();
+            match SyncState::parse(&status) {
+                SyncState::Queued => entry.queued = count,
+                SyncState::Uploading => entry.uploading = count,
+                SyncState::Synced => entry.synced = count,
+                SyncState::Failed => entry.failed = count,
+                SyncState::RemoteOnly => entry.remote_only = count,
+            }
+        }
+        Ok(by_backend.into_iter().collect())
+    }
+
     /// Lists all jobs, optionally filtered by state.
     pub fn list(&self, state: Option<SyncState>) -> Result<Vec<SyncJob>, StorageError> {
         let conn = self.lock()?;

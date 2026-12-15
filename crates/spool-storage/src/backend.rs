@@ -417,9 +417,10 @@ pub fn build_backend(
     }
 }
 
-/// The share link (SHR-02) of the clip `clip_id` from the backend that
-/// holds a verified copy of it, `backend_id` or the first one; `None` when
-/// none does.
+/// The share link (SHR-02, STO-12) of the clip `clip_id` from a backend that
+/// holds a verified copy of it: `backend_id` when given, or the first synced
+/// destination that supports share links (skipping encrypted or SFTP/local
+/// backups); `None` when the clip is not synced to any matching backend.
 pub async fn clip_share_link(
     config: &Config,
     queue: &SyncQueue,
@@ -427,26 +428,69 @@ pub async fn clip_share_link(
     clip_id: &str,
     backend_id: Option<&str>,
 ) -> Result<Option<Url>, StorageError> {
-    let Some(job) = queue.find_synced_for_clip(clip_id, backend_id)? else {
-        return Ok(None);
+    let jobs = match backend_id {
+        Some(id) => match queue.find_synced_for_clip(clip_id, Some(id))? {
+            Some(job) => vec![job],
+            None => return Ok(None),
+        },
+        None => {
+            let mut all = queue.find_all_synced_for_clip(clip_id)?;
+            if all.is_empty() {
+                return Ok(None);
+            }
+            // Prefer backends in config.toml order so the user's primary
+            // backend is tried first when multiple destinations hold the clip.
+            all.sort_by_key(|job| {
+                config
+                    .storage
+                    .backends
+                    .iter()
+                    .position(|b| b.id == job.backend_id)
+                    .unwrap_or(usize::MAX)
+            });
+            all
+        }
     };
-    let backend_config = config
-        .storage
-        .backends
-        .iter()
-        .find(|b| b.id == job.backend_id)
-        .ok_or_else(|| StorageError::Config {
-            backend: job.backend_id.clone(),
-            message: "no longer in config.toml".into(),
-        })?;
-    let backend = build_backend(backend_config, secrets)?;
-    match backend.share_link(&job.remote_media_path).await? {
-        Some(url) => Ok(Some(url)),
-        None => Err(StorageError::Unsupported {
-            backend: job.backend_id,
-            operation: "share links".into(),
-        }),
+
+    let mut last_err: Option<StorageError> = None;
+    for job in jobs {
+        let Some(backend_config) = config
+            .storage
+            .backends
+            .iter()
+            .find(|b| b.id == job.backend_id)
+        else {
+            last_err = Some(StorageError::Config {
+                backend: job.backend_id,
+                message: "no longer in config.toml".into(),
+            });
+            continue;
+        };
+        let backend = match build_backend(backend_config, secrets) {
+            Ok(b) => b,
+            Err(e) => {
+                last_err = Some(e);
+                continue;
+            }
+        };
+        match backend.share_link(&job.remote_media_path).await {
+            Ok(Some(url)) => return Ok(Some(url)),
+            Ok(None) => {
+                last_err = Some(StorageError::Unsupported {
+                    backend: job.backend_id,
+                    operation: "share links".into(),
+                });
+            }
+            Err(e) => {
+                last_err = Some(e);
+            }
+        }
     }
+
+    Err(last_err.unwrap_or_else(|| StorageError::Unsupported {
+        backend: backend_id.unwrap_or("unknown").to_owned(),
+        operation: "share links".into(),
+    }))
 }
 
 #[async_trait]

@@ -69,6 +69,7 @@ fn runtime() -> anyhow::Result<tokio::runtime::Runtime> {
 pub fn sync_status(json: bool) -> anyhow::Result<()> {
     let queue = open_queue()?;
     let s = queue.summary()?;
+    let by_backend = queue.summary_by_backend()?;
     if json {
         let failed: Vec<_> = queue
             .list(Some(SyncState::Failed))?
@@ -81,7 +82,15 @@ pub fn sync_status(json: bool) -> anyhow::Result<()> {
                 })
             })
             .collect();
-        let report = serde_json::json!({ "summary": s, "failed": failed });
+        let per_backend: serde_json::Map<String, serde_json::Value> = by_backend
+            .into_iter()
+            .map(|(id, summary)| (id, serde_json::to_value(summary).unwrap_or_default()))
+            .collect();
+        let report = serde_json::json!({
+            "summary": s,
+            "by_backend": per_backend,
+            "failed": failed,
+        });
         println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(());
     }
@@ -89,6 +98,15 @@ pub fn sync_status(json: bool) -> anyhow::Result<()> {
         "queued: {} | uploading: {} | synced: {} | failed: {} | remote_only: {}",
         s.queued, s.uploading, s.synced, s.failed, s.remote_only
     );
+    if by_backend.len() > 1 {
+        println!("\nBy backend:");
+        for (backend_id, b) in &by_backend {
+            println!(
+                "  {backend_id}: queued {} | uploading {} | synced {} | failed {} | remote_only {}",
+                b.queued, b.uploading, b.synced, b.failed, b.remote_only
+            );
+        }
+    }
     let failed = queue.list(Some(SyncState::Failed))?;
     if !failed.is_empty() {
         println!("\nFailed jobs:");

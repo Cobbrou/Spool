@@ -1026,7 +1026,41 @@ fn storage_encryption_import(key: String) -> Result<String, String> {
     Ok(public_key(&identity))
 }
 
-/// Generates a shareable URL for a synced clip (SHR-02).
+/// Per-destination sync status for a single clip (STO-12).
+#[derive(Serialize)]
+struct ClipDestinationStatus {
+    backend_id: String,
+    backend_name: String,
+    status: spool_storage::SyncState,
+    last_error: Option<String>,
+    encrypted: bool,
+}
+
+/// Returns the sync status of `clip_id` across every configured destination (STO-12).
+#[tauri::command(async)]
+fn storage_clip_sync_status(clip_id: String) -> Result<Vec<ClipDestinationStatus>, String> {
+    let (config, queue) = config_and_queue()?;
+    let jobs = queue.list_for_clip(&clip_id).map_err(|e| e.to_string())?;
+    Ok(jobs
+        .into_iter()
+        .map(|job| {
+            let cfg = config
+                .storage
+                .backends
+                .iter()
+                .find(|b| b.id == job.backend_id);
+            ClipDestinationStatus {
+                backend_name: cfg.map_or_else(|| job.backend_id.clone(), |b| b.name.clone()),
+                encrypted: cfg.is_some_and(|b| b.encrypt),
+                backend_id: job.backend_id,
+                status: job.status,
+                last_error: job.last_error,
+            }
+        })
+        .collect())
+}
+
+/// Generates a shareable URL for a synced clip (SHR-02, STO-12).
 #[tauri::command]
 async fn storage_share_link(clip_id: String, backend_id: Option<String>) -> Result<String, String> {
     let (config, queue) = tauri::async_runtime::spawn_blocking(config_and_queue)
@@ -1149,6 +1183,7 @@ fn main() {
             storage_encryption_generate,
             storage_encryption_export,
             storage_encryption_import,
+            storage_clip_sync_status,
             storage_share_link,
             discord_webhook_set,
             discord_save_webhook,

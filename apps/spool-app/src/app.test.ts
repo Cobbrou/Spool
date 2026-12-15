@@ -4,7 +4,7 @@ import { expect, test } from 'vitest';
 import { clock } from './format';
 import { countGames, countTags, filterAndSort } from './lib/filter';
 import { formatHotkeyEvent } from './lib/hotkey';
-import { backendId, uploadOf, withoutBackend, withUpload } from './lib/storage';
+import { backendId, customRuleIndices, uploadOf, withoutBackend, withUpload } from './lib/storage';
 import { typeahead } from './lib/typeahead';
 import type { Item, SyncRule } from './types';
 
@@ -228,6 +228,10 @@ test('the upload menu edits its own rules and leaves the others alone', () => {
 
   const shared: SyncRule = { name: 'both', enabled: true, when: {}, upload_to: ['r2', 'gdrive'] };
   expect(withoutBackend([custom, shared], 'r2')).toEqual([{ ...shared, upload_to: ['gdrive'] }]);
+  expect(customRuleIndices([custom, shared], ['r2', 'gdrive'])).toEqual([0, 1]);
+
+  const simpleSingle: SyncRule = { name: 'R2', enabled: true, when: { favorite: true }, upload_to: ['r2'] };
+  expect(customRuleIndices([simpleSingle, shared, custom], ['r2', 'gdrive'])).toEqual([1, 2]);
 });
 
 test('backend IDs are slugs, unique among the others', () => {

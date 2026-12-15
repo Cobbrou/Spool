@@ -24,7 +24,7 @@ Spool follows a **"Bring Your Own Storage"** model: clips go wherever the user d
 
 The implementation builds on **Apache OpenDAL**, which covers most of these services behind a single API (see [ADR-0005](./adr/0005-opendal-storage.md)). Features outside the abstraction (share links, quota) are implemented per backend.
 
-The window's **Settings → Storage** adds a backend (its secrets go straight to the OS keychain, OAuth backends sign in through the browser), tests it, removes it, and sets what uploads to it: every new clip, favorites only, or nothing. It writes the same `[[storage.backends]]` and `[[storage.rules]]` as `config.toml`, and leaves alone the rules it does not offer (per game, per tag, several destinations). `spool storage` does the same from a terminal.
+The window's **Settings → Storage** adds a backend (its secrets go straight to the OS keychain, OAuth backends sign in through the browser), tests it, removes it, sets a per-backend quick upload mode (every new clip, favorites only, or nothing), and manages multi-destination and conditional sync rules (by game, tags, item kind, or favorites, targeting one or more backends). It writes the same `[[storage.backends]]` and `[[storage.rules]]` as `config.toml`. `spool storage` and `spool sync` do the same from a terminal.
 
 ### 2.1 Google Drive in detail
 

@@ -583,3 +583,192 @@ async fn encrypted_backend_syncs_rebuilds_downloads_and_refuses_share_links() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn multiple_destinations_upload_independently_and_report_per_backend() {
+    use spool_core::config::{
+        Config, StorageBackendConfig, StorageBackendKind, SyncRule, SyncRuleCondition,
+    };
+
+    let tmp = TempDir::new().unwrap();
+    let nas_dir = tmp.path().join("nas");
+    let cloud_dir = tmp.path().join("cloud");
+    std::fs::create_dir_all(&nas_dir).unwrap();
+    std::fs::create_dir_all(&cloud_dir).unwrap();
+
+    let nas: Arc<dyn StorageBackend> =
+        Arc::new(OpenDalBackend::local_fs("nas", "Spool", &nas_dir).unwrap());
+    // Fail `cloud` permanently during the first drain to prove `nas` succeeds
+    // independently, then clear the error and retry.
+    let cloud_flaky = Arc::new(FlakyBackend::new("cloud", "Spool"));
+    cloud_flaky.fail_permanent.store(true, Ordering::Relaxed);
+    let cloud: Arc<dyn StorageBackend> = cloud_flaky.clone();
+
+    let mut config = Config::default();
+    config.storage.backends = vec![
+        StorageBackendConfig {
+            id: "nas".into(),
+            name: "Local NAS".into(),
+            enabled: true,
+            root: "Spool".into(),
+            encrypt: false,
+            kind: StorageBackendKind::Local {
+                path: nas_dir.clone(),
+            },
+        },
+        StorageBackendConfig {
+            id: "cloud".into(),
+            name: "Cloud Mirror".into(),
+            enabled: true,
+            root: "Spool".into(),
+            encrypt: false,
+            kind: StorageBackendKind::Local {
+                path: cloud_dir.clone(),
+            },
+        },
+    ];
+    config.storage.rules = vec![SyncRule {
+        name: "Mirror everything".into(),
+        enabled: true,
+        when: SyncRuleCondition::default(),
+        upload_to: vec!["nas".into(), "cloud".into()],
+    }];
+
+    let queue = Arc::new(SyncQueue::open(&tmp.path().join("sync.db")).unwrap());
+    let (_tx, in_game) = watch::channel(false);
+    let engine = SyncEngine::new(
+        queue.clone(),
+        [Arc::clone(&nas), Arc::clone(&cloud)],
+        SyncSettings::default(),
+        in_game,
+    )
+    .with_base_backoff(Duration::from_secs(0));
+
+    let (media, sidecar_path, sidecar) =
+        make_clip(tmp.path(), "multi-1", "Counter-Strike 2", b"multi-dest");
+    let enqueued = engine
+        .enqueue_matching(&config, &sidecar, &media, &sidecar_path, None)
+        .unwrap();
+    assert_eq!(enqueued, 2);
+
+    // First drain: `nas` succeeds while `cloud` fails independently.
+    engine.drain_due().await.unwrap();
+    let jobs = queue.list_for_clip(&sidecar.id).unwrap();
+    assert_eq!(jobs.len(), 2);
+    assert_eq!(jobs[0].backend_id, "cloud");
+    assert_eq!(jobs[0].status, SyncState::Failed);
+    assert_eq!(jobs[1].backend_id, "nas");
+    assert_eq!(jobs[1].status, SyncState::Synced);
+    assert!(queue.is_synced(&sidecar.id).unwrap());
+
+    let per_backend = queue.summary_by_backend().unwrap();
+    assert_eq!(per_backend.len(), 2);
+    assert_eq!(per_backend[0].0, "cloud");
+    assert_eq!(per_backend[0].1.failed, 1);
+    assert_eq!(per_backend[1].0, "nas");
+    assert_eq!(per_backend[1].1.synced, 1);
+
+    // Recover `cloud`, retry failed jobs, and drain until synced.
+    cloud_flaky.fail_permanent.store(false, Ordering::Relaxed);
+    assert_eq!(queue.retry_failed(Some(&sidecar.id)).unwrap(), 1);
+    engine.drain_due().await.unwrap();
+    let synced = queue.find_all_synced_for_clip(&sidecar.id).unwrap();
+    assert_eq!(synced.len(), 2);
+
+    let nas_files = nas.list("Spool").await.unwrap();
+    let cloud_files = cloud.list("Spool").await.unwrap();
+    assert_eq!(nas_files.len(), 2);
+    assert_eq!(cloud_files.len(), 2);
+}
+
+#[tokio::test]
+async fn clip_share_link_skips_unsupported_destination_for_shareable_one() {
+    use spool_core::config::{Config, StorageBackendConfig, StorageBackendKind};
+    use spool_storage::{
+        EnqueueRequest, S3Credentials, SecretStore, clip_share_link, generate_identity,
+        store_credentials, store_identity,
+    };
+
+    let tmp = TempDir::new().unwrap();
+    let nas_dir = tmp.path().join("nas");
+    std::fs::create_dir_all(&nas_dir).unwrap();
+
+    let secrets: Arc<dyn SecretStore> = Arc::new(MemorySecretStore::new());
+    store_identity(secrets.as_ref(), &generate_identity()).unwrap();
+    store_credentials(
+        secrets.as_ref(),
+        "r2-share",
+        &S3Credentials {
+            access_key_id: "ak".into(),
+            secret_access_key: "sk".into(),
+        },
+    )
+    .unwrap();
+
+    let mut config = Config::default();
+    config.storage.backends = vec![
+        StorageBackendConfig {
+            id: "nas-backup".into(),
+            name: "Encrypted NAS".into(),
+            enabled: true,
+            root: "Spool".into(),
+            encrypt: true,
+            kind: StorageBackendKind::Local { path: nas_dir },
+        },
+        StorageBackendConfig {
+            id: "r2-share".into(),
+            name: "Public R2".into(),
+            enabled: true,
+            root: "Spool".into(),
+            encrypt: false,
+            kind: StorageBackendKind::S3 {
+                endpoint: Some("https://r2.example.invalid".into()),
+                region: "auto".into(),
+                bucket: "clips".into(),
+                public_url: Some("https://cdn.example.com".into()),
+                presign_expiry_secs: None,
+                force_path_style: false,
+            },
+        },
+    ];
+
+    let queue = SyncQueue::in_memory().unwrap();
+    for backend_id in ["nas-backup", "r2-share"] {
+        queue
+            .enqueue(&EnqueueRequest {
+                clip_id: "clip-share-1".into(),
+                backend_id: backend_id.into(),
+                local_media_path: tmp.path().join("clip.mp4"),
+                local_sidecar_path: tmp.path().join("clip.spool.json"),
+                local_thumbnail_path: None,
+                remote_media_path: "Spool/Game/2026-12/clip.mp4".into(),
+                remote_sidecar_path: "Spool/Game/2026-12/clip.spool.json".into(),
+                remote_thumbnail_path: None,
+            })
+            .unwrap();
+        let job = queue.claim_next(i64::MAX).unwrap().unwrap();
+        queue.mark_synced(job.id, "deadbeef", 1234, None).unwrap();
+    }
+
+    // Auto-select skips encrypted `nas-backup` and returns `r2-share`'s link.
+    let url = clip_share_link(&config, &queue, &secrets, "clip-share-1", None)
+        .await
+        .unwrap()
+        .expect("should resolve share link from r2-share");
+    assert_eq!(
+        url.as_str(),
+        "https://cdn.example.com/Spool/Game/2026-12/clip.mp4"
+    );
+
+    // Explicitly requesting the encrypted destination still reports Unsupported.
+    let err = clip_share_link(
+        &config,
+        &queue,
+        &secrets,
+        "clip-share-1",
+        Some("nas-backup"),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, StorageError::Unsupported { .. }));
+}

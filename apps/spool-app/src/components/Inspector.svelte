@@ -4,6 +4,7 @@
   import Copy from '@lucide/svelte/icons/copy';
   import FolderOpen from '@lucide/svelte/icons/folder-open';
   import Link2 from '@lucide/svelte/icons/link-2';
+  import Lock from '@lucide/svelte/icons/lock';
   import PanelRightClose from '@lucide/svelte/icons/panel-right-close';
   import Play from '@lucide/svelte/icons/play';
   import Star from '@lucide/svelte/icons/star';
@@ -14,7 +15,7 @@
   import { currentLang, t } from '../i18n.svelte';
   import { copyItem, openItemFolder } from '../lib/actions';
   import { formatBytes } from '../lib/library';
-  import type { Item } from '../types';
+  import type { ClipDestinationStatus, Item } from '../types';
   import TagInput from './TagInput.svelte';
 
   let {
@@ -42,17 +43,31 @@
   let deleting = $state(false);
   let sharingLink = $state(false);
   let mediaError = $state(false);
+  let destinations = $state<ClipDestinationStatus[]>([]);
   let deleteTimer: ReturnType<typeof setTimeout> | null = null;
 
   // A pending delete confirmation never carries over to another item.
   $effect(() => {
-    void item?.id;
+    const id = item?.id;
     confirmDelete = false;
     mediaError = false;
+    destinations = [];
     if (deleteTimer) {
       clearTimeout(deleteTimer);
       deleteTimer = null;
     }
+    if (!id) return;
+    let cancelled = false;
+    invoke<ClipDestinationStatus[]>('storage_clip_sync_status', { clipId: id })
+      .then((list) => {
+        if (!cancelled) destinations = list;
+      })
+      .catch(() => {
+        if (!cancelled) destinations = [];
+      });
+    return () => {
+      cancelled = true;
+    };
   });
 
   $effect(() => () => {
@@ -67,10 +82,10 @@
   const copy = (target: Item) => copyItem(target, onToast);
   const openFolder = (target: Item) => openItemFolder(target, onToast);
 
-  async function shareLink(target: Item) {
+  async function shareLink(target: Item, backendId: string | null = null) {
     sharingLink = true;
     try {
-      const url = await invoke<string>('storage_share_link', { clipId: target.id, backendId: null });
+      const url = await invoke<string>('storage_share_link', { clipId: target.id, backendId });
       await navigator.clipboard.writeText(url);
       onToast(t('share-link-copied'), 'success');
     } catch (e) {
@@ -247,6 +262,36 @@
             onAdd={(tag) => onTagsChange(item, [...item.tags, tag])}
           />
         </dd>
+        {#if destinations.length > 0}
+          <dt>{t('inspector-destinations')}</dt>
+          <dd class="destinations">
+            {#each destinations as dest (dest.backend_id)}
+              <span class="dest-row" title={dest.last_error ?? undefined}>
+                <span class="dest-name">
+                  {dest.backend_name}
+                  {#if dest.encrypted}
+                    <Lock size={11} strokeWidth={1.5} aria-hidden="true" />
+                  {/if}
+                </span>
+                <span class="dest-status" data-status={dest.status}>
+                  {t(`sync-state-${dest.status}`)}
+                </span>
+                {#if dest.status === 'synced' && !dest.encrypted}
+                  <button
+                    class="dest-link"
+                    type="button"
+                    disabled={sharingLink}
+                    onclick={() => shareLink(item, dest.backend_id)}
+                    aria-label={t('inspector-destination-link', { name: dest.backend_name })}
+                    title={t('inspector-destination-link', { name: dest.backend_name })}
+                  >
+                    <Link2 size={12} strokeWidth={1.5} />
+                  </button>
+                {/if}
+              </span>
+            {/each}
+          </dd>
+        {/if}
         <dt>{t('player-path')}</dt>
         <dd class="mono path">{item.path}</dd>
       </dl>
@@ -391,6 +436,67 @@
 
   .tags :global(.tag-input) {
     flex-basis: 100%;
+  }
+
+  .destinations {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .dest-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+  }
+
+  .dest-name {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--text-primary);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .dest-status {
+    font-size: 11px;
+    padding: 1px 6px;
+    border-radius: var(--radius-pill);
+    background: var(--bg-elevated);
+    color: var(--text-secondary);
+    flex-shrink: 0;
+  }
+
+  .dest-status[data-status='synced'] {
+    color: var(--status-live);
+  }
+
+  .dest-status[data-status='failed'] {
+    color: var(--status-danger);
+  }
+
+  .dest-link {
+    display: grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-secondary);
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .dest-link:hover,
+  .dest-link:focus-visible {
+    background: var(--bg-elevated-hover);
+    color: var(--text-primary);
   }
 
   .empty {

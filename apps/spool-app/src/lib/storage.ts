@@ -5,7 +5,7 @@ import type { SyncRule } from '../types';
 
 export type Upload = 'all' | 'favorites' | 'off';
 
-/** A rule the upload menu manages: every clip, or favorites, to `id` alone. */
+/** A rule the per-backend quick upload menu manages: every clip, or favorites, to `id` alone. */
 function simple(rule: SyncRule, id: string): boolean {
   const when = rule.when;
   return (
@@ -16,6 +16,20 @@ function simple(rule: SyncRule, id: string): boolean {
     !when.kind &&
     when.favorite !== false
   );
+}
+
+/** True when `rule` is managed by a single backend's quick upload dropdown. */
+export function isSimpleRule(rule: SyncRule, backendIds: string[]): boolean {
+  return rule.upload_to.length === 1 && backendIds.includes(rule.upload_to[0]) && simple(rule, rule.upload_to[0]);
+}
+
+/** Returns indices of multi-destination or conditional rules not managed by a single backend dropdown (STO-12). */
+export function customRuleIndices(rules: SyncRule[], backendIds: string[]): number[] {
+  const out: number[] = [];
+  for (let i = 0; i < rules.length; i++) {
+    if (!isSimpleRule(rules[i], backendIds)) out.push(i);
+  }
+  return out;
 }
 
 export function uploadOf(rules: SyncRule[], id: string): Upload {

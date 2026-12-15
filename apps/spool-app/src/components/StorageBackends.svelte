@@ -1,13 +1,21 @@
 <script lang="ts">
   import Copy from '@lucide/svelte/icons/copy';
   import KeyRound from '@lucide/svelte/icons/key-round';
+  import Layers from '@lucide/svelte/icons/layers';
   import Lock from '@lucide/svelte/icons/lock';
   import LockOpen from '@lucide/svelte/icons/lock-open';
   import Trash2 from '@lucide/svelte/icons/trash-2';
   import { invoke } from '@tauri-apps/api/core';
   import { t } from '../i18n.svelte';
-  import { type Upload, backendId, uploadOf, withUpload, withoutBackend } from '../lib/storage';
-  import type { Config, StorageBackendConfig } from '../types';
+  import {
+    type Upload,
+    backendId,
+    customRuleIndices,
+    uploadOf,
+    withUpload,
+    withoutBackend,
+  } from '../lib/storage';
+  import type { Config, StorageBackendConfig, SyncRule } from '../types';
   import Dropdown from './Dropdown.svelte';
 
   // External storage (STO-02..STO-07) and when clips go there (STO-10), in
@@ -253,6 +261,76 @@
     storage.backends = storage.backends.filter((b) => b.id !== id);
     storage.rules = withoutBackend(storage.rules, id);
   }
+
+  // Multi-destination & conditional sync rules (STO-10, STO-12).
+  const backendIds = $derived(storage.backends.map((b) => b.id));
+  const backendNameById = $derived(new Map(storage.backends.map((b) => [b.id, b.name])));
+  const customRules = $derived(customRuleIndices(storage.rules, backendIds));
+
+  const ruleKindOptions = $derived([
+    { value: 'any', label: t('storage-rule-kind-any') },
+    { value: 'clip', label: t('storage-rule-kind-clip') },
+    { value: 'screenshot', label: t('storage-rule-kind-screenshot') },
+  ]);
+
+  function emptyRuleForm() {
+    return {
+      name: '',
+      favoriteOnly: false,
+      game: '',
+      kind: 'any' as 'any' | 'clip' | 'screenshot',
+      tags: '',
+      targets: storage.backends.filter((b) => b.enabled).map((b) => b.id),
+    };
+  }
+
+  let addingRule = $state(false);
+  let ruleForm = $state(emptyRuleForm());
+
+  function toggleRuleTarget(id: string) {
+    if (ruleForm.targets.includes(id)) {
+      ruleForm.targets = ruleForm.targets.filter((target) => target !== id);
+    } else {
+      ruleForm.targets = [...ruleForm.targets, id];
+    }
+  }
+
+  function addCustomRule() {
+    if (ruleForm.targets.length === 0) return;
+    const tags = ruleForm.tags
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+    const defaultName = ruleForm.targets.map((id) => backendNameById.get(id) ?? id).join(' + ');
+    const rule: SyncRule = {
+      name: ruleForm.name.trim() || defaultName,
+      enabled: true,
+      when: {
+        favorite: ruleForm.favoriteOnly ? true : null,
+        game: ruleForm.game.trim() || null,
+        kind: ruleForm.kind === 'any' ? null : ruleForm.kind,
+        tags,
+      },
+      upload_to: [...ruleForm.targets],
+    };
+    storage.rules = [...storage.rules, rule];
+    addingRule = false;
+    ruleForm = emptyRuleForm();
+  }
+
+  function removeRuleAt(index: number) {
+    storage.rules = storage.rules.filter((_, i) => i !== index);
+  }
+
+  function describeRuleConditions(rule: SyncRule): string {
+    const parts: string[] = [];
+    if (rule.when.favorite === true) parts.push(t('storage-upload-favorites'));
+    if (rule.when.game) parts.push(rule.when.game);
+    if (rule.when.kind === 'clip') parts.push(t('storage-rule-kind-clip'));
+    if (rule.when.kind === 'screenshot') parts.push(t('storage-rule-kind-screenshot'));
+    if (rule.when.tags?.length) parts.push(rule.when.tags.map((tag) => `#${tag}`).join(' '));
+    return parts.length > 0 ? parts.join(' · ') : t('storage-upload-all');
+  }
 </script>
 
 {#snippet field(id: string, label: string, key: Exclude<keyof typeof form, 'kind' | 'upload' | 'encrypt'>, type = 'text', placeholder = '')}
@@ -386,6 +464,137 @@
   {:else}
     <div>
       <button class="btn btn-sm" type="button" onclick={() => (adding = true)}>{t('storage-add')}</button>
+    </div>
+  {/if}
+
+  {#if storage.backends.length > 0}
+    <div class="rules-section">
+      <div class="rules-header">
+        <span class="encryption-title">
+          <Layers size={15} strokeWidth={1.5} />
+          {t('storage-rules-title')}
+        </span>
+        {#if !addingRule}
+          <button
+            class="btn btn-sm"
+            type="button"
+            onclick={() => {
+              ruleForm = emptyRuleForm();
+              addingRule = true;
+            }}
+          >
+            {t('storage-rule-add')}
+          </button>
+        {/if}
+      </div>
+      <p class="hint">{t('storage-rules-hint')}</p>
+
+      {#each customRules as index (index)}
+        {@const rule = storage.rules[index]}
+        <div class="backend">
+          <label class="toggle-row">
+            <input type="checkbox" bind:checked={rule.enabled} />
+            <span class="backend-name">
+              {rule.name}
+              <span class="meta">
+                {describeRuleConditions(rule)} →
+                {rule.upload_to.map((id) => backendNameById.get(id) ?? id).join(', ')}
+              </span>
+            </span>
+          </label>
+          <div class="actions">
+            <button
+              class="btn btn-sm btn-ghost btn-icon"
+              type="button"
+              aria-label={t('storage-rule-remove', { name: rule.name })}
+              title={t('storage-rule-remove', { name: rule.name })}
+              onclick={() => removeRuleAt(index)}
+            >
+              <Trash2 size={16} strokeWidth={1.5} />
+            </button>
+          </div>
+        </div>
+      {/each}
+
+      {#if addingRule}
+        <div class="add-form">
+          <div class="field-row">
+            <label for="rule-name">{t('storage-rule-name')}</label>
+            <input
+              id="rule-name"
+              class="input"
+              type="text"
+              placeholder={t('storage-rule-name-placeholder')}
+              autocomplete="off"
+              bind:value={ruleForm.name}
+            />
+          </div>
+          <div class="field-row">
+            <span class="rule-field-label">{t('storage-rule-destinations')}</span>
+            <div class="target-list">
+              {#each storage.backends as backend (backend.id)}
+                <label class="target-chip">
+                  <input
+                    type="checkbox"
+                    checked={ruleForm.targets.includes(backend.id)}
+                    onchange={() => toggleRuleTarget(backend.id)}
+                  />
+                  <span>{backend.name}</span>
+                </label>
+              {/each}
+            </div>
+          </div>
+          <label class="toggle-row">
+            <input type="checkbox" bind:checked={ruleForm.favoriteOnly} />
+            <span>{t('storage-upload-favorites')}</span>
+          </label>
+          <div class="field-row">
+            <label for="rule-game">{t('storage-rule-game')}</label>
+            <input
+              id="rule-game"
+              class="input"
+              type="text"
+              placeholder={t('storage-rule-game-placeholder')}
+              autocomplete="off"
+              bind:value={ruleForm.game}
+            />
+          </div>
+          <div class="field-row">
+            <label for="rule-kind">{t('storage-rule-kind')}</label>
+            <Dropdown id="rule-kind" bind:value={ruleForm.kind} options={ruleKindOptions} />
+          </div>
+          <div class="field-row">
+            <label for="rule-tags">{t('storage-rule-tags')}</label>
+            <input
+              id="rule-tags"
+              class="input"
+              type="text"
+              placeholder={t('storage-rule-tags-placeholder')}
+              autocomplete="off"
+              bind:value={ruleForm.tags}
+            />
+          </div>
+          <div class="form-actions">
+            <button
+              class="btn btn-sm btn-ghost"
+              type="button"
+              onclick={() => {
+                addingRule = false;
+              }}
+            >
+              {t('update-modal-cancel')}
+            </button>
+            <button
+              class="btn btn-sm btn-primary"
+              type="button"
+              disabled={ruleForm.targets.length === 0}
+              onclick={addCustomRule}
+            >
+              {t('storage-rule-save')}
+            </button>
+          </div>
+        </div>
+      {/if}
     </div>
   {/if}
 
@@ -595,7 +804,8 @@
     color: var(--accent);
   }
 
-  .encryption-card {
+  .encryption-card,
+  .rules-section {
     display: flex;
     flex-direction: column;
     gap: 8px;
@@ -606,11 +816,42 @@
     background: var(--bg-elevated);
   }
 
-  .encryption-header {
+  .encryption-header,
+  .rules-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 12px;
+  }
+
+  .rule-field-label {
+    color: var(--text-secondary);
+  }
+
+  .target-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    justify-content: flex-end;
+    max-width: 320px;
+  }
+
+  .target-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 8px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    background: var(--bg-surface);
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .target-chip input[type='checkbox'] {
+    width: 14px;
+    height: 14px;
+    accent-color: var(--accent);
   }
 
   .encryption-title {
