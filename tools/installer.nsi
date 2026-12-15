@@ -88,6 +88,10 @@ Section
   WriteUninstaller "$INSTDIR\uninstall.exe"
   CreateShortcut "$SMPROGRAMS\Spool.lnk" "$INSTDIR\spool-app.exe"
   CreateShortcut "$DESKTOP\Spool.lnk" "$INSTDIR\spool-app.exe"
+  ; An update replaces spool-app.exe in place: Explorer keeps showing the
+  ; icon it cached for the old file, blank on the taskbar once that one is
+  ; gone, until told that icons changed (SHCNE_ASSOCCHANGED, SHCNF_IDLIST).
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
   !insertmacro SET_PATH "+ $$env:SPOOL_DIR"
 
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "Spool"
