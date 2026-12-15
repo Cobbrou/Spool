@@ -373,9 +373,9 @@ impl H264Encoder {
             // ponytail: 4 threads, 1080p60 at 159 frames/s on a 16-thread
             // laptop CPU (measures_x264_at_1080p60); relative to the core
             // count if slow CPUs fall behind.
-            Backend::Software => {
-                AVDictionary::new(c"preset", c"superfast", 0).set(c"threads", c"4", 0)
-            }
+            Backend::Software => AVDictionary::new(c"preset", c"superfast", 0)
+                .set(c"tune", c"zerolatency", 0)
+                .set(c"threads", c"4", 0),
         };
         let (rc, qp_keys): (Option<&CStr>, &[&CStr]) = match (backend, rate) {
             (Backend::Intel, _) => (None, &[]),
@@ -463,7 +463,10 @@ impl H264Encoder {
                 call: "av_hwframe_get_buffer",
                 code: 0,
             })?;
-        self.converter.convert(input, surface, slice)?;
+        if let Err(e) = self.converter.convert(input, surface, slice) {
+            self.unref_frames();
+            return Err(e.into());
+        }
         self.frame.set_pts(pts);
 
         let sent = match (&self.qsv_frames, &mut self.cpu_frame) {

@@ -4,6 +4,7 @@
 //! own replay buffer. [`Pipeline::save`] cuts the buffers under short locks
 //! and remuxes the clip on the calling thread.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
@@ -149,6 +150,7 @@ struct Opened {
 /// thread while a recording is active (BUF-05).
 struct RecorderTap {
     active: AtomicBool,
+    dropped: AtomicU64,
     sender: Mutex<Option<SyncSender<(usize, Packet)>>>,
 }
 
@@ -156,6 +158,7 @@ impl RecorderTap {
     fn new() -> Self {
         Self {
             active: AtomicBool::new(false),
+            dropped: AtomicU64::new(0),
             sender: Mutex::new(None),
         }
     }
@@ -172,7 +175,9 @@ impl RecorderTap {
                 keyframe: p.keyframe,
                 data: p.data.into(),
             };
-            let _ = tx.try_send((stream, packet));
+            if let Err(mpsc::TrySendError::Full(_)) = tx.try_send((stream, packet)) {
+                self.dropped.fetch_add(1, Ordering::Relaxed);
+            }
         }
     }
 }
@@ -321,6 +326,7 @@ impl Pipeline {
                 source,
             })?;
         *lock(&self.tap.sender) = Some(tx);
+        self.tap.dropped.store(0, Ordering::Relaxed);
         self.tap.active.store(true, Ordering::Relaxed);
         self.recording = Some(handle);
         Ok(())
@@ -332,6 +338,10 @@ impl Pipeline {
         let handle = self.recording.take().ok_or(PipelineError::NotRecording)?;
         self.tap.active.store(false, Ordering::Relaxed);
         *lock(&self.tap.sender) = None;
+        let dropped = self.tap.dropped.swap(0, Ordering::Relaxed);
+        if dropped > 0 {
+            warn!("manual recording dropped {dropped} packets (disk could not keep up)");
+        }
         let duration = handle
             .join()
             .map_err(|_| PipelineError::Thread("record-mux".into()))??;
@@ -568,13 +578,11 @@ fn run_video(
             Some(interval)
         })
     };
-    let open_initial_source = |device: &_| -> Result<
-        Option<Box<dyn spool_capture::VideoSource>>,
-        PipelineError,
-    > {
-        match &config.window {
-            None => {
-                let target = config
+    let open_initial_source =
+        |device: &_| -> Result<Option<Box<dyn spool_capture::VideoSource>>, PipelineError> {
+            match &config.window {
+                None => {
+                    let target = config
                     .monitor
                     .as_deref()
                     .and_then(|name| {
@@ -587,22 +595,22 @@ fn run_video(
                         found.map(Target::Monitor)
                     })
                     .unwrap_or(Target::PrimaryMonitor);
-                Ok(Some(open(
-                    device,
-                    target,
-                    config.backend,
-                    interval(target),
-                    config.cursor,
-                )?))
+                    Ok(Some(open(
+                        device,
+                        target,
+                        config.backend,
+                        interval(target),
+                        config.cursor,
+                    )?))
+                }
+                // Opened once the game runs: fail now if it never could be.
+                Some(_) if config.backend == CaptureBackend::Dxgi => {
+                    Err(CaptureError::DxgiWindow.into())
+                }
+                Some(_) if !wgc::is_supported() => Err(CaptureError::Unsupported.into()),
+                Some(_) => Ok(None),
             }
-            // Opened once the game runs: fail now if it never could be.
-            Some(_) if config.backend == CaptureBackend::Dxgi => {
-                Err(CaptureError::DxgiWindow.into())
-            }
-            Some(_) if !wgc::is_supported() => Err(CaptureError::Unsupported.into()),
-            Some(_) => Ok(None),
-        }
-    };
+        };
     let mut source = open_initial_source(&device)?;
     let mut encoder = H264Encoder::new(&device, &config.video)?;
     let s = &config.video;
@@ -846,7 +854,7 @@ fn run_audio(
         encoded?;
         match read {
             Err(e @ AudioError::Invalidated(_)) => {
-                warn!("{e}: reopening the default device");
+                warn!("{e}: reopening the audio device");
                 // Dropped before the next one opens: one MMCSS registration.
                 source = None;
             }
@@ -876,7 +884,7 @@ fn run_recorder(
 ) -> Result<Duration, MuxError> {
     let _bg = BackgroundPriorityGuard::enter();
     let mut origins: Option<Vec<i64>> = None;
-    let mut pending_audio: Vec<(usize, Packet)> = Vec::new();
+    let mut pending_audio: VecDeque<(usize, Packet)> = VecDeque::with_capacity(128);
     for (stream, packet) in rx {
         if let Some(origins) = &origins {
             if packet.pts >= origins[stream] {
@@ -903,8 +911,11 @@ fn run_recorder(
                 }
             }
             origins = Some(anchored);
-        } else if stream > 0 && pending_audio.len() < 128 {
-            pending_audio.push((stream, packet));
+        } else if stream > 0 {
+            if pending_audio.len() == 128 {
+                pending_audio.pop_front();
+            }
+            pending_audio.push_back((stream, packet));
         }
     }
     writer.finish()

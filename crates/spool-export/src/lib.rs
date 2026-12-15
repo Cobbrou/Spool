@@ -130,10 +130,13 @@ pub fn video_bitrate(
 }
 
 /// The bitrate for another pass, after one at `bitrate` wrote `written`
-/// bytes where `max_bytes` was wanted.
-pub fn corrected(bitrate: i64, max_bytes: u64, written: u64) -> i64 {
-    let ratio = max_bytes as f64 / written.max(1) as f64;
-    (bitrate as f64 * ratio * HEADROOM).round() as i64
+/// bytes (including fixed `audio_bytes`) where `max_bytes` was wanted.
+pub fn corrected(bitrate: i64, max_bytes: u64, written: u64, audio_bytes: u64) -> i64 {
+    let target_video = max_bytes.saturating_sub(audio_bytes);
+    let written_video = written.saturating_sub(audio_bytes).max(1);
+    let ratio = target_video as f64 / written_video as f64;
+    let next = (bitrate as f64 * ratio * HEADROOM).round();
+    next.max(MIN_VIDEO_BITRATE) as i64
 }
 
 /// The frame size for `bitrate`: the source's `width` × `height`, or the
@@ -206,7 +209,17 @@ mod tests {
 
     #[test]
     fn lowers_the_bitrate_in_proportion() {
-        assert_eq!(corrected(2_000_000, 10_000_000, 12_500_000), 1_520_000);
+        assert_eq!(corrected(2_000_000, 10_000_000, 12_500_000, 0), 1_520_000);
+        // Fixed audio bytes are subtracted from both target and written sizes.
+        assert_eq!(
+            corrected(2_000_000, 10_000_000, 12_000_000, 2_000_000),
+            1_520_000
+        );
+        // Never drops below MIN_VIDEO_BITRATE even if audio fills the budget.
+        assert_eq!(
+            corrected(2_000_000, 10_000_000, 50_000_000, 10_000_000),
+            MIN_VIDEO_BITRATE as i64
+        );
     }
 
     #[test]

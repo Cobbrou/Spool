@@ -61,12 +61,19 @@ fn derive_clip<E: Display>(
         return Err(failed(format!("a screenshot has no video to {action}")));
     }
     let path = free_path(&clip, suffix);
-    let length = make(&path).map_err(|e| failed(e.to_string()))?;
+    let length = match make(&path) {
+        Ok(length) => length,
+        Err(e) => {
+            let _ = fs::remove_file(&path);
+            return Err(failed(e.to_string()));
+        }
+    };
     let now = Timestamp::now();
     sidecar.id = new_id(now)?;
     sidecar.created_at = now;
     sidecar.duration_ms = u64::try_from(length.as_millis()).unwrap_or(u64::MAX);
     sidecar.path = Some(path.clone());
+    sidecar.sha256 = None;
     let recorded = sidecar
         .write(&path)
         .and_then(|_| library.map_or(Ok(()), |library| library.add(&path, &sidecar)));
@@ -109,6 +116,7 @@ mod tests {
         let mut original = sample("A");
         original.tags = vec!["ace".into()];
         original.favorite = true;
+        original.sha256 = Some("deadbeef".into());
         original.write(&clip).unwrap();
         let library = Library::open(&dir.join("library.db")).unwrap();
 
@@ -117,6 +125,7 @@ mod tests {
         assert_eq!(first.path, dir.join("a_trim.mp4"));
         assert_ne!(first.sidecar.id, "A");
         assert_eq!(first.sidecar.duration_ms, 1500);
+        assert_eq!(first.sidecar.sha256, None);
         assert_eq!(
             (first.sidecar.tags.as_slice(), first.sidecar.favorite),
             (&["ace".to_owned()][..], true)

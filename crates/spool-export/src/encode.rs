@@ -51,7 +51,7 @@ pub fn export(
                     max_bytes,
                     "export payload exceeds limit, skipping mux and encoding again"
                 );
-                bitrate = corrected(bitrate, max_bytes, payload_bytes);
+                bitrate = corrected(bitrate, max_bytes, payload_bytes, audio_bytes);
                 continue;
             }
             break;
@@ -78,7 +78,7 @@ pub fn export(
             pass,
             bitrate, written, max_bytes, "export too large, encoding again"
         );
-        bitrate = corrected(bitrate, max_bytes, written);
+        bitrate = corrected(bitrate, max_bytes, written, audio_bytes);
     }
     let _ = fs::remove_file(out);
     Err(ExportError::Oversized {
@@ -89,7 +89,7 @@ pub fn export(
 /// The encoder settings for the video `info` at `bitrate`.
 fn settings(info: VideoInfo, bitrate: i64) -> Settings {
     let (num, den) = info.frame_rate;
-    let fps = (num + den / 2) / den.max(1);
+    let fps = ((num + den / 2) / den.max(1)).max(1);
     let (width, height) = frame_size(info.width, info.height, fps, bitrate);
     Settings {
         width,
