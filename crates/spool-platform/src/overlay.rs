@@ -514,30 +514,34 @@ fn paint_overlay(hwnd: HWND, state: &WindowState) {
         let text_left = 14;
         let text_right = OVERLAY_WIDTH - 14;
 
-        let mut title_utf16: Vec<u16> = state.title.encode_utf16().collect();
-        let mut title_rect = if has_body {
-            RECT {
-                left: text_left,
-                top: 10,
-                right: text_right,
-                bottom: 30,
-            }
-        } else {
-            RECT {
-                left: text_left,
-                top: 0,
-                right: text_right,
-                bottom: OVERLAY_HEIGHT,
-            }
-        };
         let old_font = SelectObject(mem_dc, state.title_font.into());
-        SetTextColor(mem_dc, TEXT_PRIMARY);
-        DrawTextW(
-            mem_dc,
-            &mut title_utf16,
-            &mut title_rect,
-            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
-        );
+        // Skip DrawTextW when empty: an empty Vec<u16> has a dangling aligned
+        // pointer (0x2), which Win32 DrawTextW dereferences even with length 0.
+        if !state.title.is_empty() {
+            let mut title_utf16: Vec<u16> = state.title.encode_utf16().collect();
+            let mut title_rect = if has_body {
+                RECT {
+                    left: text_left,
+                    top: 10,
+                    right: text_right,
+                    bottom: 30,
+                }
+            } else {
+                RECT {
+                    left: text_left,
+                    top: 0,
+                    right: text_right,
+                    bottom: OVERLAY_HEIGHT,
+                }
+            };
+            SetTextColor(mem_dc, TEXT_PRIMARY);
+            DrawTextW(
+                mem_dc,
+                &mut title_utf16,
+                &mut title_rect,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+            );
+        }
 
         if has_body {
             let mut body_utf16: Vec<u16> = state.body.encode_utf16().collect();
@@ -655,5 +659,28 @@ mod tests {
         let fading = alpha_at(FADE_IN_MS + HOLD_MS + FADE_OUT_MS / 2).unwrap();
         assert!(fading > 1 && fading < MAX_ALPHA);
         assert_eq!(alpha_at(FADE_IN_MS + HOLD_MS + FADE_OUT_MS), None);
+    }
+
+    #[test]
+    fn paint_with_empty_title_does_not_crash() {
+        let overlay = Overlay::new(OverlayPosition::TopRight);
+        let deadline = Instant::now() + std::time::Duration::from_secs(2);
+        let raw = loop {
+            let h = overlay.hwnd.load(Ordering::Acquire);
+            if h != 0 || Instant::now() >= deadline {
+                break h;
+            }
+            thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert_ne!(raw, 0, "overlay window failed to initialize");
+        let hwnd = HWND(raw as *mut _);
+        // Force a WM_PAINT before any toast is shown (title and body are empty).
+        // SAFETY: `hwnd` is a valid overlay window alive until `overlay` drops.
+        unsafe {
+            let _ = InvalidateRect(Some(hwnd), None, false);
+            let _ = PostMessageW(Some(hwnd), WM_PAINT, WPARAM(0), LPARAM(0));
+        }
+        // Give the overlay thread time to process WM_PAINT; dropping joins it.
+        thread::sleep(std::time::Duration::from_millis(50));
     }
 }
