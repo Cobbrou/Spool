@@ -19,7 +19,7 @@ use windows::Win32::Graphics::Gdi::{HMONITOR, MONITOR_DEFAULTTOPRIMARY, MonitorF
 use windows::Win32::System::Performance::QueryPerformanceFrequency;
 use windows::core::Interface;
 
-use crate::source::{CaptureError, Frame, VideoSource, copy_into};
+use crate::source::{CaptureError, Frame, VideoSource, copy_into, map_windows_error};
 
 /// A running Desktop Duplication of the main monitor.
 pub struct DxgiSource {
@@ -85,7 +85,7 @@ impl VideoSource for DxgiSource {
                     Err(e) if e.code() == E_ACCESSDENIED || e.code() == DXGI_ERROR_ACCESS_LOST => {
                         return Ok(None);
                     }
-                    Err(e) => return Err(e.into()),
+                    Err(e) => return Err(map_windows_error(e)),
                 },
             };
             let left = deadline.saturating_duration_since(Instant::now());
@@ -101,7 +101,7 @@ impl VideoSource for DxgiSource {
                     self.duplication = None;
                     return Ok(None);
                 }
-                Err(e) => return Err(e.into()),
+                Err(e) => return Err(map_windows_error(e)),
             }
             // LastPresentTime 0: only the cursor moved.
             let copied = match resource {
@@ -118,7 +118,15 @@ impl VideoSource for DxgiSource {
                 _ => Ok(false),
             };
             // SAFETY: the frame acquired above, copied and no longer used.
-            unsafe { duplication.ReleaseFrame()? };
+            match unsafe { duplication.ReleaseFrame() } {
+                Ok(()) => {}
+                Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST => {
+                    tracing::debug!("desktop duplication lost on release: reopening it");
+                    self.duplication = None;
+                    return Ok(None);
+                }
+                Err(e) => return Err(map_windows_error(e)),
+            }
             if copied? {
                 return Ok(self.frame.as_ref());
             }

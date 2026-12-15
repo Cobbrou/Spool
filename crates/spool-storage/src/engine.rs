@@ -168,7 +168,17 @@ impl SyncEngine {
     /// Processes all currently due jobs using up to `max_concurrent_uploads`
     /// concurrent tasks, stopping immediately if a game starts.
     pub async fn drain_due(&self) -> Result<usize, StorageError> {
-        if self.is_paused_for_game() {
+        let (_tx, mut rx) = watch::channel(false);
+        self.drain_due_until(&mut rx).await
+    }
+
+    /// Like [`Self::drain_due`], but stops claiming new jobs and aborts
+    /// in-flight upload tasks immediately when `shutdown` becomes `true`.
+    async fn drain_due_until(
+        &self,
+        shutdown: &mut watch::Receiver<bool>,
+    ) -> Result<usize, StorageError> {
+        if self.is_paused_for_game() || *shutdown.borrow() {
             return Ok(0);
         }
         let concurrency = self.settings.max_concurrent_uploads.get() as usize;
@@ -176,13 +186,26 @@ impl SyncEngine {
         let mut handles = Vec::new();
 
         loop {
-            if self.is_paused_for_game() {
+            if self.is_paused_for_game() || *shutdown.borrow() {
                 break;
             }
-            let permit = match sem.clone().acquire_owned().await {
-                Ok(p) => p,
-                Err(_) => break,
+            let permit = tokio::select! {
+                biased;
+                _ = shutdown.changed() => {
+                    if *shutdown.borrow() {
+                        break;
+                    }
+                    continue;
+                }
+                res = sem.clone().acquire_owned() => match res {
+                    Ok(p) => p,
+                    Err(_) => break,
+                },
             };
+            if *shutdown.borrow() {
+                drop(permit);
+                break;
+            }
             let now = Timestamp::now().as_second();
             let q = self.queue.clone();
             let claimed = tokio::task::spawn_blocking(move || q.claim_next(now))
@@ -206,8 +229,28 @@ impl SyncEngine {
         }
 
         let processed = handles.len();
-        for handle in handles {
-            let _ = handle.await;
+        if *shutdown.borrow() {
+            for handle in &handles {
+                handle.abort();
+            }
+            return Ok(processed);
+        }
+        let mut iter = handles.into_iter();
+        while let Some(handle) = iter.next() {
+            let abort_handle = handle.abort_handle();
+            tokio::select! {
+                biased;
+                _ = shutdown.changed() => {
+                    if *shutdown.borrow() {
+                        abort_handle.abort();
+                        for remaining in iter {
+                            remaining.abort();
+                        }
+                        break;
+                    }
+                }
+                _ = handle => {}
+            }
         }
         Ok(processed)
     }
@@ -227,18 +270,11 @@ impl SyncEngine {
                 break;
             }
             if !self.is_paused_for_game() {
-                let drain = tokio::select! {
-                    biased;
-                    _ = shutdown.changed() => {
-                        if *shutdown.borrow() {
-                            break;
-                        }
-                        Ok(0)
-                    }
-                    res = self.drain_due() => res,
-                };
-                if let Err(e) = drain {
+                if let Err(e) = self.drain_due_until(&mut shutdown).await {
                     warn!("sync: error draining due jobs: {e}");
+                }
+                if *shutdown.borrow() {
+                    break;
                 }
             }
 

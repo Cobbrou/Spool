@@ -150,12 +150,18 @@ pub(crate) struct Media {
 
 impl Media {
     pub(crate) fn start() -> Result<Self, GpuError> {
-        // SAFETY: COM on this thread, released in `drop` if this call took it.
+        // SAFETY: COM on this thread, released on error or in `drop` if this
+        // call took it.
         let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
-        let media = Self { com };
-        // SAFETY: balanced by MFShutdown in `drop`.
-        unsafe { MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET)? };
-        Ok(media)
+        // SAFETY: balanced by MFShutdown in `drop` only after MFStartup succeeds.
+        if let Err(e) = unsafe { MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET) } {
+            if com {
+                // SAFETY: balances the successful CoInitializeEx above.
+                unsafe { CoUninitialize() };
+            }
+            return Err(e.into());
+        }
+        Ok(Self { com })
     }
 }
 

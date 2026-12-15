@@ -207,7 +207,7 @@ impl SyncQueue {
     /// and transitions it to `Uploading`.
     pub fn claim_next(&self, now_unix: i64) -> Result<Option<SyncJob>, StorageError> {
         let mut conn = self.lock()?;
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let job = tx
             .query_row(
                 "SELECT id, clip_id, backend_id,

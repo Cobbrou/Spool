@@ -10,6 +10,8 @@
 //! confidential, PKCE protects the flow, but Google's token endpoint wants
 //! it all the same.
 
+use std::time::Duration;
+
 use jiff::Timestamp;
 use oauth2::basic::BasicClient;
 use oauth2::{
@@ -144,6 +146,8 @@ fn oauth_client(provider: &OAuthProvider, client: &OAuthClient) -> Result<Client
 fn http() -> Result<oauth2::reqwest::Client, StorageError> {
     oauth2::reqwest::ClientBuilder::new()
         .redirect(oauth2::reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(30))
         .build()
         .map_err(|e| StorageError::OAuth(e.to_string()))
 }
@@ -189,6 +193,10 @@ impl PendingAuth {
                 .add_extra_param("access_type", "offline")
                 .add_extra_param("prompt", "consent");
         }
+        // Dropbox only issues a refresh token with `token_access_type=offline`.
+        if provider.name == OAuthProvider::DROPBOX.name {
+            req = req.add_extra_param("token_access_type", "offline");
+        }
         let (authorize_url, csrf_state) = req.url();
 
         Ok(Self {
@@ -210,25 +218,52 @@ impl PendingAuth {
         backend_id: &str,
         secrets: &dyn SecretStore,
     ) -> Result<OAuthTokens, StorageError> {
-        let (mut stream, _) = self
-            .listener
-            .accept()
-            .await
-            .map_err(|e| StorageError::OAuth(format!("loopback accept failed: {e}")))?;
-        let mut buf = [0u8; 4096];
-        let n = stream
-            .read(&mut buf)
-            .await
-            .map_err(|e| StorageError::OAuth(format!("failed reading callback request: {e}")))?;
-        let request = String::from_utf8_lossy(&buf[..n]);
-        let path = request
-            .lines()
-            .next()
-            .and_then(|line| line.split_whitespace().nth(1))
-            .ok_or_else(|| StorageError::OAuth("malformed HTTP callback".into()))?;
+        const CALLBACK_TIMEOUT: Duration = Duration::from_secs(300);
+        const READ_TIMEOUT: Duration = Duration::from_secs(5);
+        let deadline = tokio::time::Instant::now() + CALLBACK_TIMEOUT;
 
-        let callback_url = Url::parse(&format!("http://127.0.0.1{path}"))
-            .map_err(|e| StorageError::OAuth(format!("invalid callback URL: {e}")))?;
+        let (mut stream, callback_url) = loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return Err(StorageError::OAuth(
+                    "timed out waiting for browser authorization".into(),
+                ));
+            }
+            let (mut stream, _) = tokio::time::timeout(remaining, self.listener.accept())
+                .await
+                .map_err(|_| {
+                    StorageError::OAuth("timed out waiting for browser authorization".into())
+                })?
+                .map_err(|e| StorageError::OAuth(format!("loopback accept failed: {e}")))?;
+
+            let mut buf = [0u8; 4096];
+            let n = match tokio::time::timeout(READ_TIMEOUT, stream.read(&mut buf)).await {
+                Ok(Ok(n)) if n > 0 => n,
+                _ => continue,
+            };
+            let request = String::from_utf8_lossy(&buf[..n]);
+            let Some(path) = request
+                .lines()
+                .next()
+                .and_then(|line| line.split_whitespace().nth(1))
+            else {
+                continue;
+            };
+            let Ok(callback_url) = Url::parse(&format!("http://127.0.0.1{path}")) else {
+                continue;
+            };
+            // Browsers routinely probe `/favicon.ico` alongside `/callback`;
+            // answer 404 and keep listening for the real OAuth redirect.
+            if callback_url.path() != "/callback" {
+                let _ = stream
+                    .write_all(
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .await;
+                continue;
+            }
+            break (stream, callback_url);
+        };
 
         let mut code = None;
         let mut state = None;
@@ -398,6 +433,22 @@ mod tests {
         assert!(
             url.contains("127.0.0.1"),
             "expected loopback redirect URI: {url}"
+        );
+    }
+
+    #[tokio::test]
+    async fn dropbox_pkce_requests_offline_refresh_tokens() {
+        let client = OAuthClient {
+            id: "test-client-id".into(),
+            secret: None,
+        };
+        let pending = PendingAuth::start(OAuthProvider::DROPBOX, client)
+            .await
+            .unwrap();
+        let url = pending.authorize_url.as_str();
+        assert!(
+            url.contains("token_access_type=offline"),
+            "expected token_access_type=offline for Dropbox: {url}"
         );
     }
 }

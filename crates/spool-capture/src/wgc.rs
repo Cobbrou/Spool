@@ -37,7 +37,7 @@ use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemIntero
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
 use windows::core::{IInspectable, Interface, PCWSTR, factory};
 
-use crate::source::{CaptureError, Frame, Target, VideoSource, copy_into};
+use crate::source::{CaptureError, Frame, Target, VideoSource, copy_into, map_windows_error};
 
 /// Buffers of the WGC frame pool. Phase 0: 4 buffers change nothing.
 const POOL_BUFFERS: i32 = 2;
@@ -163,7 +163,7 @@ impl WgcSource {
             // An empty pool returns null, which windows-rs maps to an error
             // with a success code.
             Err(e) if e.code().is_ok() => Ok(None),
-            Err(e) => Err(e.into()),
+            Err(e) => Err(map_windows_error(e)),
         }
     }
 
@@ -180,7 +180,8 @@ impl WgcSource {
         if size != self.pool_size {
             frame.Close()?;
             self.pool
-                .Recreate(&self.rt_device, FORMAT, POOL_BUFFERS, size)?;
+                .Recreate(&self.rt_device, FORMAT, POOL_BUFFERS, size)
+                .map_err(map_windows_error)?;
             self.pool_size = size;
             return Ok(false);
         }

@@ -15,6 +15,7 @@ use tracing::{info, warn};
 use crate::LibraryError;
 use crate::index::{Clip, Library, Query, Sort};
 use crate::sidecar::{legacy_sidecar_path, sidecar_path};
+use crate::thumbnails::thumbnail_path;
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
@@ -56,21 +57,8 @@ impl Library {
         } else {
             vec![0; clips.len()]
         };
-        let (due, left) = due(&clips, &sizes, rules, now);
-        let (to_delete, kept_unsynced): (Vec<usize>, usize) = if rules.only_if_synced {
-            let mut eligible = Vec::new();
-            let mut skipped = 0usize;
-            for i in due {
-                if synced_ids.contains(&clips[i].sidecar.id) {
-                    eligible.push(i);
-                } else {
-                    skipped += 1;
-                }
-            }
-            (eligible, skipped)
-        } else {
-            (due, 0)
-        };
+        let synced = rules.only_if_synced.then_some(synced_ids);
+        let (to_delete, left, kept_unsynced) = due(&clips, &sizes, rules, now, synced);
         if kept_unsynced > 0 {
             info!(
                 "retention: {kept_unsynced} clips kept, they exist only on this PC (retention.local.only_if_synced)"
@@ -83,7 +71,7 @@ impl Library {
             && left > max
         {
             warn!(
-                "the clips take {:.1} GB, over retention.local.max_size_gb = {}: the rest are favorites or the newest clip",
+                "the clips take {:.1} GB, over retention.local.max_size_gb = {}: the rest are favorites, unsynced, or the newest clip",
                 left as f64 / GB as f64,
                 max / GB
             );
@@ -109,15 +97,24 @@ fn max_bytes(rules: &LocalRetention) -> Option<u64> {
     rules.max_size_gb.map(|gb| u64::from(gb.get()) * GB)
 }
 
-/// Which of `clips` (oldest first, `sizes` in bytes) `rules` deletes, and
-/// how many bytes the others take.
-fn due(clips: &[Clip], sizes: &[u64], rules: &LocalRetention, now: Timestamp) -> (Vec<usize>, u64) {
+/// Which of `clips` (oldest first, `sizes` in bytes) `rules` deletes, how many
+/// bytes the remaining clips take, and how many otherwise-due clips were kept
+/// because they are not yet synced (`synced_ids` is `Some` when
+/// `rules.only_if_synced` is enabled).
+fn due(
+    clips: &[Clip],
+    sizes: &[u64],
+    rules: &LocalRetention,
+    now: Timestamp,
+    synced_ids: Option<&HashSet<String>>,
+) -> (Vec<usize>, u64, usize) {
     let before = rules
         .delete_after_days
         .map(|days| now.as_millisecond() - i64::from(days.get()) * DAY_MS);
     let max = max_bytes(rules);
     let mut left: u64 = sizes.iter().sum();
     let mut due = Vec::new();
+    let mut kept_unsynced = 0usize;
     for (i, clip) in clips.iter().enumerate() {
         if rules.keep_favorites && clip.sidecar.favorite {
             continue;
@@ -126,20 +123,31 @@ fn due(clips: &[Clip], sizes: &[u64], rules: &LocalRetention, now: Timestamp) ->
         // The newest clip stays, even alone over the limit: it was just saved.
         let over = max.is_some_and(|max| left > max) && i + 1 < clips.len();
         if old || over {
+            if let Some(synced) = synced_ids
+                && !synced.contains(&clip.sidecar.id)
+            {
+                kept_unsynced += 1;
+                continue;
+            }
             due.push(i);
             left -= sizes[i];
         }
     }
-    (due, left)
+    (due, left, kept_unsynced)
 }
 
-/// The clip, then its sidecar: a sidecar left alone is skipped by a rebuild.
+/// The clip, its sidecar, and its cached thumbnail: a sidecar left alone is
+/// skipped by a rebuild, and removing the thumbnail avoids leaking `<id>.jpg`.
 fn delete(clip: &Clip) -> Result<(), LibraryError> {
-    for path in [
+    let mut paths = vec![
         clip.path.clone(),
         sidecar_path(&clip.path),
         legacy_sidecar_path(&clip.path),
-    ] {
+    ];
+    if let Some(dir) = spool_core::paths::thumbnails_dir() {
+        paths.push(thumbnail_path(&dir, &clip.sidecar.id));
+    }
+    for path in paths {
         match fs::remove_file(&path) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => {
                 return Err(LibraryError::Write { path, source: e });
@@ -192,27 +200,44 @@ mod tests {
         let (clips, sizes) = clips(&["1", "2*", "20", "25", "30"]);
         // Older than 10 days: the 1st and the 20th (the 2nd is a favorite).
         assert_eq!(
-            due(&clips, &sizes, &rules(Some(10), None), now),
-            (vec![0, 2], 3 * GB)
+            due(&clips, &sizes, &rules(Some(10), None), now, None),
+            (vec![0, 2], 3 * GB, 0)
         );
         // 5 GB down to 2: the oldest non-favorites go, the favorite stays.
         assert_eq!(
-            due(&clips, &sizes, &rules(None, Some(2)), now),
-            (vec![0, 2, 3], 2 * GB)
+            due(&clips, &sizes, &rules(None, Some(2)), now, None),
+            (vec![0, 2, 3], 2 * GB, 0)
         );
         let all = LocalRetention {
             keep_favorites: false,
             ..rules(None, Some(2))
         };
-        assert_eq!(due(&clips, &sizes, &all, now), (vec![0, 1, 2], 2 * GB));
+        assert_eq!(
+            due(&clips, &sizes, &all, now, None),
+            (vec![0, 1, 2], 2 * GB, 0)
+        );
         // Exactly the 30 days: kept.
         assert_eq!(
-            due(&clips, &sizes, &rules(Some(30), None), now).0,
+            due(&clips, &sizes, &rules(Some(30), None), now, None).0,
             Vec::<usize>::new()
         );
         assert_eq!(
-            due(&clips, &sizes, &rules(None, None), now).0,
+            due(&clips, &sizes, &rules(None, None), now, None).0,
             Vec::<usize>::new()
+        );
+    }
+
+    #[test]
+    fn only_if_synced_skips_unsynced_clips_and_still_meets_quota() {
+        let now: Timestamp = "2026-12-31T12:00:00Z".parse().unwrap();
+        let (clips, sizes) = clips(&["1", "2", "3", "4"]);
+        // Oldest clip ("1") is not synced; "2" and "3" are synced.
+        // With max_size_gb = 2, "1" is skipped and both "2" and "3" are deleted
+        // to bring total from 4 GB down to 2 GB.
+        let synced: HashSet<String> = ["2".into(), "3".into(), "4".into()].into();
+        assert_eq!(
+            due(&clips, &sizes, &rules(None, Some(2)), now, Some(&synced)),
+            (vec![1, 2], 2 * GB, 1)
         );
     }
 
@@ -222,8 +247,8 @@ mod tests {
         let (clips, mut sizes) = clips(&["1*", "2"]);
         sizes[1] = 3 * GB;
         assert_eq!(
-            due(&clips, &sizes, &rules(None, Some(1)), now),
-            (vec![], 4 * GB)
+            due(&clips, &sizes, &rules(None, Some(1)), now, None),
+            (vec![], 4 * GB, 0)
         );
     }
 

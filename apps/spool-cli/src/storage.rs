@@ -96,7 +96,11 @@ pub fn sync_retry(clip_id: Option<&str>) -> anyhow::Result<()> {
 pub fn sync_run() -> anyhow::Result<()> {
     let config = load_config()?;
     let queue = Arc::new(open_queue()?);
-    queue.recover_interrupted()?;
+    // Only reset interrupted `uploading` jobs when `spoold` is not running;
+    // otherwise we could re-queue an upload that `spoold` is actively running.
+    if spool_ipc::Client::connect().is_err() {
+        queue.recover_interrupted()?;
+    }
 
     let secrets: Arc<dyn SecretStore> = Arc::new(KeychainSecrets::default());
     let mut backends: Vec<Arc<dyn StorageBackend>> = Vec::new();

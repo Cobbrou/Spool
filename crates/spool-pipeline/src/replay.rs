@@ -558,7 +558,7 @@ fn run_video(
     shots: &Receiver<ShotReply>,
     ready: &Sender<Opened>,
 ) -> Result<(), PipelineError> {
-    let device = create_device(config.adapter)?;
+    let mut device = create_device(config.adapter)?;
     // WGC's capture rate: as set, or matched to the display and the frame rate.
     let interval = |target| {
         config.min_update_interval.or_else(|| {
@@ -568,34 +568,42 @@ fn run_video(
             Some(interval)
         })
     };
-    let mut source = match &config.window {
-        None => {
-            let target = config
-                .monitor
-                .as_deref()
-                .and_then(|name| {
-                    let found = spool_capture::find_monitor(name);
-                    if found.is_none() {
-                        warn!("monitor \"{name}\" not found: falling back to the primary monitor");
-                    }
-                    found.map(Target::Monitor)
-                })
-                .unwrap_or(Target::PrimaryMonitor);
-            Some(open(
-                &device,
-                target,
-                config.backend,
-                interval(target),
-                config.cursor,
-            )?)
+    let open_initial_source = |device: &_| -> Result<
+        Option<Box<dyn spool_capture::VideoSource>>,
+        PipelineError,
+    > {
+        match &config.window {
+            None => {
+                let target = config
+                    .monitor
+                    .as_deref()
+                    .and_then(|name| {
+                        let found = spool_capture::find_monitor(name);
+                        if found.is_none() {
+                            warn!(
+                                "monitor \"{name}\" not found: falling back to the primary monitor"
+                            );
+                        }
+                        found.map(Target::Monitor)
+                    })
+                    .unwrap_or(Target::PrimaryMonitor);
+                Ok(Some(open(
+                    device,
+                    target,
+                    config.backend,
+                    interval(target),
+                    config.cursor,
+                )?))
+            }
+            // Opened once the game runs: fail now if it never could be.
+            Some(_) if config.backend == CaptureBackend::Dxgi => {
+                Err(CaptureError::DxgiWindow.into())
+            }
+            Some(_) if !wgc::is_supported() => Err(CaptureError::Unsupported.into()),
+            Some(_) => Ok(None),
         }
-        // Opened once the game runs: fail now if it never could be.
-        Some(_) if config.backend == CaptureBackend::Dxgi => {
-            return Err(CaptureError::DxgiWindow.into());
-        }
-        Some(_) if !wgc::is_supported() => return Err(CaptureError::Unsupported.into()),
-        Some(_) => None,
     };
+    let mut source = open_initial_source(&device)?;
     let mut encoder = H264Encoder::new(&device, &config.video)?;
     let s = &config.video;
     info!(
@@ -687,6 +695,7 @@ fn run_video(
                 }
             }
         }
+        let mut device_lost = false;
         match source.as_mut().map(|s| s.next_frame(Duration::ZERO)) {
             Some(Ok(Some(frame))) => texture = Some(frame.texture.clone()),
             Some(Ok(None)) if texture.is_some() => {
@@ -696,21 +705,75 @@ fn run_video(
                 info!("the game window closed: waiting for it to come back");
                 (source, texture) = (None, None);
             }
-            Some(Err(e)) => return Err(e.into()),
+            Some(Err(CaptureError::DeviceLost)) => {
+                device_lost = true;
+            }
+            Some(Err(e)) => {
+                // SAFETY: plain getter on a valid D3D11 device.
+                if unsafe { device.GetDeviceRemovedReason() }.is_err() {
+                    device_lost = true;
+                } else {
+                    return Err(e.into());
+                }
+            }
             Some(Ok(None)) | None => {}
         }
         // LIB-09: no allocation nor wait while nobody asks.
         if let Ok(reply) = shots.try_recv() {
             let shot = match &texture {
-                Some(texture) => snapshot(&device, texture).map_err(PipelineError::from),
-                None => Err(PipelineError::NothingCaptured),
+                Some(texture) if !device_lost => {
+                    snapshot(&device, texture).map_err(PipelineError::from)
+                }
+                _ => Err(PipelineError::NothingCaptured),
             };
             let _ = reply.send(shot);
         }
         // Nothing captured yet: WGC sends the first frame right after start.
-        if let Some(texture) = &texture {
-            encoder.encode(texture, pts, &mut |p| push(buffer, tap, 0, &p))?;
-            counters.encoded.fetch_add(1, Ordering::Relaxed);
+        if !device_lost && let Some(tex) = &texture {
+            match encoder.encode(tex, pts, &mut |p| push(buffer, tap, 0, &p)) {
+                Ok(()) => {
+                    counters.encoded.fetch_add(1, Ordering::Relaxed);
+                }
+                Err(e) => {
+                    // SAFETY: plain getter on a valid D3D11 device.
+                    if unsafe { device.GetDeviceRemovedReason() }.is_err() {
+                        device_lost = true;
+                    } else {
+                        return Err(e.into());
+                    }
+                }
+            }
+        }
+        if device_lost {
+            warn!("GPU device removed or reset: recreating D3D11 device, capture and encoder");
+            drop(source.take());
+            (texture, refused) = (None, None);
+            loop {
+                if stop.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+                match create_device(config.adapter)
+                    .map_err(PipelineError::from)
+                    .and_then(|d| {
+                        let enc = H264Encoder::new(&d, &config.video)?;
+                        let src = open_initial_source(&d)?;
+                        Ok((d, enc, src))
+                    }) {
+                    Ok((new_device, new_encoder, new_source)) => {
+                        device = new_device;
+                        encoder = new_encoder;
+                        source = new_source;
+                        pts = rescale(elapsed(), HNS, tb) + 1;
+                        info!("GPU device recovered: capture and encoder restarted");
+                        break;
+                    }
+                    Err(e) => {
+                        warn!("GPU device recovery failed, retrying: {e}");
+                        thread::sleep(AUDIO_RETRY);
+                    }
+                }
+            }
+            continue;
         }
         pts += 1;
     }

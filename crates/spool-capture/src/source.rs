@@ -9,6 +9,7 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_TEXTURE2D_DESC, ID3D11Device,
     ID3D11DeviceContext, ID3D11Texture2D,
 };
+use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET};
 use windows::Win32::Graphics::Gdi::HMONITOR;
 
 use crate::dxgi::DxgiSource;
@@ -22,6 +23,8 @@ pub enum CaptureError {
     Unsupported,
     #[error("the captured window or monitor was closed")]
     Closed,
+    #[error("the GPU device was removed or reset")]
+    DeviceLost,
     #[error(
         "DXGI Desktop Duplication cannot capture the main monitor from this GPU: set `adapter` to the GPU the monitor is plugged into (usually 0 on a laptop)"
     )]
@@ -173,4 +176,14 @@ pub(crate) fn copy_into(
     unsafe { context.CopyResource(&own.texture, surface) };
     own.time_100ns = time_100ns;
     Ok(())
+}
+
+/// Maps DXGI device-removed/reset errors to [`CaptureError::DeviceLost`].
+pub(crate) fn map_windows_error(e: windows::core::Error) -> CaptureError {
+    let code = e.code();
+    if code == DXGI_ERROR_DEVICE_REMOVED || code == DXGI_ERROR_DEVICE_RESET {
+        CaptureError::DeviceLost
+    } else {
+        CaptureError::Windows(e)
+    }
 }
