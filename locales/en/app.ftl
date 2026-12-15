@@ -36,7 +36,10 @@ library-sort-oldest = Oldest first
 library-sort-longest = Longest first
 library-sort-shortest = Shortest first
 library-sort-game = Game (A–Z)
-library-count = { $count } items
+library-count = { $count ->
+    [one] { $count } item
+   *[other] { $count } items
+}
 library-filter-clear = Clear filters
 library-empty = No clips yet. Save one with Alt+F10, the default hotkey.
 library-empty-hint = Start Spool in the background, play a game, and press your clip hotkey to capture the last moments.
@@ -270,7 +273,10 @@ clip-delete-error = Could not delete clip: { $error }
 field-sync-title = External storage & sync
 field-sync-summary = Queued: { $queued } · Uploading: { $uploading } · Synced: { $synced } · Failed: { $failed }
 field-sync-retry = Retry failed
-field-sync-retried = Re-queued { $count } failed upload(s)
+field-sync-retried = { $count ->
+    [one] Re-queued { $count } failed upload
+   *[other] Re-queued { $count } failed uploads
+}
 field-sync-pause-gaming = Pause uploads while a game is running
 field-sync-concurrency = Max concurrent uploads
 field-sync-bandwidth = Upload bandwidth limit (kb/s)
@@ -297,3 +303,30 @@ field-discord-webhook-removed = Discord webhook removed
 field-discord-webhook-hint = From the channel's Integrations > Webhooks. Kept in the OS keychain, never in config.toml; clips are only sent when you post one.
 
 
+
+# Title bar, preview panel and sidebar status (UX-17)
+titlebar-buffer = Buffer
+titlebar-minimize = Minimize
+titlebar-maximize = Maximize
+titlebar-restore = Restore
+titlebar-close = Close
+inspector-show = Show preview panel
+inspector-hide = Hide preview panel
+inspector-open = Open in player
+inspector-empty = Select a clip or screenshot to preview it here.
+sidebar-storage-local = Local storage only
+sidebar-sync-synced = { $count ->
+    [one] { $count } clip synced
+   *[other] { $count } clips synced
+}
+sidebar-sync-pending = { $count ->
+    [one] { $count } upload pending
+   *[other] { $count } uploads pending
+}
+sidebar-sync-failed = { $count ->
+    [one] { $count } upload failed
+   *[other] { $count } uploads failed
+}
+settings-wizard-hint = Run the first-launch setup again: quality, buffer, audio and hotkeys.
+field-device-default = default
+field-monitor-main = main

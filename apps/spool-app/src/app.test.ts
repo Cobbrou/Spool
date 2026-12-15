@@ -1,9 +1,10 @@
 import { readFileSync } from 'node:fs';
-import { FluentResource } from '@fluent/bundle';
+import { FluentBundle, FluentResource } from '@fluent/bundle';
 import { expect, test } from 'vitest';
 import { clock } from './format';
 import { countGames, countTags, filterAndSort } from './lib/filter';
 import { formatHotkeyEvent } from './lib/hotkey';
+import { typeahead } from './lib/typeahead';
 import type { Item } from './types';
 
 function makeItem(overrides: Partial<Item> & { id: string }): Item {
@@ -36,6 +37,32 @@ test('every locale has every message', () => {
       .sort();
   expect(ids('en').length).toBeGreaterThan(0);
   expect(ids('fr')).toEqual(ids('en'));
+});
+
+test('counts use plural forms in both languages', () => {
+  const format = (lang: string, count: number) => {
+    const bundle = new FluentBundle(lang, { useIsolating: false });
+    bundle.addResource(
+      new FluentResource(readFileSync(new URL(`../../../locales/${lang}/app.ftl`, import.meta.url), 'utf8')),
+    );
+    const message = bundle.getMessage('library-count');
+    return message?.value ? bundle.formatPattern(message.value, { count }) : '';
+  };
+  expect(format('en', 1)).toBe('1 item');
+  expect(format('en', 2)).toBe('2 items');
+  expect(format('fr', 1)).toBe('1 élément');
+  expect(format('fr', 2)).toBe('2 éléments');
+});
+
+test('typeahead finds, refines and cycles like a native select', () => {
+  const labels = ['Newest first', 'Oldest first', 'Longest first', 'Shortest first', 'Game (A–Z)'];
+  expect(typeahead(labels, 's', 0)).toBe(3);
+  expect(typeahead(labels, 'lo', 0)).toBe(2);
+  expect(typeahead(labels, 'o', 0)).toBe(1);
+  // A repeated letter moves to the next match, wrapping around.
+  expect(typeahead(['Low', 'Medium', 'Long'], 'll', 0)).toBe(2);
+  expect(typeahead(['Low', 'Medium', 'Long'], 'l', 2)).toBe(0);
+  expect(typeahead(labels, 'x', 0)).toBe(-1);
 });
 
 test('filterAndSort filters by kind, favorites, game, tag, and search', () => {

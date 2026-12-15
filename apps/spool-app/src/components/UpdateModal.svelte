@@ -108,8 +108,9 @@
 <style>
   .backdrop {
     position: fixed;
-    inset: 0;
-    background: rgba(6, 8, 12, 0.72);
+    /* Below the title bar, which keeps its window controls. */
+    inset: 40px 0 0;
+    background: rgba(0, 0, 0, 0.6);
     backdrop-filter: blur(6px);
     display: grid;
     place-items: center;
@@ -121,7 +122,7 @@
     width: 100%;
     max-width: 460px;
     background: var(--bg-elevated);
-    border: 1px solid var(--border-default);
+    border: 1px solid var(--border-subtle);
     border-radius: var(--radius-lg);
     box-shadow: var(--shadow-lg);
     overflow: hidden;
@@ -164,7 +165,7 @@
   .bar {
     height: 8px;
     border-radius: var(--radius-pill);
-    background: var(--bg-input);
+    background: var(--bg-elevated);
     overflow: hidden;
   }
 
@@ -192,8 +193,8 @@
     margin: 0;
     padding: 10px 12px;
     border-radius: var(--radius-sm);
-    background: var(--danger-soft);
-    color: var(--danger);
+    background: var(--status-danger-soft);
+    color: var(--status-danger);
     font-size: 12.5px;
   }
 
@@ -203,6 +204,6 @@
     gap: 8px;
     padding: 14px 22px;
     border-top: 1px solid var(--border-subtle);
-    background: var(--bg-sidebar);
+    background: var(--bg-surface);
   }
 </style>

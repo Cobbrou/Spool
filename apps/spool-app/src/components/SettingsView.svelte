@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { convertFileSrc, invoke } from '@tauri-apps/api/core';
+  import Dropdown from './Dropdown.svelte';
   import HotkeyRecorder from './HotkeyRecorder.svelte';
   import { getLocaleMode, setLocaleMode, t, type LocaleMode } from '../i18n.svelte';
   import { getThemeMode, setThemeMode } from '../theme.svelte';
@@ -12,17 +13,23 @@
     ProbeReport,
     ProbedDisplay,
     QueueSummary,
-    ThemeMode,
     UpdateCheckResult,
   } from '../types';
 
   type Tab = 'general' | 'capture' | 'audio' | 'hotkeys' | 'games' | 'storage';
 
   const RESOLUTIONS = [
-    { label: '1280 × 720 (720p)', w: 1280, h: 720 },
-    { label: '1920 × 1080 (1080p)', w: 1920, h: 1080 },
-    { label: '2560 × 1440 (1440p)', w: 2560, h: 1440 },
+    { label: '1280 × 720 (720p)', value: '1280x720' },
+    { label: '1920 × 1080 (1080p)', value: '1920x1080' },
+    { label: '2560 × 1440 (1440p)', value: '2560x1440' },
   ];
+  const FPS = [30, 60].map((v) => ({ value: v, label: `${v} FPS` }));
+  const RATE_CONTROLS = (['vbr', 'cbr', 'cqp'] as const).map((v) => ({ value: v, label: v.toUpperCase() }));
+  const LOG_LEVELS = (['error', 'warn', 'info', 'debug', 'trace'] as const).map((v) => ({
+    value: v,
+    label: v[0].toUpperCase() + v.slice(1),
+  }));
+  const AUDIO_BITRATES = [96, 128, 160, 192, 256].map((v) => ({ value: v, label: `${v} kb/s` }));
 
   let {
     configState,
@@ -31,6 +38,7 @@
     onSaved,
     onCheckUpdate,
     onInstallUpdate,
+    onOpenWizard,
     onToast,
   }: {
     configState: ConfigState | null;
@@ -39,6 +47,7 @@
     onSaved: (config: Config) => void;
     onCheckUpdate: () => void;
     onInstallUpdate: () => void;
+    onOpenWizard: () => void;
     onToast: (text: string, tone?: 'info' | 'success' | 'error') => void;
   } = $props();
 
@@ -149,6 +158,44 @@
       onToast(String(e), 'error');
     }
   }
+
+  const themeOptions = $derived([
+    { value: 'system' as const, label: t('theme-system') },
+    { value: 'dark' as const, label: t('theme-dark') },
+    { value: 'light' as const, label: t('theme-light') },
+  ]);
+  const languageOptions = $derived([
+    { value: 'auto' as const, label: t('language-auto') },
+    { value: 'en' as const, label: t('language-en') },
+    { value: 'fr' as const, label: t('language-fr') },
+  ]);
+  const channelOptions = $derived([
+    { value: 'stable' as const, label: t('update-channel-stable') },
+    { value: 'beta' as const, label: t('update-channel-beta') },
+  ]);
+  const qualityOptions = $derived(
+    (['low', 'medium', 'high', 'ultra', 'custom'] as const).map((v) => ({ value: v, label: t(`field-quality-${v}`) })),
+  );
+  const backendOptions = $derived(
+    (['auto', 'wgc', 'dxgi'] as const).map((v) => ({ value: v, label: t(`field-backend-${v}`) })),
+  );
+  // '' is Windows' own choice; null in the config.
+  const monitorOptions = $derived([
+    { value: '', label: t('field-monitor-primary') },
+    ...displays.map((d) => ({
+      value: d.name,
+      label:
+        `${d.name} (${d.width} × ${d.height}${d.refresh_hz ? ` @ ${d.refresh_hz} Hz` : ''})` +
+        (d.main ? ` · ${t('field-monitor-main')}` : ''),
+    })),
+  ]);
+  const deviceOptions = (devices: AudioDevices['outputs']) => [
+    { value: '', label: t('field-audio-device-default') },
+    ...devices.map((d) => ({
+      value: d.id,
+      label: d.is_default ? `${d.name} · ${t('field-device-default')}` : d.name,
+    })),
+  ];
 
   let tab = $state<Tab>('general');
   let draft = $state<Config | null>(null);
@@ -302,30 +349,25 @@
         <div class="field-group">
           <div class="field-row">
             <label for="pref-theme">{t('theme-label')}</label>
-            <select
-              id="pref-theme"
-              class="select"
-              value={getThemeMode()}
-              onchange={(e) => setThemeMode(e.currentTarget.value as ThemeMode)}
-            >
-              <option value="system">{t('theme-system')}</option>
-              <option value="dark">{t('theme-dark')}</option>
-              <option value="light">{t('theme-light')}</option>
-            </select>
+            <Dropdown id="pref-theme" value={getThemeMode()} options={themeOptions} onchange={setThemeMode} />
           </div>
 
           <div class="field-row">
             <label for="pref-lang">{t('language-label')}</label>
-            <select
+            <Dropdown
               id="pref-lang"
-              class="select"
               value={getLocaleMode()}
-              onchange={(e) => setLocaleMode(e.currentTarget.value as LocaleMode)}
-            >
-              <option value="auto">{t('language-auto')}</option>
-              <option value="en">{t('language-en')}</option>
-              <option value="fr">{t('language-fr')}</option>
-            </select>
+              options={languageOptions}
+              onchange={(mode: LocaleMode) => setLocaleMode(mode)}
+            />
+          </div>
+
+          <div class="field-row">
+            <div>
+              <span>{t('nav-setup-wizard')}</span>
+              <p class="hint">{t('settings-wizard-hint')}</p>
+            </div>
+            <button class="btn btn-sm" onclick={onOpenWizard}>{t('nav-setup-wizard')}</button>
           </div>
 
           <label class="toggle-row">
@@ -408,13 +450,10 @@
             </div>
           </label>
 
-          <label class="field">
-            <span>{t('field-update-channel')}</span>
-            <select bind:value={draft.updates.channel}>
-              <option value="stable">{t('update-channel-stable')}</option>
-              <option value="beta">{t('update-channel-beta')}</option>
-            </select>
-          </label>
+          <div class="field-row">
+            <label for="update-channel">{t('field-update-channel')}</label>
+            <Dropdown id="update-channel" bind:value={draft.updates.channel} options={channelOptions} />
+          </div>
 
           <div class="update-card">
             <div class="update-top">
@@ -456,13 +495,7 @@
 
           <div class="field-row">
             <label for="logs-level">{t('field-logs-level')}</label>
-            <select id="logs-level" class="select" bind:value={draft.logs.level}>
-              <option value="error">Error</option>
-              <option value="warn">Warn</option>
-              <option value="info">Info</option>
-              <option value="debug">Debug</option>
-              <option value="trace">Trace</option>
-            </select>
+            <Dropdown id="logs-level" bind:value={draft.logs.level} options={LOG_LEVELS} />
           </div>
 
           <div class="field-row">
@@ -488,44 +521,28 @@
         <div class="field-group">
           <div class="field-row">
             <label for="video-res">{t('field-video-resolution')}</label>
-            <select
+            <Dropdown
               id="video-res"
-              class="select"
+              mono
               value={currentResolutionKey()}
-              onchange={(e) => setResolution(e.currentTarget.value)}
-            >
-              {#each RESOLUTIONS as res (res.label)}
-                <option value={`${res.w}x${res.h}`}>{res.label}</option>
-              {/each}
-            </select>
+              options={RESOLUTIONS}
+              onchange={setResolution}
+            />
           </div>
 
           <div class="field-row">
             <label for="video-fps">{t('field-video-fps')}</label>
-            <select id="video-fps" class="select" bind:value={draft.video.fps}>
-              <option value={30}>30 FPS</option>
-              <option value={60}>60 FPS</option>
-            </select>
+            <Dropdown id="video-fps" mono bind:value={draft.video.fps} options={FPS} />
           </div>
 
           <div class="field-row">
             <label for="video-quality">{t('field-video-quality')}</label>
-            <select id="video-quality" class="select" bind:value={draft.video.quality}>
-              <option value="low">{t('field-quality-low')}</option>
-              <option value="medium">{t('field-quality-medium')}</option>
-              <option value="high">{t('field-quality-high')}</option>
-              <option value="ultra">{t('field-quality-ultra')}</option>
-              <option value="custom">{t('field-quality-custom')}</option>
-            </select>
+            <Dropdown id="video-quality" bind:value={draft.video.quality} options={qualityOptions} />
           </div>
 
           <div class="field-row">
             <label for="video-rc">{t('field-video-rate-control')}</label>
-            <select id="video-rc" class="select" bind:value={draft.video.rate_control}>
-              <option value="vbr">VBR</option>
-              <option value="cbr">CBR</option>
-              <option value="cqp">CQP</option>
-            </select>
+            <Dropdown id="video-rc" mono bind:value={draft.video.rate_control} options={RATE_CONTROLS} />
           </div>
 
           {#if draft.video.quality === 'custom'}
@@ -552,31 +569,19 @@
 
           <div class="field-row">
             <label for="capture-monitor">{t('field-capture-monitor')}</label>
-            <select
+            <Dropdown
               id="capture-monitor"
-              class="select"
               value={draft.capture.monitor ?? ''}
-              onchange={(e) => {
-                if (!draft) return;
-                draft.capture.monitor = e.currentTarget.value || null;
+              options={monitorOptions}
+              onchange={(name) => {
+                if (draft) draft.capture.monitor = name || null;
               }}
-            >
-              <option value="">{t('field-monitor-primary')}</option>
-              {#each displays as d (d.name)}
-                <option value={d.name}>
-                  {d.name} ({d.width}×{d.height}{d.refresh_hz ? ` @ ${d.refresh_hz} Hz` : ''}{d.main ? ' ★' : ''})
-                </option>
-              {/each}
-            </select>
+            />
           </div>
 
           <div class="field-row">
             <label for="capture-backend">{t('field-capture-backend')}</label>
-            <select id="capture-backend" class="select" bind:value={draft.capture.backend}>
-              <option value="auto">{t('field-backend-auto')}</option>
-              <option value="wgc">{t('field-backend-wgc')}</option>
-              <option value="dxgi">{t('field-backend-dxgi')}</option>
-            </select>
+            <Dropdown id="capture-backend" bind:value={draft.capture.backend} options={backendOptions} />
           </div>
 
           <label class="toggle-row">
@@ -640,19 +645,14 @@
           {#if draft.audio.system}
             <div class="field-row">
               <label for="audio-out-dev">{t('field-audio-output-device')}</label>
-              <select
+              <Dropdown
                 id="audio-out-dev"
-                class="select"
                 value={draft.audio.system_device ?? ''}
-                onchange={(e) => {
-                  if (draft) draft.audio.system_device = e.currentTarget.value || null;
+                options={deviceOptions(audioDevices.outputs)}
+                onchange={(id) => {
+                  if (draft) draft.audio.system_device = id || null;
                 }}
-              >
-                <option value="">{t('field-audio-device-default')}</option>
-                {#each audioDevices.outputs as dev (dev.id)}
-                  <option value={dev.id}>{dev.name}{dev.is_default ? ' ★' : ''}</option>
-                {/each}
-              </select>
+              />
             </div>
           {/if}
 
@@ -664,31 +664,20 @@
           {#if draft.audio.microphone}
             <div class="field-row">
               <label for="audio-in-dev">{t('field-audio-input-device')}</label>
-              <select
+              <Dropdown
                 id="audio-in-dev"
-                class="select"
                 value={draft.audio.microphone_device ?? ''}
-                onchange={(e) => {
-                  if (draft) draft.audio.microphone_device = e.currentTarget.value || null;
+                options={deviceOptions(audioDevices.inputs)}
+                onchange={(id) => {
+                  if (draft) draft.audio.microphone_device = id || null;
                 }}
-              >
-                <option value="">{t('field-audio-device-default')}</option>
-                {#each audioDevices.inputs as dev (dev.id)}
-                  <option value={dev.id}>{dev.name}{dev.is_default ? ' ★' : ''}</option>
-                {/each}
-              </select>
+              />
             </div>
           {/if}
 
           <div class="field-row">
             <label for="audio-br">{t('field-audio-bitrate')}</label>
-            <select id="audio-br" class="select" bind:value={draft.audio.bitrate_kbps}>
-              <option value={96}>96 kb/s</option>
-              <option value={128}>128 kb/s</option>
-              <option value={160}>160 kb/s</option>
-              <option value={192}>192 kb/s</option>
-              <option value={256}>256 kb/s</option>
-            </select>
+            <Dropdown id="audio-br" mono bind:value={draft.audio.bitrate_kbps} options={AUDIO_BITRATES} />
           </div>
         </div>
       {:else if tab === 'hotkeys'}
@@ -712,7 +701,7 @@
           {#each draft.hotkeys.short_clips as sc, i (i)}
             <div class="list-row">
               <span class="mono">{sc.keys}</span>
-              <span class="muted">{sc.secs}s</span>
+              <span class="muted mono">{sc.secs}s</span>
               <button class="btn btn-sm btn-ghost" onclick={() => removeShortClip(i)}>{t('field-remove')}</button>
             </div>
           {/each}
@@ -893,7 +882,7 @@
                   })}
                 </p>
                 {#if syncSummary.failed > 0}
-                  <button class="btn-secondary" type="button" onclick={retryFailedSync}>
+                  <button class="btn btn-sm" type="button" onclick={retryFailedSync}>
                     {t('field-sync-retry')}
                   </button>
                 {/if}
@@ -954,7 +943,7 @@
                     <span>{backend.name} ({backend.type} · {backend.id})</span>
                   </label>
                   <button
-                    class="btn-secondary"
+                    class="btn btn-sm"
                     type="button"
                     disabled={testingBackend === backend.id}
                     onclick={() => testBackend(backend.id)}
@@ -1035,14 +1024,14 @@
   }
 
   .tab:hover {
-    background: var(--bg-surface-hover);
+    background: var(--bg-elevated-hover);
     color: var(--text-primary);
   }
 
   .tab.active {
-    background: var(--accent-soft);
-    color: var(--accent);
-    font-weight: 600;
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    box-shadow: inset 2px 0 0 var(--accent);
   }
 
   .panel {
@@ -1101,7 +1090,7 @@
     overflow-y: auto;
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-md);
-    background: var(--bg-surface);
+    background: var(--bg-elevated);
     display: flex;
     flex-direction: column;
   }
@@ -1161,11 +1150,6 @@
     white-space: nowrap;
   }
 
-  .mono {
-    font-family: ui-monospace, 'Cascadia Mono', monospace;
-    font-size: 13px;
-  }
-
   .divider {
     border: 0;
     border-top: 1px solid var(--border-subtle);
@@ -1185,7 +1169,7 @@
     gap: 12px;
     padding: 8px 12px;
     border-radius: var(--radius-sm);
-    background: var(--bg-surface);
+    background: var(--bg-elevated);
     border: 1px solid var(--border-subtle);
   }
 
@@ -1201,13 +1185,13 @@
   }
 
   .muted {
-    color: var(--text-muted);
+    color: var(--text-secondary);
   }
 
   .update-card {
     padding: 14px 16px;
     border-radius: var(--radius-md);
-    background: var(--bg-surface);
+    background: var(--bg-elevated);
     border: 1px solid var(--border-subtle);
     display: flex;
     flex-direction: column;
@@ -1239,6 +1223,6 @@
   .blocker-note {
     margin: 0;
     font-size: 12px;
-    color: var(--gold);
+    color: var(--text-primary);
   }
 </style>

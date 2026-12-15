@@ -36,7 +36,10 @@ library-sort-oldest = Plus anciens
 library-sort-longest = Plus longs
 library-sort-shortest = Plus courts
 library-sort-game = Jeu (A–Z)
-library-count = { $count } éléments
+library-count = { $count ->
+    [one] { $count } élément
+   *[other] { $count } éléments
+}
 library-filter-clear = Effacer les filtres
 library-empty = Aucun clip pour l'instant. Enregistrez-en un avec Alt+F10, le raccourci par défaut.
 library-empty-hint = Lancez Spool en arrière-plan, jouez à un jeu et appuyez sur votre raccourci pour sauvegarder les derniers instants.
@@ -270,7 +273,10 @@ clip-delete-error = Impossible de supprimer le clip : { $error }
 field-sync-title = Stockage externe et synchronisation
 field-sync-summary = En file : { $queued } · En cours : { $uploading } · Synchronisés : { $synced } · Échecs : { $failed }
 field-sync-retry = Réessayer les échecs
-field-sync-retried = { $count } envoi(s) remis en file
+field-sync-retried = { $count ->
+    [one] { $count } envoi remis en file
+   *[other] { $count } envois remis en file
+}
 field-sync-pause-gaming = Mettre en pause les envois pendant un jeu
 field-sync-concurrency = Envois simultanés max
 field-sync-bandwidth = Limite de bande passante (ko/s)
@@ -297,3 +303,30 @@ field-discord-webhook-removed = Webhook Discord supprimé
 field-discord-webhook-hint = Depuis Intégrations > Webhooks du salon. Gardé dans le trousseau du système, jamais dans config.toml ; un clip n'est envoyé que quand vous le publiez.
 
 
+
+# Barre de titre, panneau d'aperçu et état de la barre latérale (UX-17)
+titlebar-buffer = Tampon
+titlebar-minimize = Réduire
+titlebar-maximize = Agrandir
+titlebar-restore = Restaurer
+titlebar-close = Fermer
+inspector-show = Afficher le panneau d'aperçu
+inspector-hide = Masquer le panneau d'aperçu
+inspector-open = Ouvrir dans le lecteur
+inspector-empty = Sélectionnez un clip ou une capture pour l'afficher ici.
+sidebar-storage-local = Stockage local uniquement
+sidebar-sync-synced = { $count ->
+    [one] { $count } clip synchronisé
+   *[other] { $count } clips synchronisés
+}
+sidebar-sync-pending = { $count ->
+    [one] { $count } envoi en attente
+   *[other] { $count } envois en attente
+}
+sidebar-sync-failed = { $count ->
+    [one] { $count } envoi en échec
+   *[other] { $count } envois en échec
+}
+settings-wizard-hint = Relancer la configuration du premier démarrage : qualité, tampon, audio et raccourcis.
+field-device-default = par défaut
+field-monitor-main = principal

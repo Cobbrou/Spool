@@ -1,4 +1,5 @@
 <script lang="ts">
+  import X from '@lucide/svelte/icons/x';
   import type { ToastMessage } from '../types';
 
   let { toasts, onDismiss }: { toasts: ToastMessage[]; onDismiss: (id: number) => void } = $props();
@@ -10,7 +11,7 @@
       <div class="toast toast-{toast.tone}" role={toast.tone === 'error' ? 'alert' : 'status'}>
         <span class="dot" aria-hidden="true"></span>
         <span class="text">{toast.text}</span>
-        <button class="close" onclick={() => onDismiss(toast.id)} aria-label="Dismiss">×</button>
+        <button class="close" onclick={() => onDismiss(toast.id)} aria-label="Dismiss"><X size={14} /></button>
       </div>
     {/each}
   </div>
@@ -36,7 +37,7 @@
     padding: 10px 14px;
     border-radius: var(--radius-md);
     background: var(--bg-elevated);
-    border: 1px solid var(--border-default);
+    border: 1px solid var(--border-subtle);
     box-shadow: var(--shadow-md);
     color: var(--text-primary);
     pointer-events: auto;
@@ -52,15 +53,15 @@
   }
 
   .toast-success .dot {
-    background: var(--success);
+    background: var(--status-live);
   }
 
   .toast-error .dot {
-    background: var(--danger);
+    background: var(--status-danger);
   }
 
   .toast-error {
-    border-color: var(--danger);
+    border-color: var(--status-danger);
   }
 
   .text {
@@ -81,7 +82,7 @@
 
   .close:hover {
     color: var(--text-primary);
-    background: var(--bg-surface-hover);
+    background: var(--bg-elevated-hover);
   }
 
   @keyframes toast-in {

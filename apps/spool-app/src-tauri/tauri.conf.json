@@ -15,6 +15,9 @@
         "title": "Spool",
         "width": 1280,
         "height": 800,
+        "minWidth": 1024,
+        "minHeight": 640,
+        "decorations": false,
         "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --enable-blink-features=AudioVideoTracks"
       }
     ],

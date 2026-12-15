@@ -90,11 +90,12 @@
     min-width: 150px;
     padding: 7px 12px;
     border-radius: var(--radius-sm);
-    border: 1px solid var(--border-default);
-    background: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-elevated);
     color: var(--text-primary);
-    font-family: ui-monospace, 'Cascadia Mono', monospace;
-    font-size: 13px;
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 12px;
     font-weight: 600;
     cursor: pointer;
     transition: border-color 120ms ease, background 120ms ease, box-shadow 120ms ease;
@@ -112,8 +113,8 @@
   .recorder.recording {
     border-color: var(--accent);
     background: var(--accent-soft);
-    color: var(--accent-hover);
-    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 30%, transparent);
+    color: var(--text-primary);
+    box-shadow: 0 0 0 2px var(--accent-soft);
   }
 
   .keys {

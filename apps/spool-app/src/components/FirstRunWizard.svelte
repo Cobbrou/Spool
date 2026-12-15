@@ -1,10 +1,11 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
+  import Dropdown from './Dropdown.svelte';
   import HotkeyRecorder from './HotkeyRecorder.svelte';
   import { getLocaleMode, setLocaleMode, t, type LocaleMode } from '../i18n.svelte';
   import { getThemeMode, setThemeMode } from '../theme.svelte';
-  import type { Config, ProbeReport, ThemeMode } from '../types';
+  import type { Config, ProbeReport } from '../types';
 
   let {
     initialConfig,
@@ -26,6 +27,27 @@
   let autoUpdateChoice = $state<'yes' | 'no' | null>(null);
   let saving = $state(false);
   let probe = $state<ProbeReport | null>(null);
+
+  const BUFFER_LENGTHS = [
+    { value: 15, label: '15 s' },
+    { value: 30, label: '30 s' },
+    { value: 60, label: '60 s' },
+    { value: 120, label: '2 min' },
+    { value: 300, label: '5 min' },
+  ];
+  const qualityOptions = $derived(
+    (['low', 'medium', 'high', 'ultra', 'custom'] as const).map((v) => ({ value: v, label: t(`field-quality-${v}`) })),
+  );
+  const themeOptions = $derived([
+    { value: 'system' as const, label: t('theme-system') },
+    { value: 'dark' as const, label: t('theme-dark') },
+    { value: 'light' as const, label: t('theme-light') },
+  ]);
+  const languageOptions = $derived([
+    { value: 'auto' as const, label: t('language-auto') },
+    { value: 'en' as const, label: t('language-en') },
+    { value: 'fr' as const, label: t('language-fr') },
+  ]);
 
   onMount(async () => {
     try {
@@ -128,12 +150,7 @@
 
         <div class="row">
           <label for="wiz-quality">{t('field-video-quality')}</label>
-          <select id="wiz-quality" class="select" bind:value={draft.video.quality}>
-            <option value="low">{t('field-quality-low')}</option>
-            <option value="medium">{t('field-quality-medium')}</option>
-            <option value="high">{t('field-quality-high')}</option>
-            <option value="ultra">{t('field-quality-ultra')}</option>
-          </select>
+          <Dropdown id="wiz-quality" bind:value={draft.video.quality} options={qualityOptions} />
         </div>
 
         <label class="toggle">
@@ -149,13 +166,7 @@
 
         <div class="row">
           <label for="wiz-buf">{t('field-buffer-length')}</label>
-          <select id="wiz-buf" class="select" bind:value={draft.buffer.length_secs}>
-            <option value={15}>15 s</option>
-            <option value={30}>30 s</option>
-            <option value={60}>60 s</option>
-            <option value={120}>2 min</option>
-            <option value={300}>5 min</option>
-          </select>
+          <Dropdown id="wiz-buf" mono bind:value={draft.buffer.length_secs} options={BUFFER_LENGTHS} />
         </div>
 
         <label class="toggle">
@@ -191,30 +202,17 @@
 
         <div class="row">
           <label for="wiz-theme">{t('theme-label')}</label>
-          <select
-            id="wiz-theme"
-            class="select"
-            value={getThemeMode()}
-            onchange={(e) => setThemeMode(e.currentTarget.value as ThemeMode)}
-          >
-            <option value="system">{t('theme-system')}</option>
-            <option value="dark">{t('theme-dark')}</option>
-            <option value="light">{t('theme-light')}</option>
-          </select>
+          <Dropdown id="wiz-theme" value={getThemeMode()} options={themeOptions} onchange={setThemeMode} />
         </div>
 
         <div class="row">
           <label for="wiz-lang">{t('language-label')}</label>
-          <select
+          <Dropdown
             id="wiz-lang"
-            class="select"
             value={getLocaleMode()}
-            onchange={(e) => setLocaleMode(e.currentTarget.value as LocaleMode)}
-          >
-            <option value="auto">{t('language-auto')}</option>
-            <option value="en">{t('language-en')}</option>
-            <option value="fr">{t('language-fr')}</option>
-          </select>
+            options={languageOptions}
+            onchange={(mode: LocaleMode) => setLocaleMode(mode)}
+          />
         </div>
 
         <fieldset class="updates-choice">
@@ -264,8 +262,9 @@
 <style>
   .backdrop {
     position: fixed;
-    inset: 0;
-    background: rgba(6, 8, 12, 0.72);
+    /* Below the title bar, which keeps its window controls. */
+    inset: 40px 0 0;
+    background: rgba(0, 0, 0, 0.6);
     backdrop-filter: blur(6px);
     display: grid;
     place-items: center;
@@ -277,7 +276,7 @@
     width: 100%;
     max-width: 540px;
     background: var(--bg-elevated);
-    border: 1px solid var(--border-default);
+    border: 1px solid var(--border-subtle);
     border-radius: var(--radius-lg);
     box-shadow: var(--shadow-lg);
     overflow: hidden;
@@ -298,7 +297,7 @@
     padding: 2px 8px;
     border-radius: var(--radius-pill);
     background: var(--accent-soft);
-    color: var(--accent);
+    color: var(--text-primary);
     font-size: 11px;
     font-weight: 700;
     margin-bottom: 6px;
@@ -357,20 +356,22 @@
     gap: 2px;
     padding: 12px 8px;
     border-radius: var(--radius-md);
-    border: 1px solid var(--border-default);
-    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-elevated);
     cursor: pointer;
   }
 
   .choice-card span {
-    font-size: 11.5px;
-    color: var(--text-muted);
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 11px;
+    color: var(--text-secondary);
   }
 
   .choice-card.selected {
     border-color: var(--accent);
     background: var(--accent-soft);
-    color: var(--accent);
+    color: var(--text-primary);
   }
 
   .row {
@@ -437,6 +438,6 @@
     justify-content: space-between;
     padding: 14px 22px;
     border-top: 1px solid var(--border-subtle);
-    background: var(--bg-sidebar);
+    background: var(--bg-surface);
   }
 </style>

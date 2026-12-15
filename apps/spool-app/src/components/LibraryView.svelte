@@ -1,8 +1,13 @@
 <script lang="ts">
+  import Clapperboard from '@lucide/svelte/icons/clapperboard';
+  import PanelRightOpen from '@lucide/svelte/icons/panel-right-open';
+  import RefreshCw from '@lucide/svelte/icons/refresh-cw';
+  import Star from '@lucide/svelte/icons/star';
   import { convertFileSrc } from '@tauri-apps/api/core';
   import { clock } from '../format';
   import { currentLang, t } from '../i18n.svelte';
   import type { FilterKind, GameArtworkInfo, Item, SortOption } from '../types';
+  import Dropdown from './Dropdown.svelte';
 
   let {
     items,
@@ -15,15 +20,16 @@
     selectedGame,
     selectedGameArtwork = null,
     selectedTag,
-    searchInput = $bindable<HTMLInputElement | undefined>(undefined),
-    onSearchChange,
+    selectedId,
+    inspectorOpen,
     onSortChange,
     onClearFilters,
     onRefresh,
+    onSelectItem,
     onOpenItem,
     onToggleFavorite,
-    onDeleteItem,
     onSelectTag,
+    onShowInspector,
   }: {
     items: Item[];
     totalItems: number;
@@ -35,21 +41,22 @@
     selectedGame: string | null;
     selectedGameArtwork?: GameArtworkInfo | null;
     selectedTag: string | null;
-    searchInput?: HTMLInputElement;
-    onSearchChange: (value: string) => void;
+    /// The item shown in the inspector, outlined in the grid.
+    selectedId: string | null;
+    inspectorOpen: boolean;
     onSortChange: (value: SortOption) => void;
     onClearFilters: () => void;
     onRefresh: () => void;
+    onSelectItem: (item: Item) => void;
     onOpenItem: (item: Item) => void;
     onToggleFavorite: (item: Item) => void;
-    onDeleteItem: (item: Item) => Promise<void>;
     onSelectTag: (tag: string) => void;
+    onShowInspector: () => void;
   } = $props();
 
   const PAGE_SIZE = 120;
 
   let hovered = $state<string | null>(null);
-  let confirmingDeleteId = $state<string | null>(null);
   let visibleCount = $state(PAGE_SIZE);
   let sentinel = $state<HTMLDivElement | undefined>(undefined);
 
@@ -82,6 +89,14 @@
     search.trim().length > 0 || kind !== 'all' || favoritesOnly || selectedGame !== null || selectedTag !== null,
   );
 
+  const sortOptions = $derived<{ value: SortOption; label: string }[]>([
+    { value: 'newest', label: t('library-sort-newest') },
+    { value: 'oldest', label: t('library-sort-oldest') },
+    { value: 'longest', label: t('library-sort-longest') },
+    { value: 'shortest', label: t('library-sort-shortest') },
+    { value: 'game', label: t('library-sort-game') },
+  ]);
+
   const dateFormatter = $derived(
     new Intl.DateTimeFormat(currentLang(), { dateStyle: 'medium', timeStyle: 'short' }),
   );
@@ -90,72 +105,50 @@
 
 <section class="library" aria-label={t('nav-library')}>
   <header class="toolbar">
-    <div class="search-wrap">
-      <svg class="search-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-        <circle cx="11" cy="11" r="7" />
-        <path d="m20 20-3.5-3.5" stroke-linecap="round" />
-      </svg>
-      <input
-        bind:this={searchInput}
-        class="input search-input"
-        type="search"
-        value={search}
-        placeholder={t('library-search-placeholder')}
-        aria-label={t('library-search-placeholder')}
-        oninput={(e) => onSearchChange(e.currentTarget.value)}
-      />
-      {#if search}
-        <button
-          class="clear-btn"
-          onclick={() => onSearchChange('')}
-          aria-label={t('library-search-clear')}
-          title={t('library-search-clear')}
-        >
-          ×
-        </button>
+    <div class="toolbar-left">
+      <span class="result-count mono">{t('library-count', { count: items.length })}</span>
+      {#if hasFilters}
+        {#if kind !== 'all'}
+          <span class="chip">{kind === 'clip' ? t('nav-clips') : t('nav-screenshots')}</span>
+        {/if}
+        {#if favoritesOnly}
+          <span class="chip"><Star size={12} aria-hidden="true" />{t('nav-favorites')}</span>
+        {/if}
+        {#if selectedGame}
+          <span class="chip">{selectedGame}</span>
+        {/if}
+        {#if selectedTag}
+          <span class="chip">#{selectedTag}</span>
+        {/if}
+        {#if search.trim()}
+          <span class="chip">“{search.trim()}”</span>
+        {/if}
+        <button class="btn btn-sm btn-ghost" onclick={onClearFilters}>{t('library-filter-clear')}</button>
       {/if}
     </div>
 
     <div class="toolbar-right">
-      <span class="result-count">{t('library-count', { count: items.length })}</span>
-      <label class="sort-wrap">
-        <span class="sr-only">{t('library-sort-label')}</span>
-        <select
-          class="select"
-          value={sort}
-          aria-label={t('library-sort-label')}
-          onchange={(e) => onSortChange(e.currentTarget.value as SortOption)}
-        >
-          <option value="newest">{t('library-sort-newest')}</option>
-          <option value="oldest">{t('library-sort-oldest')}</option>
-          <option value="longest">{t('library-sort-longest')}</option>
-          <option value="shortest">{t('library-sort-shortest')}</option>
-          <option value="game">{t('library-sort-game')}</option>
-        </select>
-      </label>
-      <button class="btn btn-ghost btn-sm" onclick={onRefresh} title={t('library-refresh')} aria-label={t('library-refresh')}>
-        ↻
+      <Dropdown value={sort} options={sortOptions} onchange={onSortChange} ariaLabel={t('library-sort-label')} />
+      <button
+        class="btn btn-ghost btn-icon"
+        onclick={onRefresh}
+        title={t('library-refresh')}
+        aria-label={t('library-refresh')}
+      >
+        <RefreshCw />
       </button>
+      {#if !inspectorOpen}
+        <button
+          class="btn btn-ghost btn-icon"
+          onclick={onShowInspector}
+          title={t('inspector-show')}
+          aria-label={t('inspector-show')}
+        >
+          <PanelRightOpen />
+        </button>
+      {/if}
     </div>
   </header>
-
-  {#if hasFilters}
-    <div class="active-filters">
-      {#if kind !== 'all'}
-        <span class="chip">{kind === 'clip' ? t('nav-clips') : t('nav-screenshots')}</span>
-      {/if}
-      {#if favoritesOnly}
-        <span class="chip chip-gold">★ {t('nav-favorites')}</span>
-      {/if}
-      {#if selectedGame}
-        <span class="chip">{selectedGame}</span>
-      {/if}
-      {#if selectedTag}
-        <span class="chip">#{selectedTag}</span>
-      {/if}
-      <button class="btn btn-sm btn-ghost" onclick={onClearFilters}>{t('library-filter-clear')}</button>
-    </div>
-  {/if}
 
   <div class="content">
     {#if selectedGame && (selectedGameArtwork?.header || selectedGameArtwork?.cover)}
@@ -169,7 +162,7 @@
           {/if}
           <div class="game-banner-meta">
             <h2>{selectedGame}</h2>
-            <span class="game-banner-count">{t('library-count', { count: items.length })}</span>
+            <span class="game-banner-count mono">{t('library-count', { count: items.length })}</span>
           </div>
         </div>
       </div>
@@ -180,7 +173,7 @@
       </div>
     {:else if totalItems === 0}
       <div class="state-box">
-        <div class="state-icon" aria-hidden="true">🎬</div>
+        <Clapperboard size={32} class="state-icon" aria-hidden="true" />
         <p class="state-title">{t('library-empty')}</p>
         <p class="state-hint">{t('library-empty-hint')}</p>
       </div>
@@ -192,15 +185,25 @@
     {:else}
       <div class="grid" role="list">
         {#each visibleItems as item (item.id)}
+          {@const selected = item.id === selectedId}
+          {@const screenshot = item.kind === 'screenshot'}
           <article
             class="card"
+            class:selected
             role="listitem"
             onmouseenter={() => (hovered = item.id)}
             onmouseleave={() => (hovered = null)}
           >
             <div class="media-wrap">
-              <button class="media-trigger" onclick={() => onOpenItem(item)} aria-label={`${item.game.name} · ${formatDate(item.created_at)}`}>
-                {#if hovered === item.id && item.kind !== 'screenshot'}
+              <!-- Click selects (shown in the inspector), double-click opens the player. -->
+              <button
+                class="media-trigger"
+                aria-current={selected}
+                onclick={() => onSelectItem(item)}
+                ondblclick={() => onOpenItem(item)}
+                aria-label={`${item.game.name} · ${formatDate(item.created_at)}`}
+              >
+                {#if hovered === item.id && !screenshot}
                   <!-- Hover preview (LIB-03): the clip itself, muted. -->
                   <video
                     src={convertFileSrc(item.path)}
@@ -209,60 +212,45 @@
                     autoplay
                     loop
                   ></video>
-                {:else if item.kind === 'screenshot'}
+                {:else if screenshot}
                   <img src={convertFileSrc(item.path)} alt="" loading="lazy" />
                 {:else if item.thumbnail}
                   <img src={convertFileSrc(item.thumbnail)} alt="" loading="lazy" />
                 {:else}
                   <span class="blank"></span>
                 {/if}
-                <span class="badge-duration">
-                  {item.kind === 'screenshot' ? t('library-screenshot') : clock(item.duration_ms)}
-                </span>
-                {#if item.video?.height && item.kind !== 'screenshot'}
-                  <span class="badge-quality">{item.video.height}p{item.video.fps ? ` ${item.video.fps}` : ''}</span>
+                {#if screenshot}
+                  <span class="badge badge-right">{t('library-screenshot')}</span>
+                {:else}
+                  <span class="badge badge-right mono">{clock(item.duration_ms)}</span>
+                  {#if item.video?.height}
+                    <span class="badge badge-left mono">{item.video.height}p{item.video.fps ? ` ${item.video.fps}` : ''}</span>
+                  {/if}
                 {/if}
               </button>
 
               <button
                 class="fav-btn"
                 class:is-fav={item.favorite}
-                onclick={(e) => {
-                  e.stopPropagation();
-                  onToggleFavorite(item);
-                }}
+                aria-pressed={item.favorite}
+                onclick={() => onToggleFavorite(item)}
                 aria-label={item.favorite ? t('library-favorite-remove') : t('library-favorite-add')}
                 title={item.favorite ? t('library-favorite-remove') : t('library-favorite-add')}
               >
-                {item.favorite ? '★' : '☆'}
-              </button>
-
-              <button
-                class="del-btn"
-                class:confirming={confirmingDeleteId === item.id}
-                onclick={(e) => {
-                  e.stopPropagation();
-                  if (confirmingDeleteId === item.id) {
-                    confirmingDeleteId = null;
-                    void onDeleteItem(item);
-                  } else {
-                    confirmingDeleteId = item.id;
-                  }
-                }}
-                onblur={() => {
-                  if (confirmingDeleteId === item.id) confirmingDeleteId = null;
-                }}
-                aria-label={confirmingDeleteId === item.id ? t('clip-delete-confirm') : t('clip-delete')}
-                title={confirmingDeleteId === item.id ? t('clip-delete-confirm') : t('clip-delete')}
-              >
-                {confirmingDeleteId === item.id ? t('clip-delete-confirm') : '🗑'}
+                <Star size={14} fill={item.favorite ? 'currentColor' : 'none'} />
               </button>
             </div>
 
             <div class="card-body">
-              <button class="card-title-btn" onclick={() => onOpenItem(item)}>
+              <!-- The same as the picture above, out of the tab order. -->
+              <button
+                class="card-title-btn"
+                tabindex="-1"
+                onclick={() => onSelectItem(item)}
+                ondblclick={() => onOpenItem(item)}
+              >
                 <span class="game-name">{item.game.name}</span>
-                <span class="meta-date">{formatDate(item.created_at)}</span>
+                <span class="meta-date mono">{formatDate(item.created_at)}</span>
               </button>
               {#if item.tags && item.tags.length > 0}
                 <div class="card-tags">
@@ -270,7 +258,7 @@
                     <button class="mini-tag" onclick={() => onSelectTag(tag)}>#{tag}</button>
                   {/each}
                   {#if item.tags.length > 3}
-                    <span class="mini-tag-more">+{item.tags.length - 3}</span>
+                    <span class="mini-tag-more mono">+{item.tags.length - 3}</span>
                   {/if}
                 </div>
               {/if}
@@ -295,93 +283,57 @@
   }
 
   .toolbar {
+    min-height: 44px;
+    flex-shrink: 0;
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    padding: 14px 20px;
+    padding: 4px 12px 4px 16px;
     border-bottom: 1px solid var(--border-subtle);
-    background: var(--bg-app);
   }
 
-  .search-wrap {
-    position: relative;
-    flex: 1;
-    max-width: 420px;
+  .toolbar-left {
     display: flex;
     align-items: center;
-  }
-
-  .search-icon {
-    position: absolute;
-    left: 11px;
-    color: var(--text-muted);
-    pointer-events: none;
-  }
-
-  .search-input {
-    width: 100%;
-    padding-left: 34px;
-    padding-right: 30px;
-  }
-
-  .clear-btn {
-    position: absolute;
-    right: 6px;
-    border: 0;
-    background: transparent;
-    color: var(--text-muted);
-    font-size: 16px;
-    cursor: pointer;
-    padding: 2px 6px;
-    border-radius: 4px;
-  }
-
-  .clear-btn:hover {
-    color: var(--text-primary);
-    background: var(--bg-surface-hover);
+    gap: 6px;
+    min-width: 0;
+    flex-wrap: wrap;
   }
 
   .toolbar-right {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 4px;
+    flex-shrink: 0;
   }
 
   .result-count {
-    font-size: 12.5px;
-    color: var(--text-muted);
-    font-variant-numeric: tabular-nums;
-  }
-
-  .active-filters {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 8px;
-    padding: 8px 20px;
-    border-bottom: 1px solid var(--border-subtle);
-    background: var(--bg-surface);
+    margin-right: 6px;
+    font-size: 12px;
+    color: var(--text-secondary);
   }
 
   .chip {
-    padding: 3px 10px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
     border-radius: var(--radius-pill);
-    background: var(--accent-soft);
-    color: var(--accent);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-elevated);
+    color: var(--text-primary);
     font-size: 12px;
-    font-weight: 600;
   }
 
-  .chip-gold {
-    background: var(--gold-soft);
-    color: var(--gold);
+  .chip :global(svg) {
+    color: var(--accent);
   }
 
   .content {
     flex: 1;
     overflow-y: auto;
-    padding: 18px 20px 28px;
+    padding: 16px;
   }
 
   .game-banner {
@@ -389,8 +341,8 @@
     overflow: hidden;
     border-radius: var(--radius-md);
     border: 1px solid var(--border-subtle);
-    background: var(--bg-surface);
-    margin-bottom: 18px;
+    background: var(--bg-elevated);
+    margin-bottom: 16px;
     min-height: 112px;
     display: flex;
     align-items: center;
@@ -420,25 +372,24 @@
     height: 86px;
     object-fit: cover;
     border-radius: var(--radius-sm);
-    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
     flex-shrink: 0;
   }
 
   .game-banner-meta h2 {
     margin: 0 0 4px;
-    font-size: 20px;
-    font-weight: 700;
+    font-size: 18px;
+    font-weight: 600;
   }
 
   .game-banner-count {
-    font-size: 13px;
+    font-size: 12px;
     color: var(--text-secondary);
   }
 
   .grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-    gap: 16px;
+    gap: 12px;
   }
 
   .card {
@@ -446,19 +397,21 @@
     flex-direction: column;
     border-radius: var(--radius-md);
     overflow: hidden;
-    background: var(--bg-surface);
+    background: var(--bg-elevated);
     border: 1px solid var(--border-subtle);
-    box-shadow: var(--shadow-sm);
-    transition: transform 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+    transition: border-color 120ms ease, box-shadow 120ms ease;
     /* Smooth scrolling with 5,000+ clips (Phase 2 exit criterion). */
     content-visibility: auto;
     contain-intrinsic-size: auto 230px;
   }
 
   .card:hover {
-    transform: translateY(-2px);
     border-color: var(--border-strong);
-    box-shadow: var(--shadow-md);
+  }
+
+  .card.selected {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 1px var(--accent);
   }
 
   .media-wrap {
@@ -479,6 +432,10 @@
     position: relative;
   }
 
+  .media-trigger:focus-visible {
+    box-shadow: inset 0 0 0 2px var(--accent);
+  }
+
   .media-trigger img,
   .media-trigger video,
   .blank {
@@ -488,51 +445,39 @@
     object-fit: cover;
   }
 
-  .badge-duration {
+  .badge {
     position: absolute;
-    right: 8px;
-    bottom: 8px;
-    padding: 2px 7px;
-    border-radius: 5px;
-    background: rgba(8, 10, 14, 0.82);
-    color: #f8fafc;
-    font-size: 11.5px;
-    font-weight: 600;
-    font-variant-numeric: tabular-nums;
-    backdrop-filter: blur(4px);
+    bottom: 6px;
+    padding: 1px 6px;
+    border-radius: var(--radius-sm);
+    background: var(--media-scrim);
+    color: var(--text-on-media);
+    font-size: 11px;
   }
 
-  .badge-quality {
-    position: absolute;
-    left: 8px;
-    bottom: 8px;
-    padding: 2px 6px;
-    border-radius: 5px;
-    background: rgba(8, 10, 14, 0.72);
-    color: #cbd5e1;
-    font-size: 10.5px;
-    font-weight: 600;
-    backdrop-filter: blur(4px);
+  .badge-right {
+    right: 6px;
+  }
+
+  .badge-left {
+    left: 6px;
   }
 
   .fav-btn {
     position: absolute;
-    top: 8px;
-    right: 8px;
-    width: 28px;
-    height: 28px;
-    border-radius: 50%;
+    top: 6px;
+    right: 6px;
+    width: 26px;
+    height: 26px;
+    border-radius: var(--radius-sm);
     border: 0;
-    background: rgba(8, 10, 14, 0.68);
-    color: #e2e8f0;
-    font-size: 15px;
-    line-height: 1;
+    background: var(--media-scrim);
+    color: var(--text-on-media);
     display: grid;
     place-items: center;
     cursor: pointer;
     opacity: 0;
-    transition: opacity 120ms ease, background 120ms ease, color 120ms ease;
-    backdrop-filter: blur(4px);
+    transition: opacity 120ms ease;
   }
 
   .card:hover .fav-btn,
@@ -542,60 +487,22 @@
   }
 
   .fav-btn.is-fav {
-    color: var(--gold);
-  }
-
-  .fav-btn:hover {
-    background: rgba(8, 10, 14, 0.9);
-  }
-
-  .del-btn {
-    position: absolute;
-    top: 8px;
-    left: 8px;
-    min-width: 28px;
-    height: 28px;
-    padding: 0 7px;
-    border-radius: 999px;
-    border: 0;
-    background: rgba(8, 10, 14, 0.68);
-    color: #e2e8f0;
-    font-size: 13px;
-    line-height: 1;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    cursor: pointer;
-    opacity: 0;
-    transition: opacity 120ms ease, background 120ms ease, color 120ms ease;
-    backdrop-filter: blur(4px);
-  }
-
-  .card:hover .del-btn,
-  .del-btn.confirming,
-  .del-btn:focus-visible {
-    opacity: 1;
-  }
-
-  .del-btn:hover,
-  .del-btn.confirming {
-    background: var(--danger);
-    color: #fff;
-    font-size: 11.5px;
-    font-weight: 600;
+    color: var(--accent);
   }
 
   .card-body {
-    padding: 10px 12px 12px;
+    padding: 8px 10px 10px;
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 6px;
   }
 
   .card-title-btn {
     display: flex;
-    flex-direction: column;
-    gap: 2px;
+    align-items: baseline;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 2px 8px;
     padding: 0;
     border: 0;
     background: transparent;
@@ -604,43 +511,40 @@
   }
 
   .game-name {
-    font-weight: 600;
+    font-weight: 500;
     color: var(--text-primary);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
 
   .meta-date {
-    font-size: 12px;
+    font-size: 11px;
     color: var(--text-secondary);
   }
 
   .card-tags {
     display: flex;
     flex-wrap: wrap;
-    gap: 5px;
+    gap: 4px;
   }
 
   .mini-tag {
-    border: 0;
-    padding: 2px 7px;
+    border: 1px solid var(--border-subtle);
+    padding: 1px 6px;
     border-radius: var(--radius-pill);
-    background: var(--bg-surface-hover);
+    background: transparent;
     color: var(--text-secondary);
     font-size: 11px;
     cursor: pointer;
   }
 
   .mini-tag:hover {
-    background: var(--accent-soft);
-    color: var(--accent);
+    border-color: var(--accent);
+    color: var(--text-primary);
   }
 
   .mini-tag-more {
     font-size: 11px;
-    color: var(--text-muted);
-    padding: 2px 4px;
+    color: var(--text-secondary);
+    padding: 1px 4px;
   }
 
   .state-box {
@@ -653,14 +557,13 @@
     gap: 10px;
   }
 
-  .state-icon {
-    font-size: 36px;
-    opacity: 0.7;
+  .state-box :global(.state-icon) {
+    color: var(--text-secondary);
   }
 
   .state-title {
     margin: 0;
-    font-size: 15px;
+    font-size: 14px;
     font-weight: 600;
     color: var(--text-primary);
   }
@@ -668,6 +571,5 @@
   .state-hint {
     margin: 0;
     color: var(--text-secondary);
-    font-size: 13px;
   }
 </style>

@@ -1,14 +1,18 @@
 <script lang="ts">
   // Spool Phase 2 window: Library (LIB-01..06, LIB-09), Player & Trims (EDT-01),
   // Copy (SHR-01), Settings, First-Run Wizard (UX-06), i18n (UX-08), Themes (UX-09),
-  // and Keyboard Accessibility (UX-13).
+  // and Keyboard Accessibility (UX-13); laid out as one desktop window (UX-17):
+  // title bar, sidebar, grid and inspector.
+  import { setLucideProps } from '@lucide/svelte/context';
   import { invoke } from '@tauri-apps/api/core';
   import { onMount } from 'svelte';
   import FirstRunWizard from './components/FirstRunWizard.svelte';
+  import Inspector from './components/Inspector.svelte';
   import LibraryView from './components/LibraryView.svelte';
   import PlayerView from './components/PlayerView.svelte';
   import SettingsView from './components/SettingsView.svelte';
   import Sidebar from './components/Sidebar.svelte';
+  import TitleBar from './components/TitleBar.svelte';
   import Toast from './components/Toast.svelte';
   import UpdateModal from './components/UpdateModal.svelte';
   import { t } from './i18n.svelte';
@@ -21,6 +25,7 @@
     FilterKind,
     GameArtworkInfo,
     Item,
+    QueueSummary,
     SortOption,
     ToastMessage,
     UpdateCheckResult,
@@ -28,11 +33,18 @@
 
   type View = 'library' | 'settings';
 
+  // Every icon in the app: 16px, thin strokes.
+  setLucideProps({ size: 16, strokeWidth: 1.5 });
+
   let items = $state<Item[]>([]);
   let gameArtwork = $state<Record<string, GameArtworkInfo>>({});
   let error = $state<string | null>(null);
   let open = $state<Item | null>(null);
   let view = $state<View>('library');
+  // The item shown in the inspector; the newest one when none was picked.
+  let selectedId = $state<string | null>(null);
+  let inspectorOpen = $state(true);
+  let syncSummary = $state<QueueSummary | null>(null);
 
   // Filters & sorting (LIB-05).
   let kind = $state<FilterKind>('all');
@@ -83,6 +95,13 @@
       sort,
     }),
   );
+  const selected = $derived(
+    filteredItems.find((i) => i.id === selectedId) ??
+      filteredItems.reduce<Item | null>(
+        (newest, i) => (!newest || Date.parse(i.created_at) > Date.parse(newest.created_at) ? i : newest),
+        null,
+      ),
+  );
 
   async function loadClips() {
     try {
@@ -132,6 +151,14 @@
       daemon = await invoke<DaemonInfo | null>('daemon_status');
     } catch {
       daemon = null;
+    }
+  }
+
+  async function loadSyncSummary() {
+    try {
+      syncSummary = await invoke<QueueSummary>('sync_status');
+    } catch {
+      syncSummary = null;
     }
   }
 
@@ -238,6 +265,7 @@
     void loadClips();
     void loadConfig();
     void pollDaemon();
+    void loadSyncSummary();
     // Retry quickly on startup while auto-launched spoold finishes initializing.
     const t1 = setTimeout(() => {
       if (!daemon) void pollDaemon();
@@ -249,6 +277,7 @@
     const onFocus = () => {
       void loadClips();
       void pollDaemon();
+      void loadSyncSummary();
     };
     addEventListener('focus', onFocus);
     const timer = setInterval(pollDaemon, 5000);
@@ -265,101 +294,127 @@
 <svelte:window onkeydown={handleGlobalKey} />
 
 <div class="app-shell">
-  {#if open}
-    <PlayerView
-      item={open}
-      onBack={() => (open = null)}
-      onItemUpdated={replaceItem}
-      onItemDeleted={handleDeleteItem}
-      onTrimCreated={async (trim) => {
-        await loadClips();
-        open = trim;
-      }}
-      onToast={pushToast}
-    />
-  {:else}
-    <Sidebar
-      {view}
-      {kind}
-      {favoritesOnly}
-      {selectedGame}
-      {selectedTag}
-      totalCount={items.length}
-      {clipCount}
-      {screenshotCount}
-      {favoriteCount}
-      {games}
-      {gameArtwork}
-      {tags}
-      {daemon}
-      {busyAction}
-      availableUpdateVersion={updateInfo?.available?.version ?? null}
-      onSelectLibrary={(nextKind, nextFav) => {
-        view = 'library';
-        kind = nextKind;
-        favoritesOnly = nextFav;
-        selectedGame = null;
-        selectedTag = null;
-      }}
-      onSelectGame={(game) => {
-        view = 'library';
-        selectedGame = game;
-      }}
-      onSelectTag={(tag) => {
-        view = 'library';
-        selectedTag = tag;
-      }}
-      onOpenSettings={() => (view = 'settings')}
-      onOpenWizard={() => {
-        if (configState) showWizard = true;
-      }}
-      onDaemonAction={handleDaemonAction}
-      onStartDaemon={handleStartDaemon}
-    />
+  <TitleBar
+    config={configState?.config ?? null}
+    {daemon}
+    {busyAction}
+    {search}
+    bind:searchInput
+    onSearchChange={(v) => {
+      search = v;
+      if (!open) view = 'library';
+    }}
+    onDaemonAction={handleDaemonAction}
+    onStartDaemon={handleStartDaemon}
+  />
 
-    <main class="main-area">
-      {#if view === 'settings'}
-        <SettingsView
-          {configState}
-          {updateInfo}
-          {checkingUpdate}
-          onSaved={(config: Config) => {
-            if (configState) configState = { ...configState, config, first_run: false };
-            setTimeout(() => void pollDaemon(), 1200);
-          }}
-          onCheckUpdate={() => checkForUpdates(true)}
-          onInstallUpdate={() => {
-            if (updateInfo?.available && !updateInfo.blocker) {
-              showUpdateModal = true;
-            }
-          }}
-          onToast={pushToast}
-        />
-      {:else}
-        <LibraryView
-          items={filteredItems}
-          totalItems={items.length}
-          {error}
-          {search}
-          {sort}
-          {kind}
-          {favoritesOnly}
-          {selectedGame}
-          selectedGameArtwork={selectedGame ? (gameArtwork[selectedGame] ?? null) : null}
-          {selectedTag}
-          bind:searchInput
-          onSearchChange={(v) => (search = v)}
-          onSortChange={(v) => (sort = v)}
-          onClearFilters={clearFilters}
-          onRefresh={loadClips}
-          onOpenItem={(item) => (open = item)}
-          onToggleFavorite={handleToggleFavorite}
-          onDeleteItem={handleDeleteItem}
-          onSelectTag={(tag) => (selectedTag = tag)}
-        />
-      {/if}
-    </main>
-  {/if}
+  <div class="app-body">
+    {#if open}
+      <PlayerView
+        item={open}
+        onBack={() => (open = null)}
+        onItemUpdated={replaceItem}
+        onItemDeleted={handleDeleteItem}
+        onTrimCreated={async (trim) => {
+          await loadClips();
+          open = trim;
+        }}
+        onToast={pushToast}
+      />
+    {:else}
+      <Sidebar
+        {view}
+        {kind}
+        {favoritesOnly}
+        {selectedGame}
+        {selectedTag}
+        totalCount={items.length}
+        {clipCount}
+        {screenshotCount}
+        {favoriteCount}
+        {games}
+        {gameArtwork}
+        {tags}
+        {daemon}
+        backendCount={configState?.config.storage.backends.length ?? 0}
+        {syncSummary}
+        availableUpdateVersion={updateInfo?.available?.version ?? null}
+        onSelectLibrary={(nextKind, nextFav) => {
+          view = 'library';
+          kind = nextKind;
+          favoritesOnly = nextFav;
+          selectedGame = null;
+          selectedTag = null;
+        }}
+        onSelectGame={(game) => {
+          view = 'library';
+          selectedGame = game;
+        }}
+        onSelectTag={(tag) => {
+          view = 'library';
+          selectedTag = tag;
+        }}
+        onOpenSettings={() => (view = 'settings')}
+      />
+
+      <main class="main-area">
+        {#if view === 'settings'}
+          <SettingsView
+            {configState}
+            {updateInfo}
+            {checkingUpdate}
+            onSaved={(config: Config) => {
+              if (configState) configState = { ...configState, config, first_run: false };
+              setTimeout(() => void pollDaemon(), 1200);
+            }}
+            onCheckUpdate={() => checkForUpdates(true)}
+            onInstallUpdate={() => {
+              if (updateInfo?.available && !updateInfo.blocker) {
+                showUpdateModal = true;
+              }
+            }}
+            onOpenWizard={() => {
+              if (configState) showWizard = true;
+            }}
+            onToast={pushToast}
+          />
+        {:else}
+          <LibraryView
+            items={filteredItems}
+            totalItems={items.length}
+            {error}
+            {search}
+            {sort}
+            {kind}
+            {favoritesOnly}
+            {selectedGame}
+            selectedGameArtwork={selectedGame ? (gameArtwork[selectedGame] ?? null) : null}
+            {selectedTag}
+            selectedId={selected?.id ?? null}
+            {inspectorOpen}
+            onSortChange={(v) => (sort = v)}
+            onClearFilters={clearFilters}
+            onRefresh={loadClips}
+            onSelectItem={(item) => (selectedId = item.id)}
+            onOpenItem={(item) => (open = item)}
+            onToggleFavorite={handleToggleFavorite}
+            onSelectTag={(tag) => (selectedTag = tag)}
+            onShowInspector={() => (inspectorOpen = true)}
+          />
+          {#if inspectorOpen}
+            <Inspector
+              item={selected}
+              onOpen={(item) => (open = item)}
+              onToggleFavorite={handleToggleFavorite}
+              onDelete={handleDeleteItem}
+              onCollapse={() => (inspectorOpen = false)}
+              onToast={pushToast}
+            />
+          {/if}
+        {/if}
+      </main>
+    {/if}
+  </div>
 </div>
 
 {#if showWizard && configState}
@@ -387,10 +442,17 @@
 <style>
   .app-shell {
     display: flex;
+    flex-direction: column;
     width: 100%;
     height: 100vh;
     overflow: hidden;
-    background: var(--bg-app);
+    background: var(--bg-canvas);
+  }
+
+  .app-body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
   }
 
   .main-area {
@@ -398,6 +460,5 @@
     min-width: 0;
     height: 100%;
     display: flex;
-    flex-direction: column;
   }
 </style>

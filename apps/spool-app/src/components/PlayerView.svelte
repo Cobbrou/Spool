@@ -1,8 +1,12 @@
 <script lang="ts">
+  import ArrowLeft from '@lucide/svelte/icons/arrow-left';
+  import Star from '@lucide/svelte/icons/star';
+  import X from '@lucide/svelte/icons/x';
   import { convertFileSrc, invoke } from '@tauri-apps/api/core';
   import { clock } from '../format';
   import { currentLang, t, trackName } from '../i18n.svelte';
   import type { Item } from '../types';
+  import Dropdown from './Dropdown.svelte';
 
   // Chromium's AudioTrackList, behind --enable-blink-features=AudioVideoTracks.
   type Tracks = { length: number; [i: number]: { enabled: boolean } };
@@ -43,6 +47,10 @@
   let deleting = $state(false);
   let newTag = $state('');
   let savingTags = $state(false);
+
+  const speedOptions = SPEEDS.map((s) => ({ value: s, label: `${s}×` }));
+  const trackOptions = $derived(item.audio_tracks.map((audio, i) => ({ value: i, label: trackName(audio.label) })));
+  const exportOptions = $derived(EXPORT_PRESETS.map((preset) => ({ value: preset, label: t(`export-preset-${preset}`) })));
 
   // Reset player state when switching clips.
   $effect(() => {
@@ -220,10 +228,10 @@
 <section class="player-shell" aria-label={item.game.name}>
   <header class="player-header">
     <div class="header-left">
-      <button class="btn btn-ghost" onclick={onBack}>← {t('player-back')}</button>
+      <button class="btn btn-ghost" onclick={onBack}><ArrowLeft aria-hidden="true" />{t('player-back')}</button>
       <div class="title-block">
         <h1 class="clip-title">{item.game.name}</h1>
-        <span class="clip-date">{formatDate(item.created_at)}</span>
+        <span class="clip-date mono">{formatDate(item.created_at)}</span>
       </div>
     </div>
 
@@ -235,7 +243,7 @@
         aria-pressed={item.favorite}
         title={item.favorite ? t('library-favorite-remove') : t('library-favorite-add')}
       >
-        <span class="star" aria-hidden="true">{item.favorite ? '★' : '☆'}</span>
+        <Star fill={item.favorite ? 'currentColor' : 'none'} aria-hidden="true" />
         {t('library-favorite')}
       </button>
       <button class="btn" onclick={handleOpenFolder}>{t('player-open-folder')}</button>
@@ -287,7 +295,7 @@
           <div class="trim-top">
             <div class="trim-heading">
               <strong>{t('trim-title')}</strong>
-              <span class="trim-readout">
+              <span class="trim-readout mono">
                 {t('trim-range', {
                   start: clock(trimStart * 1000),
                   end: clock(trimEnd * 1000),
@@ -297,28 +305,16 @@
             </div>
 
             <div class="playback-controls">
-              <label class="inline-control">
+              <span class="inline-control">
                 <span>{t('player-speed')}</span>
-                <select class="select" bind:value={speed}>
-                  {#each SPEEDS as s (s)}
-                    <option value={s}>{s}×</option>
-                  {/each}
-                </select>
-              </label>
+                <Dropdown mono bind:value={speed} options={speedOptions} ariaLabel={t('player-speed')} />
+              </span>
 
               {#if item.audio_tracks.length > 1}
-                <label class="inline-control">
+                <span class="inline-control">
                   <span>{t('player-audio')}</span>
-                  <select
-                    class="select"
-                    value={track}
-                    onchange={(e) => chooseTrack(Number(e.currentTarget.value))}
-                  >
-                    {#each item.audio_tracks as audio, i (i)}
-                      <option value={i}>{trackName(audio.label)}</option>
-                    {/each}
-                  </select>
-                </label>
+                  <Dropdown value={track} options={trackOptions} onchange={chooseTrack} ariaLabel={t('player-audio')} />
+                </span>
               {/if}
             </div>
           </div>
@@ -331,7 +327,7 @@
 
           <div class="range-inputs">
             <label class="range-label">
-              <span>{t('trim-start')} ({clock(trimStart * 1000)})</span>
+              <span>{t('trim-start')} <span class="mono">{clock(trimStart * 1000)}</span></span>
               <input
                 type="range"
                 min="0"
@@ -346,7 +342,7 @@
               />
             </label>
             <label class="range-label">
-              <span>{t('trim-end')} ({clock(trimEnd * 1000)})</span>
+              <span>{t('trim-end')} <span class="mono">{clock(trimEnd * 1000)}</span></span>
               <input
                 type="range"
                 min="0"
@@ -370,7 +366,7 @@
                   trimStart = Math.min(video?.currentTime ?? 0, trimEnd);
                 }}
               >
-                [I] {t('trim-start')}
+                <kbd class="mono">I</kbd> {t('trim-start')}
               </button>
               <button
                 class="btn btn-sm"
@@ -378,7 +374,7 @@
                   trimEnd = Math.max(video?.currentTime ?? maxSec, trimStart);
                 }}
               >
-                [O] {t('trim-end')}
+                <kbd class="mono">O</kbd> {t('trim-end')}
               </button>
               <button
                 class="btn btn-sm btn-ghost"
@@ -434,7 +430,7 @@
                   onclick={() => handleRemoveTag(tag)}
                   aria-label={t('tags-remove', { tag })}
                 >
-                  ×
+                  <X size={12} />
                 </button>
               </span>
             {/each}
@@ -448,11 +444,12 @@
         <div class="inspector-section">
           <h2>{t('export-title')}</h2>
           <div class="export-row">
-            <select class="select" bind:value={exportPreset} disabled={exporting}>
-              {#each EXPORT_PRESETS as preset (preset)}
-                <option value={preset}>{t(`export-preset-${preset}`)}</option>
-              {/each}
-            </select>
+            <Dropdown
+              bind:value={exportPreset}
+              options={exportOptions}
+              disabled={exporting}
+              ariaLabel={t('export-title')}
+            />
             <button class="btn btn-sm btn-primary" disabled={exporting} onclick={handleExport}>
               {exporting ? t('export-saving') : t('export-save')}
             </button>
@@ -470,34 +467,34 @@
           {#if item.video?.width && item.video?.height}
             <div>
               <dt>{t('player-resolution')}</dt>
-              <dd>{item.video.width} × {item.video.height}</dd>
+              <dd class="mono">{item.video.width} × {item.video.height}</dd>
             </div>
           {/if}
           {#if item.video?.fps && item.kind !== 'screenshot'}
             <div>
               <dt>{t('player-fps')}</dt>
-              <dd>{item.video.fps} fps</dd>
+              <dd class="mono">{item.video.fps} fps</dd>
             </div>
           {/if}
           {#if item.video?.codec}
             <div>
               <dt>{t('player-codec')}</dt>
-              <dd>{item.video.codec.toUpperCase()}</dd>
+              <dd class="mono">{item.video.codec.toUpperCase()}</dd>
             </div>
           {/if}
           {#if item.kind !== 'screenshot'}
             <div>
               <dt>{t('player-duration')}</dt>
-              <dd>{clock(item.duration_ms)}</dd>
+              <dd class="mono">{clock(item.duration_ms)}</dd>
             </div>
           {/if}
           <div>
             <dt>{t('player-date')}</dt>
-            <dd>{formatDate(item.created_at)}</dd>
+            <dd class="mono">{formatDate(item.created_at)}</dd>
           </div>
           <div>
             <dt>{t('player-path')}</dt>
-            <dd class="path-value" title={item.path}>{item.path}</dd>
+            <dd class="path-value mono">{item.path}</dd>
           </div>
         </dl>
       </div>
@@ -512,7 +509,7 @@
     display: flex;
     flex-direction: column;
     height: 100%;
-    background: var(--bg-app);
+    background: var(--bg-canvas);
   }
 
   .player-header {
@@ -522,7 +519,7 @@
     gap: 16px;
     padding: 12px 18px;
     border-bottom: 1px solid var(--border-subtle);
-    background: var(--bg-sidebar);
+    background: var(--bg-surface);
   }
 
   .header-left {
@@ -559,13 +556,11 @@
   }
 
   .fav-active {
-    background: var(--gold-soft);
-    border-color: transparent;
-    color: var(--gold);
+    border-color: var(--accent);
   }
 
-  .star {
-    color: var(--gold);
+  .fav-active :global(svg) {
+    color: var(--accent);
   }
 
   .player-body {
@@ -603,7 +598,7 @@
   }
 
   .trim-panel {
-    background: var(--bg-surface);
+    background: var(--bg-elevated);
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-md);
     padding: 12px 14px;
@@ -629,7 +624,6 @@
   .trim-readout {
     font-size: 12.5px;
     color: var(--text-secondary);
-    font-variant-numeric: tabular-nums;
   }
 
   .playback-controls {
@@ -646,16 +640,11 @@
     color: var(--text-secondary);
   }
 
-  .inline-control .select {
-    padding: 4px 8px;
-    font-size: 12.5px;
-  }
-
   .timeline-track {
     position: relative;
     height: 10px;
     border-radius: var(--radius-pill);
-    background: var(--bg-input);
+    background: var(--bg-elevated);
     border: 1px solid var(--border-subtle);
     overflow: hidden;
   }
@@ -673,7 +662,7 @@
     top: 0;
     bottom: 0;
     width: 2px;
-    background: var(--gold);
+    background: var(--text-primary);
     transform: translateX(-1px);
   }
 
@@ -727,7 +716,7 @@
     width: 280px;
     flex-shrink: 0;
     border-left: 1px solid var(--border-subtle);
-    background: var(--bg-sidebar);
+    background: var(--bg-surface);
     padding: 16px;
     overflow-y: auto;
     display: flex;
@@ -741,9 +730,12 @@
     margin-bottom: 8px;
   }
 
-  .export-row .select {
-    flex: 1;
-    min-width: 0;
+  kbd {
+    padding: 0 4px;
+    border: 1px solid var(--border-subtle);
+    border-radius: 3px;
+    font-size: 11px;
+    color: var(--text-secondary);
   }
 
   .inspector-section h2 {
@@ -752,7 +744,7 @@
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.06em;
-    color: var(--text-muted);
+    color: var(--text-secondary);
   }
 
   .tag-form {
@@ -780,10 +772,10 @@
     gap: 4px;
     padding: 3px 8px;
     border-radius: var(--radius-pill);
-    background: var(--accent-soft);
-    color: var(--accent);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-elevated);
+    color: var(--text-primary);
     font-size: 12px;
-    font-weight: 500;
   }
 
   .tag-remove {
@@ -816,7 +808,7 @@
 
   .details-list dt {
     font-size: 11.5px;
-    color: var(--text-muted);
+    color: var(--text-secondary);
   }
 
   .details-list dd {
