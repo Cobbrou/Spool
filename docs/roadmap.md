@@ -194,11 +194,12 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 **Goal**: the "Bring Your Own Storage" differentiator.
 
 ### Scope
-- [ ] Storage: STO-02 → STO-10, LIB-08, PRV-03, PRV-04
-- [ ] Backends: Google Drive, S3-compatible (R2, B2, MinIO…), WebDAV/Nextcloud, OneDrive, Dropbox, SFTP
+- [x] Storage: STO-02 → STO-10, LIB-08, PRV-03, PRV-04: `spool-storage` (`StorageBackend` over OpenDAL, [ADR-0005](./adr/0005-opendal-storage.md)), persistent SQLite sync queue with retry and verification, sync rules, bandwidth limit, uploads paused while a game runs, remote library rebuild (`spool sync rebuild`), credentials and OAuth tokens in the OS keychain, refreshed when they expire, Google Drive limited to `drive.file`; local retention deletes only clips with a verified remote copy
+- [x] Backends: Google Drive, S3-compatible (R2, B2, MinIO…), WebDAV/Nextcloud, OneDrive, Dropbox, SFTP: Google Drive checked against the real service (sign-in, token refresh, upload, read, delete) with Spool's built-in client; the others are not yet tested against a real account, and OneDrive and Dropbox need a client ID of their own until Spool registers its apps
 - [x] Sharing: SHR-02 (link), SHR-03 (Discord webhook): the webhook URL is kept in the OS keychain and checked to be Discord's; `spool discord post` and the player's "Post to Discord" send the file up to 10 MB, else the share link of a synced clip
 - [x] SHR-08 — Discord Rich Presence (opt-in): local Discord client IPC only (`\\.\pipe\discord-ipc-{0..9}`), no account link and no network calls; reports detected game, buffer/recording state and clips saved this session, live-reloaded from `[discord]` in `config.toml` and `spool-app` Settings
 - [x] Export: EDT-03 (target size, Discord presets), EDT-04 (basic presets): `spool-export` re-encodes on the GPU (Media Foundation decode, the capture's encoder, audio copied) to fit 10, 50 or 500 MB or a size in MB, at most 3 passes, as a new clip next to the source ([ADR-0023](./adr/0023-export-decoding.md)); `spool export` and the player's Export panel
+- [ ] UX-17 — UI rework of `spool-app`: navigation, library, player and settings redesigned as one consistent interface, with the phase 3 surfaces (storage backends and sync status, sharing, Discord webhook, exports) built in rather than added on
 
 ### Exit criteria
 - [ ] Upload of 100 clips randomly interrupted (network drops, restarts): zero loss, zero duplicates.
