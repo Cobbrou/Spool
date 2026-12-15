@@ -10,6 +10,7 @@
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
 use interprocess::local_socket::prelude::*;
@@ -177,6 +178,17 @@ fn restrict(options: ListenerOptions<'_>) -> io::Result<ListenerOptions<'_>> {
     Ok(options.mode(0o600))
 }
 
+/// Maximum concurrent IPC client threads accepted by [`Server::serve`].
+const MAX_CLIENTS: usize = 32;
+
+struct ClientSlot(Arc<AtomicUsize>);
+
+impl Drop for ClientSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// The daemon's end: owns the socket, so a second daemon cannot bind.
 pub struct Server(LocalSocketListener);
 
@@ -202,10 +214,13 @@ impl Server {
         }
     }
 
-    /// Answers every client with `handle`, one thread per connection; never
-    /// returns. `handle` never sees [`Request::Hello`].
+    /// Answers every client with `handle`, one thread per connection (capped at
+    /// [`MAX_CLIENTS`]); never returns. `handle` never sees [`Request::Hello`].
+    /// `PauseHotkeys` is reference-counted across concurrent connections.
     pub fn serve(self, handle: impl Fn(Request) -> Response + Send + Sync + 'static) {
         let handle = Arc::new(handle);
+        let active = Arc::new(AtomicUsize::new(0));
+        let pause_count = Arc::new(AtomicUsize::new(0));
         for stream in self.0.incoming() {
             let stream = match stream {
                 Ok(stream) => stream,
@@ -214,11 +229,34 @@ impl Server {
                     continue;
                 }
             };
+            let mut acquired = false;
+            let mut cur = active.load(Ordering::Acquire);
+            while cur < MAX_CLIENTS {
+                match active.compare_exchange_weak(
+                    cur,
+                    cur + 1,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                ) {
+                    Ok(_) => {
+                        acquired = true;
+                        break;
+                    }
+                    Err(next) => cur = next,
+                }
+            }
+            if !acquired {
+                warn!("IPC: too many concurrent clients ({MAX_CLIENTS}), dropping connection");
+                continue;
+            }
+            let slot = ClientSlot(Arc::clone(&active));
             let handle = Arc::clone(&handle);
+            let pause_count = Arc::clone(&pause_count);
             let spawned = thread::Builder::new()
                 .name("ipc-client".into())
                 .spawn(move || {
-                    if let Err(e) = answer(stream, &*handle) {
+                    let _slot = slot;
+                    if let Err(e) = answer(stream, &*handle, &pause_count) {
                         warn!("IPC: {e}");
                     }
                 });
@@ -229,27 +267,29 @@ impl Server {
     }
 }
 
-fn answer(stream: Stream, handle: &dyn Fn(Request) -> Response) -> Result<(), IpcError> {
+fn answer(
+    stream: Stream,
+    handle: &dyn Fn(Request) -> Response,
+    pause_count: &AtomicUsize,
+) -> Result<(), IpcError> {
     let mut paused = false;
-    let result = answer_requests(stream, handle, &mut paused);
+    let result = answer_requests(stream, handle, &mut paused, pause_count);
     // A window closed, or crashed, while it recorded a key combination.
-    if paused {
+    if paused && pause_count.fetch_sub(1, Ordering::AcqRel) == 1 {
         handle(Request::PauseHotkeys { paused: false });
     }
     result
 }
 
-/// `paused`: whether this connection holds the hotkeys paused.
+/// `paused`: whether this connection holds a pause reference on hotkeys.
 fn answer_requests(
     mut stream: Stream,
     handle: &dyn Fn(Request) -> Response,
     paused: &mut bool,
+    pause_count: &AtomicUsize,
 ) -> Result<(), IpcError> {
     let mut greeted = false;
     while let Some(request) = read(&mut stream)? {
-        if let (true, Request::PauseHotkeys { paused: asked }) = (greeted, &request) {
-            *paused = *asked;
-        }
         let response = match request {
             Request::Hello { protocol } if protocol == PROTOCOL => {
                 greeted = true;
@@ -268,6 +308,25 @@ fn answer_requests(
             _ if !greeted => Response::Error {
                 message: "a connection starts with hello".into(),
             },
+            Request::PauseHotkeys { paused: asked } => {
+                if asked && !*paused {
+                    *paused = true;
+                    if pause_count.fetch_add(1, Ordering::AcqRel) == 0 {
+                        handle(Request::PauseHotkeys { paused: true })
+                    } else {
+                        Response::HotkeysPaused { paused: true }
+                    }
+                } else if !asked && *paused {
+                    *paused = false;
+                    if pause_count.fetch_sub(1, Ordering::AcqRel) == 1 {
+                        handle(Request::PauseHotkeys { paused: false })
+                    } else {
+                        Response::HotkeysPaused { paused: false }
+                    }
+                } else {
+                    Response::HotkeysPaused { paused: *paused }
+                }
+            }
             request => handle(request),
         };
         write(&mut stream, &response)?;

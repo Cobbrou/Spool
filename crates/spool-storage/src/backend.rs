@@ -4,6 +4,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -21,7 +22,7 @@ use crate::StorageError;
 use crate::oauth::{OAuthClient, OAuthProvider, refresh_tokens};
 use crate::queue::SyncQueue;
 use crate::secrets::{
-    OAuthTokens, S3Credentials, SecretStore, WebDavCredentials, load_credentials,
+    OAuthTokens, S3Credentials, SecretStore, SftpCredentials, WebDavCredentials, load_credentials,
 };
 
 /// Chunk size used when streaming files to external storage (2 MiB, multiple
@@ -366,6 +367,21 @@ impl OpenDalBackend {
                 if let Some(key) = key_path {
                     builder = builder.key(&key.to_string_lossy());
                 }
+                if let Some(creds) = load_credentials::<SftpCredentials>(secrets.as_ref(), &id)? {
+                    if let Some(password) = creds.password.filter(|p| !p.is_empty()) {
+                        builder = builder.password(&password);
+                    }
+                    if creds
+                        .key_passphrase
+                        .as_deref()
+                        .is_some_and(|p| !p.is_empty())
+                    {
+                        tracing::warn!(
+                            backend = %id,
+                            "SFTP key passphrases are not yet supported by OpenDAL; use an SSH agent or an unencrypted key"
+                        );
+                    }
+                }
                 let op =
                     Operator::new(builder).map_err(|e| StorageError::from_opendal(&id, None, e))?;
                 Ok(Self {
@@ -552,13 +568,16 @@ impl StorageBackend for OpenDalBackend {
             .await
             .map_err(|e| StorageError::from_opendal(&self.id, Some(remote_path), e))?;
 
-        // Atomic write: stream chunks into a temporary file next to destination + flush + rename.
+        // Atomic write: stream chunks into a unique temporary file next to destination + flush + rename.
+        static PART_SEQ: AtomicU64 = AtomicU64::new(0);
+        let seq = PART_SEQ.fetch_add(1, Ordering::Relaxed);
         let tmp_name = format!(
-            ".{}.part",
+            ".{}.{}.{seq}.part",
             local_dest
                 .file_name()
                 .and_then(|n| n.to_str())
-                .unwrap_or("download")
+                .unwrap_or("download"),
+            std::process::id(),
         );
         let tmp_path = local_dest.with_file_name(tmp_name);
         let write_result: Result<(), StorageError> = async {

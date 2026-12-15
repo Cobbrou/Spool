@@ -840,14 +840,25 @@ impl Config {
 /// Temporary file, `fsync`, rename: `path` is either absent or complete.
 /// Every Spool file but the clips goes through it (the sidecars too).
 pub fn write_atomic(path: &Path, contents: &str) -> io::Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static PART_SEQ: AtomicU64 = AtomicU64::new(0);
+
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
+    let seq = PART_SEQ.fetch_add(1, Ordering::Relaxed);
     let mut part = path.as_os_str().to_owned();
-    part.push(".part");
-    fs::write(&part, contents)?;
-    OpenOptions::new().write(true).open(&part)?.sync_all()?;
-    fs::rename(&part, path)
+    part.push(format!(".{}.{seq}.part", std::process::id()));
+    let write_res = (|| {
+        fs::write(&part, contents)?;
+        OpenOptions::new().write(true).open(&part)?.sync_all()?;
+        fs::rename(&part, path)
+    })();
+    if write_res.is_err() {
+        let _ = fs::remove_file(&part);
+    }
+    write_res
 }
 
 #[cfg(test)]

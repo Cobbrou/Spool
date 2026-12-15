@@ -11,23 +11,23 @@ use std::time::{Duration, Instant};
 
 use tracing::{debug, info, warn};
 use windows::Win32::Foundation::{
-    ERROR_INSUFFICIENT_BUFFER, HANDLE, HWND, LPARAM, STILL_ACTIVE, WPARAM,
+    ERROR_INSUFFICIENT_BUFFER, HANDLE, HWND, LPARAM, WAIT_TIMEOUT, WPARAM,
 };
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_SZ, RegCloseKey,
     RegEnumKeyExW, RegGetValueW, RegOpenKeyExW,
 };
 use windows::Win32::System::Threading::{
-    GetCurrentThreadId, GetExitCodeProcess, OpenProcess, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    GetCurrentThreadId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, WaitForSingleObject,
 };
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, EVENT_SYSTEM_FOREGROUND, GetForegroundWindow, GetMessageW,
+    DispatchMessageW, EVENT_SYSTEM_FOREGROUND, EnumChildWindows, GetForegroundWindow, GetMessageW,
     GetWindowThreadProcessId, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW,
     WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_QUIT, WM_USER,
 };
-use windows::core::{HSTRING, Owned, PWSTR};
+use windows::core::{BOOL, HSTRING, Owned, PWSTR};
 
 use crate::{Catalog, Game, Installed, Rules, epic_games, steam_games};
 
@@ -415,15 +415,34 @@ impl Process {
         if id == 0 {
             return None;
         }
-        Self::open(id)
+        let process = Self::open(id)?;
+        // UWP / Microsoft Store games are hosted inside `ApplicationFrameHost.exe`;
+        // the real game process owns the child `CoreWindow` inside that frame.
+        if let Some(path) = process.path()
+            && path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case("ApplicationFrameHost.exe"))
+            && let Some(child_pid) = find_uwp_child_pid(window, id)
+            && let Some(child) = Self::open(child_pid)
+        {
+            return Some(child);
+        }
+        Some(process)
     }
 
     fn open(id: u32) -> Option<Self> {
         // SAFETY: the handle is owned, closed on drop.
-        unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id) }
-            .ok()
-            // SAFETY: just opened, owned by nothing else.
-            .map(|handle| Self(unsafe { Owned::new(handle) }))
+        unsafe {
+            OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                false,
+                id,
+            )
+        }
+        .ok()
+        // SAFETY: just opened, owned by nothing else.
+        .map(|handle| Self(unsafe { Owned::new(handle) }))
     }
 
     fn path(&self) -> Option<PathBuf> {
@@ -458,10 +477,47 @@ impl Process {
     }
 
     fn running(&self) -> bool {
-        let mut code = 0;
-        // SAFETY: `code` outlives the call.
-        unsafe { GetExitCodeProcess(*self.0, &mut code) }.is_ok() && code == STILL_ACTIVE.0 as u32
+        // SAFETY: `self.0` is opened with `PROCESS_SYNCHRONIZE`; a 0 ms wait
+        // returns `WAIT_TIMEOUT` if and only if the process has not exited,
+        // avoiding `GetExitCodeProcess` false positives when exit code == 259.
+        unsafe { WaitForSingleObject(*self.0, 0) == WAIT_TIMEOUT }
     }
+}
+
+/// Finds the first child window of a UWP `ApplicationFrameHost` window whose
+/// owning PID differs from `host_pid`.
+fn find_uwp_child_pid(frame: HWND, host_pid: u32) -> Option<u32> {
+    struct Search {
+        host_pid: u32,
+        child_pid: Option<u32>,
+    }
+
+    unsafe extern "system" fn enum_child(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        // SAFETY: `lparam` points to `Search` on the stack of `find_uwp_child_pid`.
+        let search = unsafe { &mut *(lparam.0 as *mut Search) };
+        let mut pid = 0u32;
+        // SAFETY: `hwnd` is a valid window handle from `EnumChildWindows`.
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        if pid != 0 && pid != search.host_pid {
+            search.child_pid = Some(pid);
+            return BOOL(0);
+        }
+        BOOL(1)
+    }
+
+    let mut search = Search {
+        host_pid,
+        child_pid: None,
+    };
+    // SAFETY: `enum_child` does not unwind and `search` outlives `EnumChildWindows`.
+    let _ = unsafe {
+        EnumChildWindows(
+            Some(frame),
+            Some(enum_child),
+            LPARAM(&raw mut search as isize),
+        )
+    };
+    search.child_pid
 }
 
 /// A string value of the registry, if there is one.

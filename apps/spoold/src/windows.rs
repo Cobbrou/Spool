@@ -915,9 +915,14 @@ fn control(
                     rec.path.display(),
                     length.as_secs_f64()
                 );
-                record(library.as_ref(), &rec.path, rec.at, |id| {
-                    clip_sidecar(id, &active.pipeline, rec.at, length, rec.game, false)
-                });
+                if let Some((sidecar, sidecar_path)) =
+                    record(library.as_ref(), &rec.path, rec.at, |id| {
+                        clip_sidecar(id, &active.pipeline, rec.at, length, rec.game, false)
+                    })
+                    && let Some(worker) = &sync
+                {
+                    worker.enqueue_clip(&base_config, &sidecar, &rec.path, &sidecar_path);
+                }
             }
             Err(e) => warn!("cannot finish recording on shutdown: {e}"),
         }

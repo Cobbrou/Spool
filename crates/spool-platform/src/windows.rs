@@ -10,16 +10,17 @@ use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use thiserror::Error;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{BadIcon, Icon, TrayIconBuilder, TrayIconEvent};
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Threading::{
     GetCurrentThreadId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
     QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, EnumWindows, GetMessageW, GetWindowThreadProcessId, MSG, PostMessageW,
-    PostThreadMessageW, TranslateMessage, WM_APP, WM_CLOSE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows, GetMessageW,
+    GetWindowThreadProcessId, HWND_MESSAGE, MSG, PostMessageW, PostThreadMessageW, RegisterClassW,
+    TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WNDCLASSW,
 };
-use windows::core::{BOOL, PWSTR};
+use windows::core::{BOOL, PWSTR, w};
 
 use crate::i18n::Strings;
 
@@ -77,21 +78,84 @@ enum PlatformCommand {
 #[derive(Clone)]
 pub struct PlatformHandle {
     thread_id: u32,
+    /// Hidden message-only `HWND` owned by the message-loop thread so
+    /// `PostMessageW` is never dropped while a modal tray menu is open.
+    hwnd: isize,
     sender: Sender<PlatformCommand>,
 }
 
 /// Receiving end passed to [`run`] on the thread that created the channel.
-pub struct PlatformInbox(Receiver<PlatformCommand>);
+pub struct PlatformInbox {
+    receiver: Receiver<PlatformCommand>,
+    hwnd: isize,
+}
+
+impl Drop for PlatformInbox {
+    fn drop(&mut self) {
+        if self.hwnd != 0 {
+            // SAFETY: `hwnd` is a message-only window created by `channel()` on
+            // this thread and destroyed once when the message loop ends.
+            unsafe {
+                let _ = DestroyWindow(HWND(self.hwnd as _));
+            }
+        }
+    }
+}
+
+unsafe extern "system" fn wake_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    // SAFETY: forwards all messages to the default window procedure.
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+fn create_message_window() -> isize {
+    let class_name = w!("SpoolPlatformWake");
+    let wc = WNDCLASSW {
+        lpfnWndProc: Some(wake_wnd_proc),
+        lpszClassName: class_name,
+        ..Default::default()
+    };
+    // SAFETY: `wc` has a valid `DefWindowProcW`-forwarding proc and static class name;
+    // re-registering an existing class harmlessly returns 0.
+    unsafe {
+        let _ = RegisterClassW(&wc);
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            class_name,
+            w!(""),
+            WINDOW_STYLE(0),
+            0,
+            0,
+            0,
+            0,
+            Some(HWND_MESSAGE),
+            None,
+            None,
+            None,
+        )
+        .map(|h| h.0 as isize)
+        .unwrap_or(0)
+    }
+}
 
 /// Creates a handle/inbox pair bound to the calling thread (which must be the
 /// thread that calls [`run`]).
 pub fn channel() -> (PlatformHandle, PlatformInbox) {
     // SAFETY: `GetCurrentThreadId` has no preconditions and always succeeds.
     let thread_id = unsafe { GetCurrentThreadId() };
+    let hwnd = create_message_window();
     let (sender, receiver) = mpsc::channel();
     (
-        PlatformHandle { thread_id, sender },
-        PlatformInbox(receiver),
+        PlatformHandle {
+            thread_id,
+            hwnd,
+            sender,
+        },
+        PlatformInbox { receiver, hwnd },
     )
 }
 
@@ -122,12 +186,15 @@ impl PlatformHandle {
         self.sender
             .send(command)
             .map_err(|_| PlatformError::Stopped)?;
-        // SAFETY: `thread_id` is the Win32 thread ID captured in `channel()`;
-        // posting an application-defined message with zero WPARAM/LPARAM is
-        // safe even if the thread has already exited (in which case a reply
-        // `recv` returns `Disconnected`).
+        // SAFETY: prefer `PostMessageW` to the hidden message-only `HWND` so
+        // commands are never dropped while a modal tray menu loop is active;
+        // fall back to `PostThreadMessageW` only if window creation failed.
         unsafe {
-            let _ = PostThreadMessageW(self.thread_id, WM_RELOAD, WPARAM(0), LPARAM(0));
+            if self.hwnd != 0 {
+                let _ = PostMessageW(Some(HWND(self.hwnd as _)), WM_RELOAD, WPARAM(0), LPARAM(0));
+            } else {
+                let _ = PostThreadMessageW(self.thread_id, WM_RELOAD, WPARAM(0), LPARAM(0));
+            }
         }
         Ok(())
     }
@@ -359,7 +426,7 @@ pub fn run(
     // Whether the hotkeys are released for the window (PlatformHandle::pause_hotkeys).
     let mut paused = false;
     let mut apply_reloads = |registered: &mut RegisteredHotkeys| {
-        for command in inbox.0.try_iter() {
+        for command in inbox.receiver.try_iter() {
             match command {
                 PlatformCommand::Pause(pause) if pause != paused => {
                     paused = pause;

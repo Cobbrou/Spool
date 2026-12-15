@@ -566,8 +566,54 @@ fn error_message(reply: &Value) -> String {
         .unwrap_or_else(|| reply.to_string())
 }
 
+const PIPE_IO_TIMEOUT: Duration = Duration::from_secs(3);
+
 #[cfg(target_os = "windows")]
-type LocalPipe = std::fs::File;
+struct LocalPipe(std::fs::File);
+
+#[cfg(target_os = "windows")]
+impl Read for LocalPipe {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        use std::os::windows::io::AsRawHandle;
+
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::Pipes::PeekNamedPipe;
+
+        let handle = HANDLE(self.0.as_raw_handle());
+        let deadline = Instant::now() + PIPE_IO_TIMEOUT;
+        loop {
+            let mut avail = 0u32;
+            // SAFETY: `handle` is an open named-pipe file handle owned by `self.0`.
+            let ok = unsafe { PeekNamedPipe(handle, None, 0, None, Some(&mut avail), None) };
+            match ok {
+                Ok(()) if avail > 0 => return self.0.read(buf),
+                Ok(()) => {
+                    if Instant::now() >= deadline {
+                        return Err(io::Error::new(
+                            io::ErrorKind::TimedOut,
+                            "Discord IPC read timed out",
+                        ));
+                    }
+                    thread::sleep(Duration::from_millis(25));
+                }
+                Err(e) => {
+                    return Err(io::Error::from_raw_os_error(e.code().0));
+                }
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Write for LocalPipe {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
 
 #[cfg(target_os = "windows")]
 fn connect_local_pipe() -> Result<LocalPipe, IpcError> {
@@ -576,7 +622,7 @@ fn connect_local_pipe() -> Result<LocalPipe, IpcError> {
     for idx in 0..10 {
         let path = format!(r"\\.\pipe\discord-ipc-{idx}");
         if let Ok(pipe) = OpenOptions::new().read(true).write(true).open(&path) {
-            return Ok(pipe);
+            return Ok(LocalPipe(pipe));
         }
     }
     Err(IpcError::NotFound)
@@ -604,6 +650,8 @@ fn connect_local_pipe() -> Result<LocalPipe, IpcError> {
         for idx in 0..10 {
             let path = dir.join(format!("discord-ipc-{idx}"));
             if let Ok(stream) = UnixStream::connect(&path) {
+                let _ = stream.set_read_timeout(Some(PIPE_IO_TIMEOUT));
+                let _ = stream.set_write_timeout(Some(PIPE_IO_TIMEOUT));
                 return Ok(stream);
             }
         }

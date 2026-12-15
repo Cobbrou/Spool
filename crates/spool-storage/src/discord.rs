@@ -101,9 +101,20 @@ pub async fn post(webhook: &Url, message: &str, post: Post<'_>) -> Result<(), St
             let name = path
                 .file_name()
                 .map_or("clip.mp4".into(), |n| n.to_string_lossy().into_owned());
+            let mime = match path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_ascii_lowercase())
+                .as_deref()
+            {
+                Some("png") => "image/png",
+                Some("jpg" | "jpeg") => "image/jpeg",
+                Some("webp") => "image/webp",
+                _ => "video/mp4",
+            };
             let file = Part::bytes(bytes)
                 .file_name(name)
-                .mime_str("video/mp4")
+                .mime_str(mime)
                 .map_err(failed)?;
             let payload = serde_json::json!({ "content": message }).to_string();
             client.post(webhook.clone()).multipart(
