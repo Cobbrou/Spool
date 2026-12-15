@@ -56,8 +56,5 @@ commit_parsers = [
     { message = "^fix", group = "<!-- 1 -->Bug fixes" },
     { message = "^perf", group = "<!-- 2 -->Performance" },
     { message = "^revert", group = "<!-- 3 -->Reverts" },
-    { message = "^refactor", group = "<!-- 4 -->Refactoring" },
-    { message = "^docs", group = "<!-- 5 -->Documentation" },
-    { message = "^build", group = "<!-- 6 -->Build" },
-    { message = "^(test|ci|style|chore)", skip = true },
+    { message = "^(refactor|docs|build|test|ci|style|chore)", skip = true },
 ]

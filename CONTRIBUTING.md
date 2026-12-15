@@ -101,10 +101,10 @@ Only the first line (the **header**) is mandatory.
 | `feat` | A new user-visible feature or capability | Features |
 | `fix` | A bug fix | Bug fixes |
 | `perf` | A performance improvement (with the measurement in the body) | Performance |
-| `refactor` | A code change that neither fixes a bug nor adds a feature | Refactoring |
-| `docs` | Documentation only (`docs/`, README, comments-only changes) | Documentation |
+| `refactor` | A code change that neither fixes a bug nor adds a feature | — |
+| `docs` | Documentation only (`docs/`, README, comments-only changes) | — |
 | `test` | Adding or fixing tests only | — |
-| `build` | Build system, Cargo workspace, dependencies, packaging | Build |
+| `build` | Build system, Cargo workspace, dependencies, packaging | — |
 | `ci` | CI and release workflows | — |
 | `style` | Formatting only, no code change | — |
 | `chore` | Maintenance that fits nowhere else (release commits, repository housekeeping) | — |
