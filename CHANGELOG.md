@@ -4,6 +4,10 @@ All notable changes to Spool are documented in this file. It is generated
 from commit messages by [git-cliff](https://git-cliff.org/); versions follow
 [Semantic Versioning](https://semver.org/) and the [roadmap](docs/roadmap.md).
 
+## [0.4.1] — 2026-12-15
+
+Patch release fixing a crash (`STATUS_ACCESS_VIOLATION` in `DrawTextW`) in `spoold` when Windows repaints the hidden notification overlay window before any toast is displayed (UX-04).
+
 ## [0.4.0] — 2026-12-15
 
 Phase 4 milestone release — advanced capture, encoding, audio, storage and library power features: 4K/240 fps capture, HEVC and AV1 hardware encoding, 10-bit HDR capture with GPU SDR tone-mapping for exports and screenshots, aspect-ratio letterboxing; per-app WASAPI Process Loopback audio (`game_only`, `exclude_app`, dedicated voice track), per-track volume gain and mic-mute hotkey; disk-backed rolling replay buffer (up to 2 hours) with rewind (`--ago`), before+after clip saving, moment markers, automatic capture pause (lock/minimized/idle), disk-space guard and pipeline health counters; deferred background HEVC/AV1 compression, self-healing `library.db` and thumbnail skip cache, custom clip titles and notes, multi-select batch actions, date headers, compact list view, per-game disk usage and NLE player controls; client-side `age` encryption and multi-destination sync rules; borderless in-game notification overlay (zero injection), XInput gamepad hotkeys, loopback HTTP JSON API, and `spool doctor` / `compress` / `library` CLI commands.
