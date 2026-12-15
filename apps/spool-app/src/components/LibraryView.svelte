@@ -55,10 +55,35 @@
   } = $props();
 
   const PAGE_SIZE = 120;
+  const HOVER_DELAY_MS = 300;
 
   let hovered = $state<string | null>(null);
+  let hoverTimer: ReturnType<typeof setTimeout> | null = null;
   let visibleCount = $state(PAGE_SIZE);
   let sentinel = $state<HTMLDivElement | undefined>(undefined);
+
+  function startHover(id: string) {
+    if (hoverTimer !== null) clearTimeout(hoverTimer);
+    hoverTimer = setTimeout(() => {
+      hovered = id;
+      hoverTimer = null;
+    }, HOVER_DELAY_MS);
+  }
+
+  function stopHover(id: string) {
+    if (hoverTimer !== null) {
+      clearTimeout(hoverTimer);
+      hoverTimer = null;
+    }
+    if (hovered === id) hovered = null;
+  }
+
+  $effect(() => () => {
+    if (hoverTimer !== null) {
+      clearTimeout(hoverTimer);
+      hoverTimer = null;
+    }
+  });
 
   const visibleItems = $derived(items.slice(0, visibleCount));
 
@@ -191,8 +216,8 @@
             class="card"
             class:selected
             role="listitem"
-            onmouseenter={() => (hovered = item.id)}
-            onmouseleave={() => (hovered = null)}
+            onmouseenter={() => !screenshot && startHover(item.id)}
+            onmouseleave={() => stopHover(item.id)}
           >
             <div class="media-wrap">
               <!-- Click selects (shown in the inspector), double-click opens the player. -->
@@ -212,10 +237,10 @@
                     autoplay
                     loop
                   ></video>
-                {:else if screenshot}
-                  <img src={convertFileSrc(item.path)} alt="" loading="lazy" />
                 {:else if item.thumbnail}
                   <img src={convertFileSrc(item.thumbnail)} alt="" loading="lazy" />
+                {:else if screenshot}
+                  <img src={convertFileSrc(item.path)} alt="" loading="lazy" />
                 {:else}
                   <span class="blank"></span>
                 {/if}
