@@ -9,12 +9,13 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+keyring = "4"
 spool-core = { path = "../spool-core" }
+thiserror = "2"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 fluent-bundle = "0.16"
 global-hotkey = "0.11"
-thiserror = "2"
 tracing = "0.1"
 tray-icon = "0.28"
 unic-langid = "0.9"

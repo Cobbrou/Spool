@@ -31,6 +31,13 @@ pub fn library_db() -> Option<PathBuf> {
     BaseDirs::new().map(|d| d.data_local_dir().join(APP).join("library.db"))
 }
 
+/// `%LOCALAPPDATA%\Spool\sync.db`, `~/.local/share/spool/sync.db`:
+/// the persistent external-storage upload queue and verified remote copies
+/// (STO-08).
+pub fn sync_db() -> Option<PathBuf> {
+    BaseDirs::new().map(|d| d.data_local_dir().join(APP).join("sync.db"))
+}
+
 /// `%LOCALAPPDATA%\Spool\sidecars`, `~/.local/share/spool/sidecars`:
 /// per-clip JSON sidecars kept out of the user's video folder (ADR-0022).
 pub fn sidecars_dir() -> Option<PathBuf> {

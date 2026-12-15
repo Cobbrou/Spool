@@ -106,6 +106,31 @@ bitrate_kbps = 160
 # Where clips go, as <folder>\<game>\<YYYY-MM>\. Unset: Videos\Spool.
 # folder = 'D:\Clips'
 
+[storage.sync]
+# Pause external uploads while a game is in the foreground (STO-09).
+pause_while_gaming = true
+# Maximum number of concurrent uploads (default: 1).
+max_concurrent_uploads = 1
+# Optional upload bandwidth limit in kb/s (unset = unlimited).
+# bandwidth_limit_kbps = 10000
+
+# External storage backends (STO-02..STO-07). Secrets (OAuth tokens, access
+# keys, passwords) are never written here: they live in your OS keychain.
+# [[storage.backends]]
+# id = "r2-clips"
+# name = "Cloudflare R2"
+# type = "s3"
+# endpoint = "https://<account-id>.r2.cloudflarestorage.com"
+# region = "auto"
+# bucket = "spool-clips"
+# public_url = "https://clips.example.com"
+# root = "Spool"
+#
+# [[storage.rules]]
+# name = "Favorites to R2"
+# when = { favorite = true }
+# upload_to = ["r2-clips"]
+
 [retention.local]
 # Spool deletes clips by itself only if you set a limit here. It deletes them
 # for good, not to the Recycle Bin, with their .spool.json file.

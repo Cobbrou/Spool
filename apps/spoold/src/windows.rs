@@ -1171,6 +1171,7 @@ fn clip_sidecar(
         tags: Vec::new(),
         favorite: false,
         path: None,
+        sha256: None,
     }
 }
 
@@ -1198,6 +1199,7 @@ fn screenshot_sidecar(
         tags: Vec::new(),
         favorite: false,
         path: None,
+        sha256: None,
     }
 }
 

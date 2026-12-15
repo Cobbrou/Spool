@@ -14,8 +14,8 @@ Progress is tracked with checkboxes: `[x]` done, `[ ]` to do. A phase is ✅ don
 |---|---|---|---|---|
 | ✅ | **0** | [Foundations](#phase-0--foundations) | Frame the project, prototype technical risks, set up the skeleton | — |
 | 🚧 | **1** | [MVP "Instant Replay"](#phase-1--mvp-instant-replay-v01) | Clip the last 30 seconds with one key, on Windows, with no FPS loss | `v0.1` |
-| ⬜ | **2** | [Library & interface](#phase-2--library--interface-v02) | Find, watch, sort and trim your clips | `v0.2` |
-| ⬜ | **3** | [External storage & sharing](#phase-3--external-storage--sharing-v03) | Google Drive, S3/R2, WebDAV… and one-click sharing | `v0.3` |
+| ✅ | **2** | [Library & interface](#phase-2--library--interface-v02) | Find, watch, sort and trim your clips | `v0.2` |
+| 🚧 | **3** | [External storage & sharing](#phase-3--external-storage--sharing-v03) | Google Drive, S3/R2, WebDAV… and one-click sharing | `v0.3` |
 | ⬜ | **4** | [Advanced capture & quality](#phase-4--advanced-capture--quality-v10) | Multi-track, per-app audio, HDR/AV1, long timeline, overlay | `v1.0` |
 | ⬜ | **5** | [Linux & Steam Deck](#phase-5--linux--steam-deck-v11) | First-class Linux support | `v1.1` |
 | ⬜ | **6** | [Editor & creation](#phase-6--editor--creation-v12) | Editor, montage, vertical formats, export to social networks | `v1.2` |
@@ -140,7 +140,7 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 
 ## Phase 2 — Library & interface (`v0.2`)
 
-**Status**: 🚧 started while phase 1 awaits its measurements: the clip index, sidecars, tags, favorites, sorting, filtering, retention, screenshots and thumbnails have landed (`spool-library`, [ADR-0016](./adr/0016-clip-sidecars-and-index.md)), then the `spool-app` window with the library, its player ([ADR-0019](./adr/0019-player.md)), lossless trims ([ADR-0020](./adr/0020-lossless-trim.md)) and copies to the clipboard; clips of several lengths, one hotkey each; game detection ([ADR-0021](./adr/0021-game-detection.md)).
+**Status**: ✅ done (`v0.2.0` → `v0.2.2` released); field validation (beta feedback) continues in parallel until `v1.0.0`.
 
 **Goal**: a real application people want to open.
 
@@ -189,7 +189,7 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 
 ## Phase 3 — External storage & sharing (`v0.3`)
 
-**Status**: ⬜ planned.
+**Status**: 🚧 in progress.
 
 **Goal**: the "Bring Your Own Storage" differentiator.
 

@@ -46,6 +46,18 @@ pub enum ConfigError {
     },
     #[error("{path}: games.custom entries need a non-empty `exe` and `name`")]
     CustomGame { path: PathBuf },
+    #[error(
+        "{path}: storage backend id \"{id}\" is invalid (use ASCII letters, digits, `-` or `_`)"
+    )]
+    InvalidStorageBackend { path: PathBuf, id: String },
+    #[error("{path}: duplicate storage backend id \"{id}\"")]
+    DuplicateStorageBackend { path: PathBuf, id: String },
+    #[error("{path}: storage rule \"{rule}\" references unknown backend \"{backend}\"")]
+    UnknownStorageBackend {
+        path: PathBuf,
+        rule: String,
+        backend: String,
+    },
     #[error("cannot change {path}: {source}")]
     Edit {
         path: PathBuf,
@@ -174,6 +186,8 @@ pub struct GameProfile {
     pub monitor: Option<String>,
     pub follow_game: Option<bool>,
     pub cursor: Option<bool>,
+    /// Backend IDs to upload clips from this game to (GAME-03, STO-10).
+    pub upload_to: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -260,6 +274,164 @@ pub struct Audio {
 pub struct Storage {
     /// `None`: [`crate::paths::default_clips_dir`].
     pub folder: Option<PathBuf>,
+    /// Sync engine settings (STO-08, STO-09).
+    pub sync: SyncSettings,
+    /// Configured external storage backends (STO-02..STO-07). Secrets (OAuth
+    /// tokens, access keys, passwords) are never stored here; they live in the
+    /// OS keychain (PRV-03), keyed by each backend's `id`.
+    pub backends: Vec<StorageBackendConfig>,
+    /// Automatic upload rules (STO-10).
+    pub rules: Vec<SyncRule>,
+}
+
+/// Sync engine settings (STO-08, STO-09).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SyncSettings {
+    /// Pause uploads while a game is in the foreground (STO-09).
+    pub pause_while_gaming: bool,
+    /// Maximum number of concurrent uploads (default: 1).
+    pub max_concurrent_uploads: NonZeroU32,
+    /// Optional upload bandwidth cap in kilobits per second (`None` = unlimited).
+    pub bandwidth_limit_kbps: Option<NonZeroU32>,
+}
+
+impl Default for SyncSettings {
+    fn default() -> Self {
+        Self {
+            pause_while_gaming: true,
+            max_concurrent_uploads: NonZeroU32::MIN,
+            bandwidth_limit_kbps: None,
+        }
+    }
+}
+
+/// Configuration of a single external storage backend (STO-02..STO-07).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StorageBackendConfig {
+    /// Unique identifier referenced by rules and the OS keychain (e.g. `"r2-main"`).
+    pub id: String,
+    /// Human-readable display name.
+    pub name: String,
+    /// Whether uploads to this backend are enabled.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Remote root folder prefix (default: `"Spool"`).
+    #[serde(default = "default_remote_root")]
+    pub root: String,
+    /// Backend-specific non-secret configuration.
+    #[serde(flatten)]
+    pub kind: StorageBackendKind,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_remote_root() -> String {
+    "Spool".into()
+}
+
+fn default_s3_region() -> String {
+    "auto".into()
+}
+
+/// Non-secret parameters for each supported storage backend (STO-03..STO-07).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum StorageBackendKind {
+    /// S3-compatible object storage: AWS S3, Cloudflare R2, Backblaze B2,
+    /// MinIO, Wasabi (STO-04). Access key ID and secret access key live in the
+    /// OS keychain.
+    S3 {
+        /// Custom S3 endpoint URL (required for R2, B2, MinIO, Wasabi).
+        #[serde(default)]
+        endpoint: Option<String>,
+        /// Region name (default `"auto"` for R2).
+        #[serde(default = "default_s3_region")]
+        region: String,
+        /// Bucket name.
+        bucket: String,
+        /// Optional public base URL for direct share links (e.g. `https://clips.example.com`).
+        #[serde(default)]
+        public_url: Option<String>,
+        /// Presigned URL lifetime in seconds when `public_url` is unset (default: 7 days).
+        #[serde(default)]
+        presign_expiry_secs: Option<u64>,
+        /// Force path-style addressing (`endpoint/bucket/key`, needed for MinIO).
+        #[serde(default)]
+        force_path_style: bool,
+    },
+    /// WebDAV / Nextcloud server (STO-05). Password lives in the OS keychain.
+    WebDav {
+        /// Base WebDAV endpoint URL.
+        endpoint: String,
+        /// Username (optional if anonymous).
+        #[serde(default)]
+        username: Option<String>,
+    },
+    /// Google Drive (STO-03, PRV-04). OAuth tokens live in the OS keychain.
+    GDrive {
+        /// Optional custom Google Cloud OAuth client ID.
+        #[serde(default)]
+        client_id: Option<String>,
+    },
+    /// Microsoft OneDrive (STO-06). OAuth tokens live in the OS keychain.
+    OneDrive {
+        /// Optional custom Azure/Entra OAuth client ID.
+        #[serde(default)]
+        client_id: Option<String>,
+    },
+    /// Dropbox (STO-06). OAuth tokens live in the OS keychain.
+    Dropbox {
+        /// Optional custom Dropbox OAuth client ID.
+        #[serde(default)]
+        client_id: Option<String>,
+    },
+    /// SFTP server / NAS (STO-07). Key passphrase or password lives in the OS keychain.
+    Sftp {
+        /// `host` or `host:port`.
+        endpoint: String,
+        /// SSH username.
+        user: String,
+        /// Optional path to the SSH private key file.
+        #[serde(default)]
+        key_path: Option<PathBuf>,
+    },
+    /// Local filesystem / mounted NAS folder (also useful for tests).
+    Local {
+        /// Destination directory path.
+        path: PathBuf,
+    },
+}
+
+/// Automatic upload rule (STO-10).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SyncRule {
+    /// Human-readable rule name.
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Conditions that must all match for this rule to apply.
+    #[serde(default)]
+    pub when: SyncRuleCondition,
+    /// Target backend IDs from `storage.backends`.
+    pub upload_to: Vec<String>,
+}
+
+/// Filter conditions for a [`SyncRule`] (STO-10). All set fields are AND-ed.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SyncRuleCondition {
+    /// Match only favorites (`true`) or non-favorites (`false`).
+    pub favorite: Option<bool>,
+    /// Match clips from a specific game (case-insensitive).
+    pub game: Option<String>,
+    /// Match clips having ALL of these tags (case-insensitive).
+    pub tags: Vec<String>,
+    /// Match `"clip"` or `"screenshot"` (case-insensitive).
+    pub kind: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -578,6 +750,37 @@ impl Config {
                     path: path.to_owned(),
                     value: length,
                 });
+            }
+        }
+        let mut backend_ids = std::collections::HashSet::new();
+        for backend in &self.storage.backends {
+            let valid = !backend.id.is_empty()
+                && backend
+                    .id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+            if !valid {
+                return Err(ConfigError::InvalidStorageBackend {
+                    path: path.to_owned(),
+                    id: backend.id.clone(),
+                });
+            }
+            if !backend_ids.insert(backend.id.as_str()) {
+                return Err(ConfigError::DuplicateStorageBackend {
+                    path: path.to_owned(),
+                    id: backend.id.clone(),
+                });
+            }
+        }
+        for rule in &self.storage.rules {
+            for target in &rule.upload_to {
+                if !backend_ids.contains(target.as_str()) {
+                    return Err(ConfigError::UnknownStorageBackend {
+                        path: path.to_owned(),
+                        rule: rule.name.clone(),
+                        backend: target.clone(),
+                    });
+                }
             }
         }
         Ok(())
@@ -910,5 +1113,80 @@ mod tests {
             Err(ConfigError::BufferLength { value: 5, .. })
         ));
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn parses_and_validates_external_storage() {
+        let toml = r#"
+[storage.sync]
+pause_while_gaming = true
+max_concurrent_uploads = 2
+bandwidth_limit_kbps = 25000
+
+[[storage.backends]]
+id = "r2-main"
+name = "Cloudflare R2"
+type = "s3"
+endpoint = "https://acc.r2.cloudflarestorage.com"
+region = "auto"
+bucket = "clips"
+public_url = "https://clips.example.com"
+
+[[storage.backends]]
+id = "gdrive-me"
+name = "Google Drive"
+type = "gdrive"
+
+[[storage.rules]]
+name = "Favorites to R2"
+when = { favorite = true, tags = ["ace"] }
+upload_to = ["r2-main"]
+"#;
+        let cfg = parse(toml).unwrap();
+        assert_eq!(cfg.storage.sync.max_concurrent_uploads.get(), 2);
+        assert_eq!(
+            cfg.storage.sync.bandwidth_limit_kbps.map(|v| v.get()),
+            Some(25_000)
+        );
+        assert_eq!(cfg.storage.backends.len(), 2);
+        assert_eq!(cfg.storage.backends[0].root, "Spool");
+        assert_eq!(cfg.storage.rules.len(), 1);
+
+        let dup = r#"
+[[storage.backends]]
+id = "r2"
+name = "A"
+type = "gdrive"
+
+[[storage.backends]]
+id = "r2"
+name = "B"
+type = "dropbox"
+"#;
+        assert!(matches!(
+            parse(dup),
+            Err(ConfigError::DuplicateStorageBackend { id, .. }) if id == "r2"
+        ));
+
+        let unknown = r#"
+[[storage.rules]]
+name = "Bad"
+upload_to = ["missing"]
+"#;
+        assert!(matches!(
+            parse(unknown),
+            Err(ConfigError::UnknownStorageBackend { backend, .. }) if backend == "missing"
+        ));
+
+        let invalid_id = r#"
+[[storage.backends]]
+id = "bad id!"
+name = "Bad"
+type = "gdrive"
+"#;
+        assert!(matches!(
+            parse(invalid_id),
+            Err(ConfigError::InvalidStorageBackend { .. })
+        ));
     }
 }

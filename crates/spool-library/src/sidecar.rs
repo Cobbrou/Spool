@@ -42,6 +42,10 @@ pub struct Sidecar {
     /// allowing `Library::rebuild` to locate clips from appdata sidecars.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<PathBuf>,
+    /// Lowercase hex SHA-256 of the media file, computed for external storage
+    /// upload verification (phase 3, STO-08).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,6 +166,14 @@ pub(crate) fn media_path(sidecar: &Path, kind: Kind) -> Option<PathBuf> {
 }
 
 impl Sidecar {
+    /// Serializes a portable sidecar suitable for uploading to external storage:
+    /// omits the machine-local `path` field.
+    pub fn to_portable_json(&self) -> Result<String, LibraryError> {
+        let mut portable = self.clone();
+        portable.path = None;
+        Ok(serde_json::to_string_pretty(&portable)?)
+    }
+
     /// Writes the sidecar of `clip`, atomically, in `%LOCALAPPDATA%\Spool\sidecars`,
     /// and returns its path.
     pub fn write(&self, clip: &Path) -> Result<PathBuf, LibraryError> {
@@ -297,6 +309,7 @@ pub(crate) mod tests {
             tags: Vec::new(),
             favorite: false,
             path: None,
+            sha256: None,
         }
     }
 

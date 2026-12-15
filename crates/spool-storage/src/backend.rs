@@ -1,0 +1,611 @@
+//! `StorageBackend` abstraction (STO-02, ADR-0005) and its Apache OpenDAL
+//! implementation covering S3/R2/B2/MinIO/Wasabi, WebDAV/Nextcloud, Google
+//! Drive, OneDrive, Dropbox, SFTP (Unix), Local FS and Memory (tests).
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use bytes::Bytes;
+use opendal::{EntryMode, Operator, services};
+use sha2::{Digest, Sha256};
+use spool_core::config::{StorageBackendConfig, StorageBackendKind};
+use tokio::fs::{self, File};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use url::Url;
+
+use crate::StorageError;
+use crate::secrets::{
+    OAuthTokens, S3Credentials, SecretStore, WebDavCredentials, load_credentials,
+};
+
+/// Chunk size used when streaming files to external storage (2 MiB, multiple
+/// of 256 KiB as required by Google Drive resumable uploads).
+const UPLOAD_CHUNK_BYTES: usize = 2 * 1024 * 1024;
+
+/// Default lifetime of presigned S3 share URLs (7 days).
+const DEFAULT_PRESIGN_EXPIRY_SECS: u64 = 7 * 24 * 60 * 60;
+
+/// Progress reported during an upload or download.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TransferProgress {
+    pub bytes_transferred: u64,
+    pub total_bytes: u64,
+}
+
+/// Callback invoked after each transferred chunk.
+pub type ProgressSink = Arc<dyn Fn(TransferProgress) + Send + Sync>;
+
+/// Options controlling a single upload transfer.
+#[derive(Clone, Default)]
+pub struct UploadOptions {
+    /// Optional bandwidth cap in kilobits per second.
+    pub bandwidth_limit_kbps: Option<u32>,
+    /// Optional progress callback.
+    pub progress: Option<ProgressSink>,
+    /// Optional MIME content type (e.g. `video/mp4`, `application/json`).
+    pub content_type: Option<String>,
+}
+
+/// Metadata returned for a remote object.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteStat {
+    pub size: u64,
+    pub etag: Option<String>,
+    pub content_md5: Option<String>,
+}
+
+/// A remote file discovered by [`StorageBackend::list`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteEntry {
+    pub path: String,
+    pub size: u64,
+    pub etag: Option<String>,
+}
+
+/// Storage quota reported by a backend when supported.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Quota {
+    pub used_bytes: u64,
+    pub total_bytes: u64,
+}
+
+impl Quota {
+    pub fn available_bytes(self) -> u64 {
+        self.total_bytes.saturating_sub(self.used_bytes)
+    }
+}
+
+/// Core external storage abstraction (STO-02, ADR-0005).
+#[async_trait]
+pub trait StorageBackend: Send + Sync {
+    /// Stable backend identifier from `config.toml` (e.g. `"r2-clips"`).
+    fn id(&self) -> &str;
+
+    /// Remote root prefix (e.g. `"Spool"`).
+    fn root(&self) -> &str;
+
+    /// Streams a local file to `remote_path`, reporting progress and respecting
+    /// any configured bandwidth cap.
+    async fn upload_file(
+        &self,
+        local_path: &Path,
+        remote_path: &str,
+        options: UploadOptions,
+    ) -> Result<RemoteStat, StorageError>;
+
+    /// Uploads in-memory bytes (used for portable `.spool.json` sidecars).
+    async fn upload_bytes(
+        &self,
+        data: Bytes,
+        remote_path: &str,
+        content_type: Option<&str>,
+    ) -> Result<RemoteStat, StorageError>;
+
+    /// Downloads `remote_path` to `local_dest` atomically (temporary file + rename).
+    async fn download_file(&self, remote_path: &str, local_dest: &Path)
+    -> Result<(), StorageError>;
+
+    /// Reads a small remote object into memory (e.g. `.spool.json` sidecar).
+    async fn read_bytes(&self, remote_path: &str) -> Result<Bytes, StorageError>;
+
+    /// Returns metadata for `remote_path`.
+    async fn stat(&self, remote_path: &str) -> Result<RemoteStat, StorageError>;
+
+    /// Deletes `remote_path` (idempotent if already absent).
+    async fn delete(&self, remote_path: &str) -> Result<(), StorageError>;
+
+    /// Lists all files recursively under `prefix`.
+    async fn list(&self, prefix: &str) -> Result<Vec<RemoteEntry>, StorageError>;
+
+    /// Generates a shareable link for `remote_path` when the backend supports it
+    /// (SHR-02). Returns `Ok(None)` when sharing links are not supported.
+    async fn share_link(&self, remote_path: &str) -> Result<Option<Url>, StorageError>;
+
+    /// Queries available storage quota when supported.
+    async fn quota(&self) -> Result<Option<Quota>, StorageError>;
+}
+
+/// Share-link strategy for an [`OpenDalBackend`].
+#[derive(Clone, Debug)]
+enum ShareStrategy {
+    None,
+    S3 {
+        public_url: Option<String>,
+        presign_expiry: Duration,
+    },
+}
+
+/// [`StorageBackend`] backed by an Apache OpenDAL [`Operator`].
+pub struct OpenDalBackend {
+    id: String,
+    root: String,
+    op: Operator,
+    share: ShareStrategy,
+}
+
+impl OpenDalBackend {
+    /// Creates an in-memory backend (useful for unit and integration tests).
+    pub fn memory(id: impl Into<String>, root: impl Into<String>) -> Result<Self, StorageError> {
+        let id = id.into();
+        let op = Operator::new(services::Memory::default())
+            .map_err(|e| StorageError::from_opendal(&id, None, e))?;
+        Ok(Self {
+            id,
+            root: root.into(),
+            op,
+            share: ShareStrategy::None,
+        })
+    }
+
+    /// Creates a local filesystem backend rooted at `path`.
+    pub fn local_fs(
+        id: impl Into<String>,
+        root: impl Into<String>,
+        path: &Path,
+    ) -> Result<Self, StorageError> {
+        let id = id.into();
+        std::fs::create_dir_all(path).map_err(|source| StorageError::Io {
+            path: path.to_owned(),
+            source,
+        })?;
+        let builder = services::Fs::default().root(&path.to_string_lossy());
+        let op = Operator::new(builder).map_err(|e| StorageError::from_opendal(&id, None, e))?;
+        Ok(Self {
+            id,
+            root: root.into(),
+            op,
+            share: ShareStrategy::None,
+        })
+    }
+
+    /// Builds a backend from `config` and credentials stored in `secrets`.
+    pub fn from_config(
+        config: &StorageBackendConfig,
+        secrets: &dyn SecretStore,
+    ) -> Result<Self, StorageError> {
+        let id = config.id.clone();
+        let root = config.root.clone();
+
+        match &config.kind {
+            StorageBackendKind::Local { path } => Self::local_fs(id, root, path),
+            StorageBackendKind::S3 {
+                endpoint,
+                region,
+                bucket,
+                public_url,
+                presign_expiry_secs,
+                force_path_style,
+            } => {
+                let creds: S3Credentials = load_credentials(secrets, &id)?.ok_or_else(|| {
+                    StorageError::MissingCredentials {
+                        backend: id.clone(),
+                        message: "S3 access key ID and secret access key not found in keychain"
+                            .into(),
+                    }
+                })?;
+                let mut builder = services::S3::default()
+                    .bucket(bucket)
+                    .region(region)
+                    .access_key_id(&creds.access_key_id)
+                    .secret_access_key(&creds.secret_access_key);
+                if let Some(ep) = endpoint {
+                    builder = builder.endpoint(ep);
+                }
+                if !*force_path_style && endpoint.is_none() {
+                    builder = builder.enable_virtual_host_style();
+                }
+                let op =
+                    Operator::new(builder).map_err(|e| StorageError::from_opendal(&id, None, e))?;
+                Ok(Self {
+                    id,
+                    root,
+                    op,
+                    share: ShareStrategy::S3 {
+                        public_url: public_url.clone(),
+                        presign_expiry: Duration::from_secs(
+                            presign_expiry_secs.unwrap_or(DEFAULT_PRESIGN_EXPIRY_SECS),
+                        ),
+                    },
+                })
+            }
+            StorageBackendKind::WebDav { endpoint, username } => {
+                let mut builder = services::Webdav::default().endpoint(endpoint);
+                if let Some(user) = username {
+                    builder = builder.username(user);
+                }
+                if let Some(creds) = load_credentials::<WebDavCredentials>(secrets, &id)? {
+                    builder = builder.password(&creds.password);
+                }
+                let op =
+                    Operator::new(builder).map_err(|e| StorageError::from_opendal(&id, None, e))?;
+                Ok(Self {
+                    id,
+                    root,
+                    op,
+                    share: ShareStrategy::None,
+                })
+            }
+            StorageBackendKind::GDrive { .. } => {
+                let tokens: OAuthTokens = load_credentials(secrets, &id)?.ok_or_else(|| {
+                    StorageError::MissingCredentials {
+                        backend: id.clone(),
+                        message: "Google Drive is not signed in (no OAuth token in keychain)"
+                            .into(),
+                    }
+                })?;
+                let builder = services::Gdrive::default().access_token(&tokens.access_token);
+                let op =
+                    Operator::new(builder).map_err(|e| StorageError::from_opendal(&id, None, e))?;
+                Ok(Self {
+                    id,
+                    root,
+                    op,
+                    share: ShareStrategy::None,
+                })
+            }
+            StorageBackendKind::OneDrive { .. } => {
+                let tokens: OAuthTokens = load_credentials(secrets, &id)?.ok_or_else(|| {
+                    StorageError::MissingCredentials {
+                        backend: id.clone(),
+                        message: "OneDrive is not signed in (no OAuth token in keychain)".into(),
+                    }
+                })?;
+                let builder = services::Onedrive::default().access_token(&tokens.access_token);
+                let op =
+                    Operator::new(builder).map_err(|e| StorageError::from_opendal(&id, None, e))?;
+                Ok(Self {
+                    id,
+                    root,
+                    op,
+                    share: ShareStrategy::None,
+                })
+            }
+            StorageBackendKind::Dropbox { .. } => {
+                let tokens: OAuthTokens = load_credentials(secrets, &id)?.ok_or_else(|| {
+                    StorageError::MissingCredentials {
+                        backend: id.clone(),
+                        message: "Dropbox is not signed in (no OAuth token in keychain)".into(),
+                    }
+                })?;
+                let builder = services::Dropbox::default().access_token(&tokens.access_token);
+                let op =
+                    Operator::new(builder).map_err(|e| StorageError::from_opendal(&id, None, e))?;
+                Ok(Self {
+                    id,
+                    root,
+                    op,
+                    share: ShareStrategy::None,
+                })
+            }
+            StorageBackendKind::Sftp {
+                endpoint,
+                user,
+                key_path,
+            } => {
+                let mut builder = services::Sftp::default().endpoint(endpoint).user(user);
+                if let Some(key) = key_path {
+                    builder = builder.key(&key.to_string_lossy());
+                }
+                let op =
+                    Operator::new(builder).map_err(|e| StorageError::from_opendal(&id, None, e))?;
+                Ok(Self {
+                    id,
+                    root,
+                    op,
+                    share: ShareStrategy::None,
+                })
+            }
+        }
+    }
+}
+
+/// Factory creating a trait object from `config` and `secrets`.
+pub fn build_backend(
+    config: &StorageBackendConfig,
+    secrets: &dyn SecretStore,
+) -> Result<Arc<dyn StorageBackend>, StorageError> {
+    Ok(Arc::new(OpenDalBackend::from_config(config, secrets)?))
+}
+
+#[async_trait]
+impl StorageBackend for OpenDalBackend {
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn root(&self) -> &str {
+        &self.root
+    }
+
+    async fn upload_file(
+        &self,
+        local_path: &Path,
+        remote_path: &str,
+        options: UploadOptions,
+    ) -> Result<RemoteStat, StorageError> {
+        let metadata = fs::metadata(local_path)
+            .await
+            .map_err(|source| StorageError::Io {
+                path: local_path.to_owned(),
+                source,
+            })?;
+        let total_bytes = metadata.len();
+        let mut file = File::open(local_path)
+            .await
+            .map_err(|source| StorageError::Io {
+                path: local_path.to_owned(),
+                source,
+            })?;
+
+        let mut writer_builder = self.op.writer_with(remote_path);
+        if let Some(ct) = options.content_type.as_deref() {
+            writer_builder = writer_builder.content_type(ct);
+        }
+        let mut writer = writer_builder
+            .await
+            .map_err(|e| StorageError::from_opendal(&self.id, Some(remote_path), e))?;
+
+        let mut buf = vec![0u8; UPLOAD_CHUNK_BYTES];
+        let mut transferred: u64 = 0;
+        let bytes_per_sec = options
+            .bandwidth_limit_kbps
+            .map(|kbps| (u64::from(kbps) * 1000 / 8).max(1));
+        let started = Instant::now();
+
+        loop {
+            let n = file
+                .read(&mut buf)
+                .await
+                .map_err(|source| StorageError::Io {
+                    path: local_path.to_owned(),
+                    source,
+                })?;
+            if n == 0 {
+                break;
+            }
+            writer
+                .write(Bytes::copy_from_slice(&buf[..n]))
+                .await
+                .map_err(|e| StorageError::from_opendal(&self.id, Some(remote_path), e))?;
+            transferred += n as u64;
+
+            if let Some(cb) = &options.progress {
+                cb(TransferProgress {
+                    bytes_transferred: transferred,
+                    total_bytes,
+                });
+            }
+
+            if let Some(limit_bps) = bytes_per_sec {
+                let expected = Duration::from_secs_f64(transferred as f64 / limit_bps as f64);
+                let elapsed = started.elapsed();
+                if expected > elapsed {
+                    tokio::time::sleep(expected - elapsed).await;
+                }
+            }
+        }
+
+        writer
+            .close()
+            .await
+            .map_err(|e| StorageError::from_opendal(&self.id, Some(remote_path), e))?;
+
+        self.stat(remote_path).await
+    }
+
+    async fn upload_bytes(
+        &self,
+        data: Bytes,
+        remote_path: &str,
+        content_type: Option<&str>,
+    ) -> Result<RemoteStat, StorageError> {
+        let mut write = self.op.write_with(remote_path, data);
+        if let Some(ct) = content_type {
+            write = write.content_type(ct);
+        }
+        write
+            .await
+            .map_err(|e| StorageError::from_opendal(&self.id, Some(remote_path), e))?;
+        self.stat(remote_path).await
+    }
+
+    async fn download_file(
+        &self,
+        remote_path: &str,
+        local_dest: &Path,
+    ) -> Result<(), StorageError> {
+        if let Some(parent) = local_dest.parent() {
+            fs::create_dir_all(parent)
+                .await
+                .map_err(|source| StorageError::Io {
+                    path: parent.to_owned(),
+                    source,
+                })?;
+        }
+
+        let data = self
+            .op
+            .read(remote_path)
+            .await
+            .map_err(|e| StorageError::from_opendal(&self.id, Some(remote_path), e))?;
+
+        // Atomic write: temporary file next to destination + flush + rename.
+        let tmp_name = format!(
+            ".{}.part",
+            local_dest
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("download")
+        );
+        let tmp_path = local_dest.with_file_name(tmp_name);
+        let mut file = File::create(&tmp_path)
+            .await
+            .map_err(|source| StorageError::Io {
+                path: tmp_path.clone(),
+                source,
+            })?;
+        file.write_all(&data.to_bytes())
+            .await
+            .map_err(|source| StorageError::Io {
+                path: tmp_path.clone(),
+                source,
+            })?;
+        file.sync_all().await.map_err(|source| StorageError::Io {
+            path: tmp_path.clone(),
+            source,
+        })?;
+        drop(file);
+
+        fs::rename(&tmp_path, local_dest)
+            .await
+            .map_err(|source| StorageError::Io {
+                path: local_dest.to_owned(),
+                source,
+            })?;
+        Ok(())
+    }
+
+    async fn read_bytes(&self, remote_path: &str) -> Result<Bytes, StorageError> {
+        let data = self
+            .op
+            .read(remote_path)
+            .await
+            .map_err(|e| StorageError::from_opendal(&self.id, Some(remote_path), e))?;
+        Ok(data.to_bytes())
+    }
+
+    async fn stat(&self, remote_path: &str) -> Result<RemoteStat, StorageError> {
+        let meta = self
+            .op
+            .stat(remote_path)
+            .await
+            .map_err(|e| StorageError::from_opendal(&self.id, Some(remote_path), e))?;
+        Ok(RemoteStat {
+            size: meta.content_length(),
+            etag: meta.etag().map(str::to_owned),
+            content_md5: meta.content_md5().map(str::to_owned),
+        })
+    }
+
+    async fn delete(&self, remote_path: &str) -> Result<(), StorageError> {
+        match self.op.delete(remote_path).await {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == opendal::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(StorageError::from_opendal(&self.id, Some(remote_path), e)),
+        }
+    }
+
+    async fn list(&self, prefix: &str) -> Result<Vec<RemoteEntry>, StorageError> {
+        let normalized = if prefix.is_empty() || prefix.ends_with('/') {
+            prefix.to_owned()
+        } else {
+            format!("{prefix}/")
+        };
+        let entries = match self.op.list_with(&normalized).recursive(true).await {
+            Ok(list) => list,
+            Err(e) if e.kind() == opendal::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => {
+                return Err(StorageError::from_opendal(&self.id, Some(&normalized), e));
+            }
+        };
+
+        let mut out = Vec::new();
+        for entry in entries {
+            let meta = entry.metadata();
+            if meta.mode() == EntryMode::FILE {
+                out.push(RemoteEntry {
+                    path: entry.path().to_owned(),
+                    size: meta.content_length(),
+                    etag: meta.etag().map(str::to_owned),
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    async fn share_link(&self, remote_path: &str) -> Result<Option<Url>, StorageError> {
+        match &self.share {
+            ShareStrategy::None => Ok(None),
+            ShareStrategy::S3 {
+                public_url,
+                presign_expiry,
+            } => {
+                if let Some(base) = public_url {
+                    let base = base.trim_end_matches('/');
+                    let rel = remote_path.trim_start_matches('/');
+                    let url =
+                        Url::parse(&format!("{base}/{rel}")).map_err(|e| StorageError::Config {
+                            backend: self.id.clone(),
+                            message: format!("invalid public_url `{base}`: {e}"),
+                        })?;
+                    return Ok(Some(url));
+                }
+                let presigned = self
+                    .op
+                    .presign_read(remote_path, *presign_expiry)
+                    .await
+                    .map_err(|e| StorageError::from_opendal(&self.id, Some(remote_path), e))?;
+                let url = Url::parse(&presigned.uri().to_string()).map_err(|e| {
+                    StorageError::Backend {
+                        backend: self.id.clone(),
+                        message: format!("invalid presigned URL: {e}"),
+                    }
+                })?;
+                Ok(Some(url))
+            }
+        }
+    }
+
+    async fn quota(&self) -> Result<Option<Quota>, StorageError> {
+        Ok(None)
+    }
+}
+
+/// Computes the lowercase hex SHA-256 hash of a local file without loading it
+/// all into memory.
+pub async fn sha256_file(path: &Path) -> Result<(String, u64), StorageError> {
+    let mut file = File::open(path).await.map_err(|source| StorageError::Io {
+        path: path.to_owned(),
+        source,
+    })?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 256 * 1024];
+    let mut size: u64 = 0;
+    loop {
+        let n = file
+            .read(&mut buf)
+            .await
+            .map_err(|source| StorageError::Io {
+                path: path.to_owned(),
+                source,
+            })?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        size += n as u64;
+    }
+    Ok((hex::encode(hasher.finalize()), size))
+}
