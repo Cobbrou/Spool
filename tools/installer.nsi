@@ -27,6 +27,7 @@ ManifestDPIAware true
 !define AUMID_KEY "Software\Classes\AppUserModelId\Spool"
 
 !include MUI2.nsh
+!include LogicLib.nsh
 !include WinMessages.nsh
 !include FileFunc.nsh
 
@@ -67,13 +68,28 @@ AutoCloseWindow true
   SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=500
 !macroend
 
+; Renames an existing executable out of the way before extracting the new one.
+; Windows allows renaming a locked or still-exiting .exe (e.g. held by WER or
+; antivirus during a silent /S update) where overwriting it in place would fail
+; silently and leave a mixed-version install behind.
+!macro REPLACE_EXE NAME
+  Delete "$INSTDIR\${NAME}.old"
+  ${If} ${FileExists} "$INSTDIR\${NAME}"
+    Rename "$INSTDIR\${NAME}" "$INSTDIR\${NAME}.old"
+    Delete /REBOOTOK "$INSTDIR\${NAME}.old"
+  ${EndIf}
+!macroend
+
 Section
   !insertmacro STOP_SPOOL
   SetOutPath "$INSTDIR"
   ; FFmpeg's DLL names change with its major versions.
   Delete "$INSTDIR\*.dll"
+  !insertmacro REPLACE_EXE "spoold.exe"
   File "${BIN}\spoold.exe"
+  !insertmacro REPLACE_EXE "spool.exe"
   File "${BIN}\spool.exe"
+  !insertmacro REPLACE_EXE "spool-app.exe"
   File "${APP_BIN}\spool-app.exe"
   ; The icon of Spool's toasts (AUMID_KEY below).
   File /oname=spool.png "${ROOT}\assets\logo\spool-ring-write-head-256px.png"
