@@ -366,8 +366,8 @@
     }
   }
 
-  async function save() {
-    if (!draft) return;
+  async function save(options?: { silent?: boolean }): Promise<boolean> {
+    if (!draft) return false;
     saving = true;
     try {
       const payload = structuredClone($state.snapshot(draft));
@@ -403,9 +403,13 @@
       }
       pendingAddedStorageIds = [];
       onSaved(payload);
-      onToast(t('settings-saved'), 'success');
+      if (!options?.silent) {
+        onToast(t('settings-saved'), 'success');
+      }
+      return true;
     } catch (e) {
       onToast(t('settings-save-error', { error: String(e) }), 'error');
+      return false;
     } finally {
       saving = false;
     }
@@ -434,7 +438,7 @@
       {#if dirty}
         <button class="btn" onclick={discard} disabled={saving}>{t('settings-reset')}</button>
       {/if}
-      <button class="btn btn-primary" onclick={save} disabled={!dirty || saving}>
+      <button class="btn btn-primary" onclick={() => save()} disabled={!dirty || saving}>
         {saving ? t('settings-saving') : t('settings-save')}
       </button>
     </div>
@@ -1415,8 +1419,9 @@
           <StorageBackends
             bind:storage={draft.storage}
             {onToast}
-            onAddedId={(id) => {
+            onAddedId={async (id) => {
               pendingAddedStorageIds = [...pendingAddedStorageIds, id];
+              return save({ silent: true });
             }}
           />
         </div>

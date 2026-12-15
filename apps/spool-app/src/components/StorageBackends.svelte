@@ -31,7 +31,7 @@
   }: {
     storage: Config['storage'];
     onToast: (text: string, tone?: 'info' | 'success' | 'error') => void;
-    onAddedId?: (id: string) => void;
+    onAddedId?: (id: string) => void | Promise<boolean>;
   } = $props();
 
   const KINDS: Kind[] = ['gdrive', 'onedrive', 'dropbox', 's3', 'webdav', 'sftp', 'local'];
@@ -221,10 +221,12 @@
       }
       storage.backends.push(backend);
       setUpload(backend.id, name, form.upload);
-      onAddedId?.(backend.id);
+      const saved = await onAddedId?.(backend.id);
       form = emptyForm();
       adding = false;
-      onToast(t('storage-added', { name }), 'success');
+      if (saved !== false) {
+        onToast(t('storage-added', { name }), 'success');
+      }
     } catch (e) {
       onToast(t('storage-add-error', { error: String(e) }), 'error');
     } finally {
