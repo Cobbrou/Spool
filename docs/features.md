@@ -173,6 +173,7 @@ Identifiers (`CAP-01`, `BUF-02`…) are reused in issues, PRs and commits.
 | UX-15 | Update channels | Stable (releases) or beta (pre-releases too) | Discord, OBS | C | P2 |
 | UX-16 | Logs for bug reports | Daily logs opening with the machine, its GPUs, the display each one drives and the configuration; a `debug` level (`[logs] level` in `config.toml`) adds the capture's frame counters every 10 s; the home folder shows as `%USERPROFILE%`; `spool logs` opens the folder. Nothing is sent: the user attaches the file to a bug report | OBS | S | P1 |
 | UX-17 | UI rework | `spool-app` redesigned as one consistent interface: navigation, library, player and settings, with storage, sync, sharing and exports built in | — | S | P3 |
+| UX-18 | Final UI rework for 1.0 | A second pass on `spool-app` before 1.0: the UX-17 layout still reads as generic, so its look and interactions are redesigned to the quality of a hand-made desktop tool | — | S | P4 |
 
 ## PLT — Platforms & ecosystem
 

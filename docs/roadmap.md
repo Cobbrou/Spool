@@ -218,7 +218,7 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 - [ ] Video: CAP-05 (4K, 120+ fps), CAP-06, CAP-07 (HDR), ENC-06 (HEVC), ENC-07 (AV1)
 - [ ] Audio: AUD-03 (multi-track), AUD-04 (per application), AUD-05 (push-to-talk), AUD-06
 - [ ] Buffer: BUF-04, BUF-06 (long disk-backed timeline), BUF-07 (manual markers), BUF-09
-- [ ] UX: UX-04 (notification overlay), UX-05 (gamepad hotkey), UX-11 (local API)
+- [ ] UX: UX-04 (notification overlay), UX-05 (gamepad hotkey), UX-11 (local API), UX-18 (final UI rework: UX-17 still reads as generic)
 - [ ] Storage: STO-11 (encryption), STO-12 (multiple destinations), LIB-10 (deferred compression)
 - [ ] Code signing, signed in-app updates on the stable and beta channels in production, complete user documentation
 
