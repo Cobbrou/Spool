@@ -67,7 +67,7 @@ pub fn write(path: &Path, tracks: &[Track<'_>]) -> Result<(), MuxError> {
         path: path.to_owned(),
         source,
     };
-    let result = mux(path, &part, tracks).and_then(|()| {
+    let result = mux(path, &part, tracks, true).and_then(|()| {
         OpenOptions::new()
             .write(true)
             .open(&part)
@@ -77,6 +77,17 @@ pub fn write(path: &Path, tracks: &[Track<'_>]) -> Result<(), MuxError> {
     });
     if result.is_err() {
         let _ = fs::remove_file(&part);
+    }
+    result
+}
+
+/// Writes `tracks` into a temporary MP4 at `path` without `+faststart`
+/// rewriting or `fsync`: for scratch files that are read back immediately and
+/// deleted (such as the mix-track input).
+pub fn write_scratch(path: &Path, tracks: &[Track<'_>]) -> Result<(), MuxError> {
+    let result = mux(path, path, tracks, false);
+    if result.is_err() {
+        let _ = fs::remove_file(path);
     }
     result
 }
@@ -249,7 +260,7 @@ fn at(ticks: i64, time_base: ffi::AVRational) -> Duration {
     Duration::from_micros(u64::try_from(micros).unwrap_or(0))
 }
 
-fn mux(path: &Path, part: &Path, tracks: &[Track<'_>]) -> Result<(), MuxError> {
+fn mux(path: &Path, part: &Path, tracks: &[Track<'_>], faststart: bool) -> Result<(), MuxError> {
     let ffmpeg = |source| MuxError::Ffmpeg {
         path: path.to_owned(),
         source,
@@ -269,9 +280,8 @@ fn mux(path: &Path, part: &Path, tracks: &[Track<'_>]) -> Result<(), MuxError> {
         stream.set_codecpar(track.parameters.clone());
         stream.set_time_base(track.time_base);
     }
-    output
-        .write_header(&mut Some(AVDictionary::new(c"movflags", c"+faststart", 0)))
-        .map_err(ffmpeg)?;
+    let mut opts = faststart.then(|| AVDictionary::new(c"movflags", c"+faststart", 0));
+    output.write_header(&mut opts).map_err(ffmpeg)?;
     // The muxer may change the stream time bases in write_header.
     let stream_time_bases: Vec<_> = output.streams().iter().map(|s| s.time_base).collect();
 

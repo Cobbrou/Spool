@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 
 use rsmpeg::avcodec::AVCodecParameters;
 use rsmpeg::ffi::AVRational;
+use spool_audio::decode::mix_tracks;
+#[cfg(test)]
 use spool_audio::decode::read_tracks;
 use spool_audio::wasapi::{AudioError, Endpoint, Samples, WasapiSource, qpc_100ns};
 use spool_buffer::{Packet, ReplayBuffer};
@@ -489,23 +491,13 @@ fn mix(path: &Path, tracks: &[mp4::Track<'_>], bitrate: i64) -> Result<Vec<Packe
     let mut temp = path.as_os_str().to_owned();
     temp.push(".mix.mp4");
     let temp = PathBuf::from(temp);
-    let decoded = mp4::write(&temp, tracks)
+    let sum = mp4::write_scratch(&temp, tracks)
         .map_err(PipelineError::from)
-        .and_then(|()| read_tracks(&temp).map_err(|e| AudioError::from(e).into()));
+        .and_then(|()| mix_tracks(&temp).map_err(|e| AudioError::from(e).into()));
     let _ = std::fs::remove_file(&temp);
-    let decoded = decoded?;
+    let sum = sum?;
 
-    let length = decoded.iter().map(Vec::len).max().unwrap_or(0);
-    let mut sum = vec![[0.0_f32; 2]; length];
-    for track in &decoded {
-        for (out, sample) in sum.iter_mut().zip(track) {
-            out[0] += sample[0];
-            out[1] += sample[1];
-        }
-    }
-    for sample in &mut sum {
-        *sample = sample.map(|v| v.clamp(-1.0, 1.0));
-    }
+    let length = sum.len();
     let mut packets = Vec::new();
     // Neither the encoder's priming nor the padding of its last frame.
     let span = 0..length as i64;
