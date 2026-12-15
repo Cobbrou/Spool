@@ -37,6 +37,7 @@ use spool_platform::{
 };
 use tracing::{Level, debug, error, info, warn};
 
+use crate::compression::CompressionWorker;
 use crate::sync::SyncWorker;
 
 /// The game of what is saved while no game is played.
@@ -666,10 +667,9 @@ fn control(
     let library = open_library(&base_folder);
     let presence = DiscordPresence::start(PresenceConfig::from_config(&base_config.discord));
     let mut clips_saved_session: u32 = 0;
-    let mut sync = SyncWorker::start(
-        &base_config,
-        games.as_ref().and_then(Detector::current).is_some(),
-    );
+    let initially_in_game = games.as_ref().and_then(Detector::current).is_some();
+    let mut sync = SyncWorker::start(&base_config, initially_in_game);
+    let mut compression = CompressionWorker::start(&base_config, initially_in_game);
     retain(
         library.as_ref(),
         &base_config.retention.local,
@@ -718,6 +718,7 @@ fn control(
                     total,
                     library.as_ref(),
                     sync.as_ref(),
+                    compression.as_ref(),
                     &notifier,
                     &thumbnails,
                     &mut clips_saved_session,
@@ -751,8 +752,12 @@ fn control(
         let command = match command {
             Ok(command) => command,
             Err(RecvTimeoutError::Timeout) => {
+                let in_game = games.as_ref().and_then(Detector::current).is_some();
                 if let Some(worker) = &sync {
-                    worker.set_in_game(games.as_ref().and_then(Detector::current).is_some());
+                    worker.set_in_game(in_game);
+                }
+                if let Some(worker) = &compression {
+                    worker.set_in_game(in_game);
                 }
                 if poll_game && recording.is_none() {
                     sync_pipeline(
@@ -794,8 +799,12 @@ fn control(
         };
         let (request, reply) = match command {
             Command::GameChanged => {
+                let in_game = games.as_ref().and_then(Detector::current).is_some();
                 if let Some(worker) = &sync {
-                    worker.set_in_game(games.as_ref().and_then(Detector::current).is_some());
+                    worker.set_in_game(in_game);
+                }
+                if let Some(worker) = &compression {
+                    worker.set_in_game(in_game);
                 }
                 // Keep the pipeline untouched while a manual recording runs so
                 // it is never interrupted mid-recording.
@@ -855,20 +864,24 @@ fn control(
                     pause_changed = true;
                 }
                 let storage_changed = base_config.storage != config.storage;
+                let compression_changed = base_config.compression != config.compression
+                    || base_config.video.adapter != config.video.adapter;
                 base_config = *config;
                 base_folder = folder;
                 only_while_gaming = base_config.buffer.only_while_gaming && games.is_some();
                 can_follow = can_follow_game(&base_config, games.is_some());
                 reacts_to_games =
                     only_while_gaming || !base_config.games.profiles.is_empty() || can_follow;
+                let in_game = games.as_ref().and_then(Detector::current).is_some();
                 if storage_changed {
                     // Stop the old worker before starting the new one so
                     // `recover_interrupted()` never races with an active upload.
                     drop(sync.take());
-                    sync = SyncWorker::start(
-                        &base_config,
-                        games.as_ref().and_then(Detector::current).is_some(),
-                    );
+                    sync = SyncWorker::start(&base_config, in_game);
+                }
+                if compression_changed {
+                    drop(compression.take());
+                    compression = CompressionWorker::start(&base_config, in_game);
                 }
                 presence.configure(PresenceConfig::from_config(&base_config.discord));
                 retain(
@@ -981,6 +994,7 @@ fn control(
                     Duration::from_secs(secs.into()),
                     library.as_ref(),
                     sync.as_ref(),
+                    compression.as_ref(),
                     &notifier,
                     &thumbnails,
                     &mut clips_saved_session,
@@ -1120,6 +1134,9 @@ fn control(
                             sync.as_ref(),
                         );
                         let _ = thumbnails.try_send(());
+                        if let Some(worker) = &compression {
+                            worker.notify();
+                        }
                         clips_saved_session = clips_saved_session.saturating_add(1);
                         update_presence(
                             &presence,
@@ -1237,6 +1254,7 @@ fn control(
             total,
             library.as_ref(),
             sync.as_ref(),
+            compression.as_ref(),
             &notifier,
             &thumbnails,
             &mut clips_saved_session,
@@ -1317,6 +1335,7 @@ fn execute_save_clip(
     length: Duration,
     library: Option<&Library>,
     sync: Option<&SyncWorker>,
+    compression: Option<&CompressionWorker>,
     notifier: &Notifier,
     thumbnails: &SyncSender<()>,
     clips_saved_session: &mut u32,
@@ -1356,6 +1375,9 @@ fn execute_save_clip(
             retain(library, &base_config.retention.local, sync);
             // Full: a pass is already due, which sees this clip.
             let _ = thumbnails.try_send(());
+            if let Some(worker) = compression {
+                worker.notify();
+            }
             *clips_saved_session = clips_saved_session.saturating_add(1);
             update_presence(
                 presence,

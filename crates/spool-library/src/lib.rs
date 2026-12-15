@@ -5,6 +5,7 @@
 //! (`docs/architecture.md` §7.3,
 //! [ADR-0016](../../docs/adr/0016-clip-sidecars-and-index.md)).
 
+mod compression;
 mod index;
 mod retention;
 mod sidecar;
@@ -16,6 +17,7 @@ use std::path::PathBuf;
 
 use thiserror::Error;
 
+pub use compression::{already_compressed_for, eligible_for_compression};
 pub use index::{Clip, Library, Query, Sort};
 pub use sidecar::{
     AudioTrack, Game, Kind, SCHEMA, Sidecar, Video, edit_sidecar, existing_sidecar_path, new_id,

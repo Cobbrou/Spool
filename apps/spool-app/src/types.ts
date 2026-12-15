@@ -227,6 +227,14 @@ export type Config = {
       only_if_synced: boolean;
     };
   };
+  compression: {
+    enabled: boolean;
+    codec: 'hevc' | 'av1';
+    quality: 'low' | 'medium' | 'high' | 'ultra';
+    after_hours: number;
+    pause_while_gaming: boolean;
+    skip_favorites: boolean;
+  };
   feedback: {
     sound: boolean;
     notification: boolean;

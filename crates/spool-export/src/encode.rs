@@ -14,7 +14,10 @@ use spool_gpu::decode::{FrameReader, VideoInfo};
 use spool_mux::mp4::{Track, read_audio, write};
 use tracing::info;
 
-use crate::{ExportError, PASSES, corrected, frame_size, video_bitrate};
+use crate::{
+    CompressOptions, CompressOutcome, ExportError, PASSES, compression_bitrate, corrected,
+    frame_size, video_bitrate,
+};
 
 /// Writes `clip` re-encoded to at most `max_bytes` into a new MP4 at `out`,
 /// atomically, on the GPU at `adapter` (DXGI enumeration order). Returns
@@ -85,6 +88,153 @@ pub fn export(
     let _ = fs::remove_file(out);
     Err(ExportError::Oversized {
         max_mb: max_bytes / 1_000_000,
+    })
+}
+
+/// Re-encodes `clip` in place to HEVC or AV1 on the GPU (LIB-10), keeping its
+/// resolution, frame rate, HDR color space (when 10-bit P010 is available) and
+/// all audio tracks intact.
+///
+/// The compressed clip is written to a sibling temporary file, `fsync`ed,
+/// verified to be strictly smaller than the original, and atomically renamed
+/// over `clip`. If the target hardware codec is unavailable, the output is not
+/// smaller, or replacing fails (e.g. `clip` is open in a player), the original
+/// file is left untouched.
+pub fn compress(clip: &Path, options: CompressOptions) -> Result<CompressOutcome, ExportError> {
+    let io = |path: &Path| {
+        let path = path.to_owned();
+        move |source| ExportError::Io { path, source }
+    };
+    let (audio, length) = read_audio(clip)?;
+    let audio_bytes: u64 = audio
+        .iter()
+        .flat_map(|s| &s.packets)
+        .map(|p| p.data.len() as u64)
+        .sum();
+    let source_bytes = fs::metadata(clip).map_err(io(clip))?.len();
+    let device = create_device(options.adapter)?;
+    let mut reader = FrameReader::open(&device, clip, |info| (info.width, info.height))?;
+    let info = reader.info();
+    let (num, den) = info.frame_rate;
+    let fps = ((num + den / 2) / den.max(1)).max(1);
+    let bitrate = compression_bitrate(
+        info.width,
+        info.height,
+        fps,
+        options.codec,
+        options.quality,
+        source_bytes,
+        audio_bytes,
+        length,
+    );
+    let p010_hdr = info.hdr && reader.is_p010();
+    let target_codec = options.codec.to_video_codec();
+    let settings = Settings {
+        width: info.width,
+        height: info.height,
+        fps,
+        codec: target_codec,
+        rate: RateControl::Vbr(bitrate),
+        color: if p010_hdr {
+            ColorPipeline::HdrP010
+        } else {
+            ColorPipeline::Sdr
+        },
+    };
+    let mut encoder = VideoEncoder::new(&device, &settings)?;
+    if encoder.codec() != target_codec {
+        return Err(ExportError::CodecUnavailable(target_codec));
+    }
+
+    let mut video = Vec::new();
+    let mut keep = |p: EncodedPacket<'_>| {
+        video.push(Packet {
+            pts: p.pts,
+            dts: p.dts,
+            duration: p.duration,
+            keyframe: p.keyframe,
+            data: p.data.into(),
+        });
+    };
+    let fps_f = f64::from(fps);
+    let mut last = -1;
+    while let Some((at, frame)) = reader.next_frame()? {
+        let pts = ((at.as_secs_f64() * fps_f).round() as i64).max(last + 1);
+        last = pts;
+        encoder.encode(frame, pts, &mut keep)?;
+    }
+    encoder.flush(&mut keep)?;
+    // Release the Media Foundation reader handle on `clip` before replacing it.
+    drop(reader);
+
+    if video.is_empty() {
+        return Err(ExportError::EmptyVideo);
+    }
+    let video_bytes: u64 = video.iter().map(|p| p.data.len() as u64).sum();
+    let payload_bytes = video_bytes.saturating_add(audio_bytes);
+    if payload_bytes >= source_bytes {
+        return Ok(CompressOutcome::NotSmaller {
+            old_bytes: source_bytes,
+            new_bytes: payload_bytes,
+        });
+    }
+
+    let mut temp_os = clip.as_os_str().to_owned();
+    temp_os.push(".spool-compress.mp4");
+    let temp = std::path::PathBuf::from(temp_os);
+
+    let mut tracks = vec![Track {
+        parameters: encoder.parameters(),
+        time_base: encoder.time_base(),
+        packets: &video,
+        origin: 0,
+    }];
+    tracks.extend(audio.iter().map(|s| Track {
+        parameters: &s.parameters,
+        time_base: s.time_base,
+        packets: &s.packets,
+        origin: 0,
+    }));
+    write(&temp, &tracks)?;
+
+    let new_bytes = match fs::metadata(&temp) {
+        Ok(meta) => meta.len(),
+        Err(source) => {
+            let _ = fs::remove_file(&temp);
+            return Err(ExportError::Io { path: temp, source });
+        }
+    };
+    if new_bytes >= source_bytes {
+        let _ = fs::remove_file(&temp);
+        return Ok(CompressOutcome::NotSmaller {
+            old_bytes: source_bytes,
+            new_bytes,
+        });
+    }
+
+    if let Err(source) = fs::rename(&temp, clip) {
+        let _ = fs::remove_file(&temp);
+        return Err(ExportError::Io {
+            path: clip.to_owned(),
+            source,
+        });
+    }
+
+    let actual_codec = encoder.codec();
+    let hdr = encoder.is_hdr();
+    info!(
+        codec = actual_codec.as_str(),
+        old_bytes = source_bytes,
+        new_bytes,
+        hdr,
+        "compressed {}",
+        clip.display()
+    );
+    Ok(CompressOutcome::Compressed {
+        old_bytes: source_bytes,
+        new_bytes,
+        codec: actual_codec,
+        hdr,
     })
 }
 

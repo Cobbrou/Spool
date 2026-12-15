@@ -5996,6 +5996,7 @@ name = "spool-export"
 version = "0.3.1"
 dependencies = [
  "spool-buffer",
+ "spool-core",
  "spool-encode",
  "spool-gpu",
  "spool-mux",

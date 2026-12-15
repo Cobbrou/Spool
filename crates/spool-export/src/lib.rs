@@ -10,6 +10,7 @@ use std::fmt;
 use std::str::FromStr;
 use std::time::Duration;
 
+use spool_core::config::{CompressionCodec, CompressionQuality, VideoCodec};
 use thiserror::Error;
 
 /// Basic export presets (EDT-04): Discord's upload limits.
@@ -79,6 +80,13 @@ pub enum ExportError {
         path: std::path::PathBuf,
         source: std::io::Error,
     },
+    #[error(
+        "{codec} hardware encoding is not available on this GPU: choose another codec or update the graphics driver",
+        codec = .0.as_str()
+    )]
+    CodecUnavailable(VideoCodec),
+    #[error("the clip produced no video frames when re-encoded")]
+    EmptyVideo,
     #[cfg(target_os = "windows")]
     #[error(transparent)]
     Mux(#[from] spool_mux::mp4::MuxError),
@@ -161,10 +169,62 @@ pub fn frame_size(width: u32, height: u32, fps: u32, bitrate: i64) -> (u32, u32)
         .unwrap_or_else(|| size(height.min(HEIGHTS[HEIGHTS.len() - 1])))
 }
 
+/// Options for deferred in-place compression (LIB-10).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CompressOptions {
+    pub codec: CompressionCodec,
+    pub quality: CompressionQuality,
+    /// DXGI adapter index of the GPU that decodes and re-encodes.
+    pub adapter: u32,
+}
+
+/// Outcome of compressing a clip (LIB-10).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompressOutcome {
+    /// The clip was re-encoded and atomically replaced in place.
+    Compressed {
+        old_bytes: u64,
+        new_bytes: u64,
+        codec: VideoCodec,
+        hdr: bool,
+    },
+    /// The re-encoded output was not smaller than the original; original kept.
+    NotSmaller { old_bytes: u64, new_bytes: u64 },
+}
+
+/// Maximum fraction of the source video bitrate targeted by deferred
+/// compression, so already-low-bitrate clips are not inflated.
+const COMPRESS_SOURCE_CAP: f64 = 0.85;
+
+/// Target video bitrate, in bits per second, for deferred compression (LIB-10):
+/// the quality preset's bitrate for `codec`, capped at 85% of the source
+/// video's own bitrate and floored at [`MIN_VIDEO_BITRATE`].
+#[allow(clippy::too_many_arguments)]
+pub fn compression_bitrate(
+    width: u32,
+    height: u32,
+    fps: u32,
+    codec: CompressionCodec,
+    quality: CompressionQuality,
+    source_bytes: u64,
+    audio_bytes: u64,
+    length: Duration,
+) -> i64 {
+    let preset_bps = f64::from(quality.target_kbps(width, height, fps, codec)) * 1000.0;
+    let seconds = length.as_secs_f64().max(0.001);
+    let source_video_bps = source_bytes.saturating_sub(audio_bytes) as f64 * 8.0 / seconds;
+    let capped = if source_video_bps > 0.0 {
+        preset_bps.min(source_video_bps * COMPRESS_SOURCE_CAP)
+    } else {
+        preset_bps
+    };
+    capped.max(MIN_VIDEO_BITRATE).round() as i64
+}
+
 #[cfg(target_os = "windows")]
 mod encode;
 #[cfg(target_os = "windows")]
-pub use encode::export;
+pub use encode::{compress, export};
 
 #[cfg(test)]
 mod tests {
@@ -237,5 +297,50 @@ mod tests {
         // Never below 360p, never above the source.
         assert_eq!(frame_size(1920, 1080, 60, 200_000), (640, 360));
         assert_eq!(frame_size(320, 180, 30, 200_000), (320, 180));
+    }
+
+    #[test]
+    fn compression_bitrate_uses_preset_and_caps_below_source() {
+        let thirty = Duration::from_secs(30);
+        let audio = 160_000 / 8 * 30;
+        // High-bitrate 1080p60 source (30 Mb/s ≈ 113 MB in 30 s): medium HEVC preset wins (~9.3 Mb/s).
+        let hevc = compression_bitrate(
+            1920,
+            1080,
+            60,
+            CompressionCodec::Hevc,
+            CompressionQuality::Medium,
+            113_000_000,
+            audio,
+            thirty,
+        );
+        let av1 = compression_bitrate(
+            1920,
+            1080,
+            60,
+            CompressionCodec::Av1,
+            CompressionQuality::Medium,
+            113_000_000,
+            audio,
+            thirty,
+        );
+        assert!(
+            av1 < hevc && hevc < 10_000_000 && av1 > 7_500_000,
+            "{av1} {hevc}"
+        );
+
+        // Already-small source (4 Mb/s video ≈ 15.6 MB in 30 s): capped at 85% (~3.4 Mb/s).
+        let low_source = 15_000_000 + audio;
+        let capped = compression_bitrate(
+            1920,
+            1080,
+            60,
+            CompressionCodec::Hevc,
+            CompressionQuality::Ultra,
+            low_source,
+            audio,
+            thirty,
+        );
+        assert_eq!(capped, 3_400_000);
     }
 }

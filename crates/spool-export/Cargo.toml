@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+spool-core = { path = "../spool-core" }
 thiserror = "2"
 
 # Decoding (Media Foundation) and FFmpeg: Windows only so far (see spool-mux).

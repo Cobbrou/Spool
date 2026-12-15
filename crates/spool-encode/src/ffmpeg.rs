@@ -70,6 +70,8 @@ pub enum ColorPipeline {
     Sdr,
     /// HDR linear scRGB FP16 input → 10-bit P010 BT.2020 PQ output (CAP-06).
     Hdr,
+    /// HDR P010 (BT.2020 PQ) input → 10-bit P010 BT.2020 PQ output (LIB-10).
+    HdrP010,
     /// HDR P010 (BT.2020 PQ) input → 8-bit NV12 BT.709 SDR output (CAP-07).
     ToneMapP010ToSdr,
     /// HDR linear scRGB FP16 input → 8-bit NV12 BT.709 SDR output (CAP-07).
@@ -81,6 +83,7 @@ impl ColorPipeline {
         match self {
             Self::Sdr => ColorMode::SdrToNv12,
             Self::Hdr => ColorMode::HdrToP010,
+            Self::HdrP010 => ColorMode::HdrP010ToP010,
             Self::ToneMapP010ToSdr => ColorMode::HdrP010ToSdrNv12,
             Self::ToneMapFp16ToSdr => ColorMode::HdrFp16ToSdrNv12,
         }
@@ -88,7 +91,7 @@ impl ColorPipeline {
 
     /// True when the encoded bitstream is 10-bit HDR (BT.2020 PQ).
     pub const fn is_hdr_output(self) -> bool {
-        matches!(self, Self::Hdr)
+        matches!(self, Self::Hdr | Self::HdrP010)
     }
 }
 
@@ -288,7 +291,7 @@ impl VideoEncoder {
             Err(e) => return open_cpu(&e),
         };
 
-        if settings.color == ColorPipeline::Hdr {
+        if settings.color.is_hdr_output() {
             let hdr_codec = match settings.codec {
                 VideoCodec::H264 => {
                     info!("HDR capture requires 10-bit encoding: upgrading H.264 to HEVC");
@@ -296,17 +299,17 @@ impl VideoEncoder {
                 }
                 other => other,
             };
-            match Self::open(device, settings, backend, hdr_codec, ColorPipeline::Hdr) {
+            let sdr_fallback = match settings.color {
+                ColorPipeline::HdrP010 => ColorPipeline::ToneMapP010ToSdr,
+                _ => ColorPipeline::ToneMapFp16ToSdr,
+            };
+            match Self::open(device, settings, backend, hdr_codec, settings.color) {
                 Ok(enc) => return Ok(enc),
                 Err(e) if hdr_codec == VideoCodec::Av1 => {
                     warn!("{e}: 10-bit AV1 HDR unavailable on this GPU, trying 10-bit HEVC HDR");
-                    if let Ok(enc) = Self::open(
-                        device,
-                        settings,
-                        backend,
-                        VideoCodec::Hevc,
-                        ColorPipeline::Hdr,
-                    ) {
+                    if let Ok(enc) =
+                        Self::open(device, settings, backend, VideoCodec::Hevc, settings.color)
+                    {
                         return Ok(enc);
                     }
                     warn!(
@@ -320,14 +323,8 @@ impl VideoEncoder {
                     );
                 }
             }
-            return Self::open(
-                device,
-                settings,
-                backend,
-                VideoCodec::H264,
-                ColorPipeline::ToneMapFp16ToSdr,
-            )
-            .or_else(|e| open_cpu(&e));
+            return Self::open(device, settings, backend, VideoCodec::H264, sdr_fallback)
+                .or_else(|e| open_cpu(&e));
         }
 
         match Self::open(device, settings, backend, settings.codec, settings.color) {

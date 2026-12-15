@@ -129,6 +129,7 @@ pub struct Config {
     pub audio: Audio,
     pub storage: Storage,
     pub retention: Retention,
+    pub compression: Compression,
     pub feedback: Feedback,
     pub discord: Discord,
     pub api: Api,
@@ -632,6 +633,93 @@ pub struct LocalRetention {
     pub only_if_synced: bool,
 }
 
+/// Target codec for deferred background compression (LIB-10).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CompressionCodec {
+    #[default]
+    Hevc,
+    Av1,
+}
+
+impl CompressionCodec {
+    /// Canonical lowercase name used in `config.toml`, CLI flags and sidecars.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Hevc => "hevc",
+            Self::Av1 => "av1",
+        }
+    }
+
+    /// Equivalent [`VideoCodec`] passed to the encoder.
+    pub const fn to_video_codec(self) -> VideoCodec {
+        match self {
+            Self::Hevc => VideoCodec::Hevc,
+            Self::Av1 => VideoCodec::Av1,
+        }
+    }
+}
+
+/// Quality preset for deferred background compression (LIB-10).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CompressionQuality {
+    Low,
+    #[default]
+    Medium,
+    High,
+    Ultra,
+}
+
+impl CompressionQuality {
+    /// Canonical lowercase name used in `config.toml` and CLI flags.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Ultra => "ultra",
+        }
+    }
+
+    /// Target VBR bitrate in kb/s for a clip of `width × height` at `fps`
+    /// encoded with `codec` (matching [`Video::target_kbps`]).
+    pub fn target_kbps(self, width: u32, height: u32, fps: u32, codec: CompressionCodec) -> u32 {
+        let per_100_pixels: u64 = match self {
+            Self::Low => 5,
+            Self::Medium => 10,
+            Self::High => 16,
+            Self::Ultra => 24,
+        };
+        let codec_pct: u64 = match codec {
+            CompressionCodec::Hevc => 75,
+            CompressionCodec::Av1 => 65,
+        };
+        let pixels = u64::from(width) * u64::from(height) * u64::from(fps.max(1));
+        u32::try_from(pixels * per_100_pixels * codec_pct / 10_000_000).unwrap_or(u32::MAX)
+    }
+}
+
+/// Deferred background compression (LIB-10): re-encodes older clips to HEVC or
+/// AV1 on the GPU when idle to save disk space. Off by default.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Compression {
+    /// Enable automatic background re-encoding in `spoold`.
+    pub enabled: bool,
+    /// Target codec: `"hevc"` (default) or `"av1"`.
+    pub codec: CompressionCodec,
+    /// Quality preset: `"low"`, `"medium"`, `"high"` or `"ultra"`.
+    pub quality: CompressionQuality,
+    /// Minimum age of a clip before background compression picks it up, in hours
+    /// (`0` = eligible immediately).
+    pub after_hours: u32,
+    /// Pause background compression while a game is running.
+    pub pause_while_gaming: bool,
+    /// Skip favorite clips when compressing automatically.
+    pub skip_favorites: bool,
+}
+
 /// "Clip saved" feedback (UX-03, UX-04).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -827,6 +915,19 @@ impl Default for LocalRetention {
             max_size_gb: None,
             keep_favorites: true,
             only_if_synced: true,
+        }
+    }
+}
+
+impl Default for Compression {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            codec: CompressionCodec::Hevc,
+            quality: CompressionQuality::Medium,
+            after_hours: 24,
+            pause_while_gaming: true,
+            skip_favorites: false,
         }
     }
 }
@@ -1827,5 +1928,38 @@ type = "gdrive"
         let eff = profile.for_game("Elden Ring", "eldenring.exe");
         assert_eq!(eff.buffer.mode, BufferMode::Disk);
         assert_eq!(eff.buffer.length_secs, 3600);
+    }
+
+    #[test]
+    fn compression_defaults_and_bitrate_scaling() {
+        let base = Config::default();
+        assert!(!base.compression.enabled);
+        assert_eq!(base.compression.codec, CompressionCodec::Hevc);
+        assert_eq!(base.compression.quality, CompressionQuality::Medium);
+        assert_eq!(base.compression.after_hours, 24);
+        assert!(base.compression.pause_while_gaming);
+        assert!(!base.compression.skip_favorites);
+
+        let custom = parse(
+            "[compression]\n\
+             enabled = true\n\
+             codec = \"av1\"\n\
+             quality = \"high\"\n\
+             after_hours = 0\n\
+             pause_while_gaming = false\n\
+             skip_favorites = true",
+        )
+        .unwrap();
+        assert!(custom.compression.enabled);
+        assert_eq!(custom.compression.codec, CompressionCodec::Av1);
+        assert_eq!(custom.compression.quality, CompressionQuality::High);
+        assert_eq!(custom.compression.after_hours, 0);
+        assert!(!custom.compression.pause_while_gaming);
+        assert!(custom.compression.skip_favorites);
+
+        // 1080p60 medium: HEVC is 75% of H.264 (~9.3 Mb/s), AV1 is 65% (~8.1 Mb/s).
+        let hevc = CompressionQuality::Medium.target_kbps(1920, 1080, 60, CompressionCodec::Hevc);
+        let av1 = CompressionQuality::Medium.target_kbps(1920, 1080, 60, CompressionCodec::Av1);
+        assert!(av1 < hevc && hevc < 12_500 && av1 > 7_000, "{av1} {hevc}");
     }
 }

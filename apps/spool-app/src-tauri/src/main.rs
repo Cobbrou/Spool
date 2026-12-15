@@ -262,6 +262,100 @@ fn export(path: PathBuf, preset: String) -> Result<Item, String> {
         .map_err(|e| e.to_string())
 }
 
+#[derive(Serialize)]
+struct CompressResult {
+    compressed: bool,
+    old_bytes: u64,
+    new_bytes: u64,
+    codec: Option<String>,
+}
+
+/// Re-encodes `path` in place to HEVC or AV1 on the GPU (LIB-10), updating its
+/// sidecar and index row when smaller.
+#[tauri::command(async)]
+fn compress_clip(
+    path: PathBuf,
+    codec: Option<String>,
+    quality: Option<String>,
+) -> Result<CompressResult, String> {
+    use spool_core::config::{CompressionCodec, CompressionQuality};
+
+    let cfg = paths::config_file()
+        .and_then(|p| Config::load(&p).ok())
+        .unwrap_or_default();
+    let target_codec = match codec.as_deref().map(str::to_ascii_lowercase).as_deref() {
+        None => cfg.compression.codec,
+        Some("hevc" | "h265") => CompressionCodec::Hevc,
+        Some("av1") => CompressionCodec::Av1,
+        Some(other) => return Err(format!("unknown codec `{other}`: use `hevc` or `av1`")),
+    };
+    let target_quality = match quality.as_deref().map(str::to_ascii_lowercase).as_deref() {
+        None => cfg.compression.quality,
+        Some("low") => CompressionQuality::Low,
+        Some("medium") => CompressionQuality::Medium,
+        Some("high") => CompressionQuality::High,
+        Some("ultra") => CompressionQuality::Ultra,
+        Some(other) => {
+            return Err(format!(
+                "unknown quality `{other}`: use `low`, `medium`, `high` or `ultra`"
+            ));
+        }
+    };
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (path, target_codec, target_quality);
+        Err("compressing clips needs FFmpeg and Media Foundation: Windows only so far".into())
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use spool_export::{CompressOptions, CompressOutcome};
+        use spool_library::{edit_sidecar, existing_sidecar_path};
+
+        let options = CompressOptions {
+            codec: target_codec,
+            quality: target_quality,
+            adapter: cfg.video.adapter,
+        };
+        match spool_export::compress(&path, options).map_err(|e| e.to_string())? {
+            CompressOutcome::Compressed {
+                old_bytes,
+                new_bytes,
+                codec: actual,
+                hdr,
+            } => {
+                if existing_sidecar_path(&path).is_some() {
+                    let sidecar = edit_sidecar(&path, |s| {
+                        s.video.codec = actual.as_str().to_owned();
+                        s.video.hdr = hdr;
+                        s.sha256 = None;
+                    })
+                    .map_err(|e| e.to_string())?;
+                    if let Some(lib) = open_library()? {
+                        lib.add(&path, &sidecar).map_err(|e| e.to_string())?;
+                    }
+                }
+                Ok(CompressResult {
+                    compressed: true,
+                    old_bytes,
+                    new_bytes,
+                    codec: Some(actual.as_str().to_owned()),
+                })
+            }
+            CompressOutcome::NotSmaller {
+                old_bytes,
+                new_bytes,
+            } => Ok(CompressResult {
+                compressed: false,
+                old_bytes,
+                new_bytes,
+                codec: None,
+            }),
+        }
+    }
+}
+
 /// The index spoold keeps, or `None` before spoold has made it.
 fn open_library() -> Result<Option<Library>, String> {
     let db = paths::library_db().ok_or("cannot find the local application data folder")?;
@@ -1155,6 +1249,7 @@ fn main() {
             set_details,
             trim,
             export,
+            compress_clip,
             delete_clip,
             copy,
             open_folder,

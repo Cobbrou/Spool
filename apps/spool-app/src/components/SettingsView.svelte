@@ -224,6 +224,12 @@
   const codecOptions = $derived(
     (['h264', 'hevc', 'av1'] as const).map((v) => ({ value: v, label: t(`field-codec-${v}`) })),
   );
+  const compressionCodecOptions = $derived(
+    (['hevc', 'av1'] as const).map((v) => ({ value: v, label: t(`field-codec-${v}`) })),
+  );
+  const compressionQualityOptions = $derived(
+    (['low', 'medium', 'high', 'ultra'] as const).map((v) => ({ value: v, label: t(`field-quality-${v}`) })),
+  );
 
   const bufferModeOptions = $derived([
     { value: 'ram' as const, label: t('field-buffer-mode-ram') },
@@ -1288,6 +1294,59 @@
             <input type="checkbox" bind:checked={draft.retention.local.only_if_synced} />
             <span>{t('field-retention-synced')}</span>
           </label>
+
+          <hr class="divider" />
+
+          <div class="field-stack">
+            <span class="section-label">{t('field-compression-title')}</span>
+            <p class="hint">{t('field-compression-hint')}</p>
+          </div>
+
+          <label class="toggle-row">
+            <input type="checkbox" bind:checked={draft.compression.enabled} />
+            <span>{t('field-compression-enabled')}</span>
+          </label>
+
+          {#if draft.compression.enabled}
+            <div class="field-row">
+              <label for="comp-codec">{t('field-compression-codec')}</label>
+              <Dropdown id="comp-codec" bind:value={draft.compression.codec} options={compressionCodecOptions} />
+            </div>
+
+            <div class="field-row">
+              <label for="comp-quality">{t('field-compression-quality')}</label>
+              <Dropdown id="comp-quality" bind:value={draft.compression.quality} options={compressionQualityOptions} />
+            </div>
+
+            <div class="field-row">
+              <div>
+                <label for="comp-hours">{t('field-compression-after-hours')}</label>
+                <p class="hint">{t('field-compression-after-hours-hint')}</p>
+              </div>
+              <input
+                id="comp-hours"
+                class="input num-input"
+                type="number"
+                min="0"
+                value={draft.compression.after_hours}
+                oninput={(e) => {
+                  if (!draft) return;
+                  const v = Number(e.currentTarget.value);
+                  draft.compression.after_hours = Number.isFinite(v) && v >= 0 ? Math.round(v) : 0;
+                }}
+              />
+            </div>
+
+            <label class="toggle-row">
+              <input type="checkbox" bind:checked={draft.compression.pause_while_gaming} />
+              <span>{t('field-compression-pause-gaming')}</span>
+            </label>
+
+            <label class="toggle-row">
+              <input type="checkbox" bind:checked={draft.compression.skip_favorites} />
+              <span>{t('field-compression-skip-favorites')}</span>
+            </label>
+          {/if}
 
           <hr class="divider" />
 

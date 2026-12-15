@@ -199,6 +199,22 @@ keep_favorites = true
 # false: the limits above then delete clips that exist only on this PC.
 only_if_synced = true
 
+[compression]
+# Deferred background compression (LIB-10): re-encodes older clips to HEVC or
+# AV1 on the GPU when idle to save disk space. Off by default.
+enabled = false
+# Target codec: "hevc" (H.265, wide GPU support) or "av1" (smallest files, recent GPUs).
+codec = "hevc"
+# Quality preset: "low", "medium", "high" or "ultra".
+quality = "medium"
+# Wait at least this many hours after a clip is saved before compressing it
+# (0 = eligible immediately).
+after_hours = 24
+# Pause background compression while a game is running.
+pause_while_gaming = true
+# Skip favorite clips when compressing automatically.
+skip_favorites = false
+
 [feedback]
 # When a clip is saved, or cannot be: a sound (heard in the next clip when
 # system audio is on), a Windows notification (hidden by Windows during

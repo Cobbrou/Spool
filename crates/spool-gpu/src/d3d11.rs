@@ -88,6 +88,9 @@ pub enum ColorMode {
     /// HDR scRGB (`R16G16B16A16_FLOAT`, linear FP16) → P010 (BT.2020 PQ,
     /// limited range) (CAP-06).
     HdrToP010,
+    /// HDR P010 (BT.2020 PQ, limited range) → P010 (BT.2020 PQ, limited range)
+    /// passthrough for HDR re-encoding (LIB-10).
+    HdrP010ToP010,
     /// HDR P010 (BT.2020 PQ, limited range) → SDR NV12 (BT.709, limited range)
     /// hardware tone-mapping (CAP-07).
     HdrP010ToSdrNv12,
@@ -169,12 +172,17 @@ impl Nv12Converter {
                     video_context.VideoProcessorSetOutputColorSpace(&vp, &output);
                 }
                 ColorMode::HdrToP010
+                | ColorMode::HdrP010ToP010
                 | ColorMode::HdrP010ToSdrNv12
                 | ColorMode::HdrFp16ToSdrNv12 => {
                     let vc1: ID3D11VideoContext1 = video_context.cast()?;
                     let (in_cs, out_cs) = match mode {
                         ColorMode::HdrToP010 => (
                             DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709,
+                            DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020,
+                        ),
+                        ColorMode::HdrP010ToP010 => (
+                            DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020,
                             DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020,
                         ),
                         ColorMode::HdrP010ToSdrNv12 => (
