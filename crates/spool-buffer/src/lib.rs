@@ -17,19 +17,130 @@ pub struct Packet {
     pub dts: i64,
     pub duration: i64,
     pub keyframe: bool,
-    /// Shared: a saved clip takes references to the data, not copies.
+    /// Shared payload bytes for muxing/recording.
     pub data: Arc<[u8]>,
 }
 
-/// Ring buffer of encoded packets.
+/// Metadata for a packet stored inside [`ReplayBuffer`]'s circular byte arena.
+#[derive(Clone, Copy, Debug)]
+struct Slot {
+    pts: i64,
+    dts: i64,
+    duration: i64,
+    keyframe: bool,
+    /// Monotonic logical byte offset into [`ByteRing`].
+    byte_pos: u64,
+    len: usize,
+}
+
+/// Pre-allocated circular byte arena (ring slab) that stores packet payloads
+/// without per-packet heap allocations once warmed up.
+#[derive(Debug)]
+struct ByteRing {
+    buf: Vec<u8>,
+    head: usize,
+    len: usize,
+    head_pos: u64,
+}
+
+impl ByteRing {
+    fn new() -> Self {
+        Self {
+            buf: Vec::new(),
+            head: 0,
+            len: 0,
+            head_pos: 0,
+        }
+    }
+
+    #[cfg(test)]
+    fn capacity(&self) -> usize {
+        self.buf.len()
+    }
+
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn ensure_spare(&mut self, additional: usize) {
+        let needed = self.len.saturating_add(additional);
+        if needed <= self.buf.len() {
+            return;
+        }
+        let new_cap = needed.next_power_of_two().max(64 * 1024);
+        let mut new_buf = vec![0u8; new_cap];
+        if self.len > 0 {
+            let old_cap = self.buf.len();
+            let first = (old_cap - self.head).min(self.len);
+            new_buf[..first].copy_from_slice(&self.buf[self.head..self.head + first]);
+            if first < self.len {
+                new_buf[first..self.len].copy_from_slice(&self.buf[..self.len - first]);
+            }
+        }
+        self.buf = new_buf;
+        self.head = 0;
+    }
+
+    fn push(&mut self, data: &[u8]) -> u64 {
+        let pos = self.head_pos + self.len as u64;
+        if data.is_empty() {
+            return pos;
+        }
+        self.ensure_spare(data.len());
+        let cap = self.buf.len();
+        let tail = (self.head + self.len) % cap;
+        let first = (cap - tail).min(data.len());
+        self.buf[tail..tail + first].copy_from_slice(&data[..first]);
+        if first < data.len() {
+            self.buf[..data.len() - first].copy_from_slice(&data[first..]);
+        }
+        self.len += data.len();
+        pos
+    }
+
+    fn discard_front(&mut self, bytes: usize) {
+        if bytes == 0 {
+            return;
+        }
+        debug_assert!(bytes <= self.len);
+        let cap = self.buf.len();
+        self.len -= bytes;
+        self.head_pos += bytes as u64;
+        if self.len == 0 {
+            self.head = 0;
+        } else {
+            self.head = (self.head + bytes) % cap;
+        }
+    }
+
+    fn read_arc(&self, byte_pos: u64, len: usize) -> Arc<[u8]> {
+        if len == 0 {
+            return Arc::from([]);
+        }
+        let rel = (byte_pos - self.head_pos) as usize;
+        let cap = self.buf.len();
+        let phys = (self.head + rel) % cap;
+        if phys + len <= cap {
+            Arc::from(&self.buf[phys..phys + len])
+        } else {
+            let first = cap - phys;
+            let mut out = Vec::with_capacity(len);
+            out.extend_from_slice(&self.buf[phys..cap]);
+            out.extend_from_slice(&self.buf[..len - first]);
+            Arc::from(out)
+        }
+    }
+}
+
+/// Ring buffer of encoded packets backed by a circular byte arena.
 #[derive(Debug)]
 pub struct ReplayBuffer {
-    packets: VecDeque<Packet>,
+    packets: VecDeque<Slot>,
+    arena: ByteRing,
     /// Absolute index of `packets[0]` since the buffer was created.
     first_index: u64,
     /// Absolute indexes of the keyframes in `packets`, oldest first.
     keyframes: VecDeque<u64>,
-    bytes: usize,
     max_ticks: i64,
     max_bytes: usize,
 }
@@ -40,9 +151,9 @@ impl ReplayBuffer {
     pub fn new(max_ticks: i64, max_bytes: usize) -> Self {
         Self {
             packets: VecDeque::new(),
+            arena: ByteRing::new(),
             first_index: 0,
             keyframes: VecDeque::new(),
-            bytes: 0,
             max_ticks,
             max_bytes,
         }
@@ -52,23 +163,40 @@ impl ReplayBuffer {
     /// of the limits. Packets before the first keyframe are dropped: they
     /// cannot be decoded.
     pub fn push(&mut self, packet: Packet) {
-        if packet.keyframe {
+        self.push_slice(
+            packet.pts,
+            packet.dts,
+            packet.duration,
+            packet.keyframe,
+            &packet.data,
+        );
+    }
+
+    /// Appends an encoded packet directly from a borrowed byte slice without
+    /// per-packet heap allocation once the ring arena has warmed up.
+    pub fn push_slice(&mut self, pts: i64, dts: i64, duration: i64, keyframe: bool, data: &[u8]) {
+        if keyframe {
             self.keyframes
                 .push_back(self.first_index + self.packets.len() as u64);
         } else if self.keyframes.is_empty() {
             return;
         }
-        self.bytes += packet.data.len();
-        self.packets.push_back(packet);
+        let byte_pos = self.arena.push(data);
+        self.packets.push_back(Slot {
+            pts,
+            dts,
+            duration,
+            keyframe,
+            byte_pos,
+            len: data.len(),
+        });
         self.evict();
     }
 
     /// Packets covering the last `ticks`, starting on the latest keyframe at
     /// or before that point (or on the oldest one if the buffer is shorter).
-    /// Copies references only: meant to be called under a short lock, the
-    /// remux happening elsewhere.
     pub fn clip(&self, ticks: i64) -> Vec<Packet> {
-        self.since(self.end() - ticks)
+        self.since(self.end().saturating_sub(ticks))
     }
 
     /// Packets from the latest keyframe at or before `dts` (or from the
@@ -76,16 +204,25 @@ impl ReplayBuffer {
     pub fn since(&self, dts: i64) -> Vec<Packet> {
         let after = self
             .keyframes
-            .partition_point(|&i| self.packet(i).dts <= dts);
+            .partition_point(|&i| self.slot(i).dts <= dts);
         let Some(&first) = self.keyframes.get(after.saturating_sub(1)) else {
             return Vec::new();
         };
-        self.packets.range(self.offset(first)..).cloned().collect()
+        self.packets
+            .range(self.offset(first)..)
+            .map(|s| Packet {
+                pts: s.pts,
+                dts: s.dts,
+                duration: s.duration,
+                keyframe: s.keyframe,
+                data: self.arena.read_arc(s.byte_pos, s.len),
+            })
+            .collect()
     }
 
     /// Bytes of packet data held.
     pub fn bytes(&self) -> usize {
-        self.bytes
+        self.arena.len()
     }
 
     /// Ticks covered, from the first packet to the end of the last one.
@@ -101,7 +238,7 @@ impl ReplayBuffer {
         (index - self.first_index) as usize
     }
 
-    fn packet(&self, index: u64) -> &Packet {
+    fn slot(&self, index: u64) -> &Slot {
         &self.packets[self.offset(index)]
     }
 
@@ -109,14 +246,16 @@ impl ReplayBuffer {
         while let Some(&next) = self.keyframes.get(1) {
             // The oldest GOP goes if the rest still covers the duration, or
             // if the buffer is over its byte limit.
-            let rest = self.end() - self.packet(next).dts;
-            if rest < self.max_ticks && self.bytes <= self.max_bytes {
+            let rest = self.end() - self.slot(next).dts;
+            if rest < self.max_ticks && self.arena.len() <= self.max_bytes {
                 return;
             }
             let count = self.offset(next);
-            for packet in self.packets.drain(..count) {
-                self.bytes -= packet.data.len();
+            let mut evicted_bytes = 0usize;
+            for slot in self.packets.drain(..count) {
+                evicted_bytes += slot.len;
             }
+            self.arena.discard_front(evicted_bytes);
             self.first_index = next;
             self.keyframes.pop_front();
         }
@@ -131,14 +270,10 @@ mod tests {
 
     /// 1-tick packets of `size` bytes, a keyframe every `GOP` packets.
     fn fill(buffer: &mut ReplayBuffer, count: i64, size: usize) {
+        let mut payload = vec![0u8; size];
         for t in 0..count {
-            buffer.push(Packet {
-                pts: t,
-                dts: t,
-                duration: 1,
-                keyframe: t % GOP == 0,
-                data: vec![0; size].into(),
-            });
+            payload.fill((t % 251) as u8);
+            buffer.push_slice(t, t, 1, t % GOP == 0, &payload);
         }
     }
 
@@ -169,10 +304,28 @@ mod tests {
         assert_eq!(clip.len(), 2 * GOP as usize);
         assert!(clip[0].keyframe);
         assert_eq!(clip[0].dts, 8 * GOP);
-        assert!(Arc::ptr_eq(
-            &clip[0].data,
-            &buffer.packets[3 * GOP as usize].data
-        ));
+        assert_eq!(&*clip[0].data, &vec![((8 * GOP) % 251) as u8; 10][..]);
+    }
+
+    #[test]
+    fn steady_state_reuses_ring_arena_across_wraparound() {
+        let mut buffer = ReplayBuffer::new(2 * GOP, usize::MAX);
+        // Warm up past initial ring capacity (64 KiB) with 1 KiB packets.
+        fill(&mut buffer, 4 * GOP, 1024);
+        let steady_cap = buffer.arena.capacity();
+        // Push many more GOPs so the ring wraps around multiple times.
+        let mut payload = vec![0u8; 1024];
+        for t in (4 * GOP)..(20 * GOP) {
+            payload.fill((t % 251) as u8);
+            buffer.push_slice(t, t, 1, t % GOP == 0, &payload);
+        }
+        assert_eq!(buffer.arena.capacity(), steady_cap);
+        let clip = buffer.clip(2 * GOP);
+        assert!(!clip.is_empty());
+        for p in &clip {
+            assert_eq!(p.data.len(), 1024);
+            assert!(p.data.iter().all(|&b| b == (p.dts % 251) as u8));
+        }
     }
 
     #[test]

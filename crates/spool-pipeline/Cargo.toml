@@ -21,6 +21,10 @@ spool-gpu = { path = "../spool-gpu" }
 spool-mux = { path = "../spool-mux" }
 thiserror = "2"
 tracing = "0.1"
+windows = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+] }
 
 [lints]
 workspace = true

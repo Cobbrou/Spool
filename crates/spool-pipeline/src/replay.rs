@@ -26,6 +26,14 @@ use spool_gpu::screenshot::{Snapshot, snapshot};
 use spool_mux::mp4::{self, FragmentedWriter, MuxError, StreamSpec};
 use thiserror::Error;
 use tracing::{info, warn};
+use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::System::Threading::{
+    AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW,
+    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, GetCurrentThread, INFINITE,
+    SetThreadPriority, SetWaitableTimer, THREAD_MODE_BACKGROUND_BEGIN, THREAD_MODE_BACKGROUND_END,
+    THREAD_PRIORITY_BELOW_NORMAL, TIMER_ALL_ACCESS, WaitForSingleObject,
+};
+use windows::core::{PCWSTR, w};
 
 pub use spool_audio::wasapi::Endpoint as AudioSource;
 pub use spool_capture::Backend as CaptureBackend;
@@ -152,12 +160,19 @@ impl RecorderTap {
         }
     }
 
-    fn send(&self, stream: usize, packet: &Packet) {
+    fn send_encoded(&self, stream: usize, p: &EncodedPacket<'_>) {
         if !self.active.load(Ordering::Relaxed) {
             return;
         }
         if let Some(tx) = lock(&self.sender).as_ref() {
-            let _ = tx.try_send((stream, packet.clone()));
+            let packet = Packet {
+                pts: p.pts,
+                dts: p.dts,
+                duration: p.duration,
+                keyframe: p.keyframe,
+                data: p.data.into(),
+            };
+            let _ = tx.try_send((stream, packet));
         }
     }
 }
@@ -351,6 +366,11 @@ impl Pipeline {
                 (audio_clip(&lock(&track.buffer), span.clone()), span.start)
             })
             .collect();
+
+        // Lower CPU and disk I/O priority while mixing/muxing so clip saves do
+        // not contend with the running game or capture threads (after releasing
+        // the buffer locks to avoid priority inversion).
+        let _bg = BackgroundPriorityGuard::enter();
 
         let sources: Vec<mp4::Track<'_>> = self
             .audio
@@ -591,6 +611,11 @@ fn run_video(
         time_base: encoder.time_base(),
     });
 
+    // Register `encode-video` with MMCSS "Capture" and use a high-resolution
+    // waitable timer so frame pacing is not quantized to the 15.625 ms tick.
+    let _mmcss = MmcssGuard::register(w!("Capture"));
+    let timer = HighResTimer::new();
+
     // Constant frame rate: tick `pts` is due at origin + pts / fps. A late
     // tick skips to the latest one due (explicit back-pressure, §3); a tick
     // with no new frame encodes the last one again.
@@ -623,7 +648,11 @@ fn run_video(
         }
         let wait = rescale(pts, tb, HNS) - elapsed();
         if wait > 0 {
-            thread::sleep(Duration::from_nanos(wait as u64 * 100));
+            if let Some(timer) = &timer {
+                timer.sleep_100ns(wait);
+            } else {
+                thread::sleep(Duration::from_nanos(wait as u64 * 100));
+            }
         }
         let due = rescale(elapsed(), HNS, tb);
         if due > pts {
@@ -770,17 +799,8 @@ fn push(
     stream_index: usize,
     p: &EncodedPacket<'_>,
 ) {
-    // ponytail: one allocation per packet; a slab allocator (architecture
-    // §2.3) once endurance tests show fragmentation.
-    let packet = Packet {
-        pts: p.pts,
-        dts: p.dts,
-        duration: p.duration,
-        keyframe: p.keyframe,
-        data: p.data.into(),
-    };
-    tap.send(stream_index, &packet);
-    lock(buffer).push(packet);
+    tap.send_encoded(stream_index, p);
+    lock(buffer).push_slice(p.pts, p.dts, p.duration, p.keyframe, p.data);
 }
 
 /// The `record-mux` thread: waits for the first video keyframe to anchor
@@ -791,6 +811,7 @@ fn run_recorder(
     time_bases: Vec<TimeBase>,
     rx: Receiver<(usize, Packet)>,
 ) -> Result<Duration, MuxError> {
+    let _bg = BackgroundPriorityGuard::enter();
     let mut origins: Option<Vec<i64>> = None;
     let mut pending_audio: Vec<(usize, Packet)> = Vec::new();
     for (stream, packet) in rx {
@@ -824,6 +845,113 @@ fn run_recorder(
         }
     }
     writer.finish()
+}
+
+/// RAII guard for MMCSS thread registration (`AvSetMmThreadCharacteristicsW`).
+struct MmcssGuard(HANDLE);
+
+impl MmcssGuard {
+    fn register(task: PCWSTR) -> Option<Self> {
+        let mut index = 0u32;
+        // SAFETY: `task` is a static null-terminated UTF-16 string and `index`
+        // is a valid out-pointer; the returned handle is reverted on drop.
+        let handle = unsafe { AvSetMmThreadCharacteristicsW(task, &mut index) }.ok()?;
+        if handle.is_invalid() {
+            return None;
+        }
+        Some(Self(handle))
+    }
+}
+
+impl Drop for MmcssGuard {
+    fn drop(&mut self) {
+        // SAFETY: `self.0` was returned by `AvSetMmThreadCharacteristicsW` on this thread.
+        unsafe {
+            let _ = AvRevertMmThreadCharacteristics(self.0);
+        }
+    }
+}
+
+/// High-resolution waitable timer (`CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`)
+/// for sub-millisecond frame pacing without raising the global timer tick.
+struct HighResTimer(HANDLE);
+
+impl HighResTimer {
+    fn new() -> Option<Self> {
+        // SAFETY: null security attributes and name are valid; handle is closed on drop.
+        let handle = unsafe {
+            CreateWaitableTimerExW(
+                None,
+                None,
+                CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                TIMER_ALL_ACCESS.0,
+            )
+        }
+        .ok()?;
+        if handle.is_invalid() {
+            return None;
+        }
+        Some(Self(handle))
+    }
+
+    /// Sleeps for `wait_100ns` (positive 100 ns units).
+    fn sleep_100ns(&self, wait_100ns: i64) {
+        let due = -wait_100ns;
+        // SAFETY: `self.0` is a valid waitable timer handle and `due` is a valid
+        // relative interval in 100 ns units.
+        unsafe {
+            if SetWaitableTimer(self.0, &due, 0, None, None, false).is_ok() {
+                let _ = WaitForSingleObject(self.0, INFINITE);
+            } else {
+                thread::sleep(Duration::from_nanos(wait_100ns as u64 * 100));
+            }
+        }
+    }
+}
+
+impl Drop for HighResTimer {
+    fn drop(&mut self) {
+        // SAFETY: `self.0` is owned exclusively by this struct and closed once.
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+/// Lowers thread CPU & disk I/O priority for background muxing/saving work.
+struct BackgroundPriorityGuard {
+    background_mode: bool,
+}
+
+impl BackgroundPriorityGuard {
+    fn enter() -> Self {
+        // SAFETY: `GetCurrentThread` returns a valid pseudo-handle for this thread.
+        // `THREAD_MODE_BACKGROUND_BEGIN` lowers both CPU and I/O priority; if
+        // unavailable, fall back to `THREAD_PRIORITY_BELOW_NORMAL`.
+        unsafe {
+            let thread = GetCurrentThread();
+            if SetThreadPriority(thread, THREAD_MODE_BACKGROUND_BEGIN).is_ok() {
+                return Self {
+                    background_mode: true,
+                };
+            }
+            let _ = SetThreadPriority(thread, THREAD_PRIORITY_BELOW_NORMAL);
+            Self {
+                background_mode: false,
+            }
+        }
+    }
+}
+
+impl Drop for BackgroundPriorityGuard {
+    fn drop(&mut self) {
+        if self.background_mode {
+            // SAFETY: balances `THREAD_MODE_BACKGROUND_BEGIN` on the same thread.
+            unsafe {
+                let _ = SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END);
+            }
+        }
+    }
 }
 
 /// A poisoned buffer is still usable: a push either happened or not.
