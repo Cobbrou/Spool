@@ -95,6 +95,8 @@ pub struct Hotkeys {
     pub screenshot: String,
     /// Starts or stops a manual recording (BUF-05).
     pub record: String,
+    /// Mutes or unmutes the microphone track (AUD-05); empty: none.
+    pub mic_mute: String,
     /// More hotkeys, each saving only the end of the buffer (BUF-03).
     pub short_clips: Vec<ShortClip>,
 }
@@ -542,6 +544,7 @@ impl Default for Hotkeys {
             save_clip: "Alt+F10".into(),
             screenshot: "Alt+F11".into(),
             record: "Alt+F12".into(),
+            mic_mute: String::new(),
             short_clips: Vec::new(),
         }
     }

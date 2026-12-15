@@ -18,6 +18,10 @@ recording-started = Recording started
 recording-stopped = Recording saved ({ $seconds } s)
 recording-failed = Recording error
 
+# Notification when the microphone mute hotkey is pressed (AUD-05).
+mic-muted = Microphone muted
+mic-unmuted = Microphone on
+
 # Update check (tray menu and notifications).
 tray-check-update = Check for updates
 tray-check-automatically = Check for updates automatically

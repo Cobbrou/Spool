@@ -61,6 +61,8 @@ pub struct HotkeyBindings {
     pub save_clip: String,
     pub screenshot: String,
     pub record: String,
+    /// AUD-05; empty: none.
+    pub mic_mute: String,
     pub short_clips: Vec<(String, u32)>,
 }
 
@@ -209,6 +211,8 @@ pub enum Action {
     Screenshot,
     /// Starts or stops a manual recording (BUF-05).
     ToggleRecording,
+    /// Mutes or unmutes the microphone (AUD-05).
+    ToggleMicMute,
     CheckUpdate,
     /// The new state of "Check for updates automatically".
     CheckAutomatically(bool),
@@ -220,6 +224,7 @@ struct RegisteredHotkeys {
     save_clip: HotKey,
     screenshot: Option<HotKey>,
     record: Option<HotKey>,
+    mic_mute: Option<HotKey>,
     short_clips: ShortClipHotkeys,
 }
 
@@ -239,12 +244,13 @@ impl RegisteredHotkeys {
                 hotkey: bindings.save_clip.clone(),
                 source,
             })?;
-        let (screenshot, record, short_clips) = register_optional(manager, bindings);
+        let (screenshot, record, mic_mute, short_clips) = register_optional(manager, bindings);
         log_registered(bindings, &short_clips);
         Ok(Self {
             save_clip,
             screenshot,
             record,
+            mic_mute,
             short_clips,
         })
     }
@@ -258,6 +264,9 @@ impl RegisteredHotkeys {
         if let Some(rec) = self.record {
             keys.push(rec);
         }
+        if let Some(mic) = self.mic_mute {
+            keys.push(mic);
+        }
         keys.extend(self.short_clips.iter().map(|(key, _, _)| *key));
         for key in keys {
             if let Err(e) = manager.unregister(key) {
@@ -269,10 +278,15 @@ impl RegisteredHotkeys {
     /// Registers every hotkey again, after [`Self::unregister_all`]; a key
     /// another program took in between is logged.
     fn register_all(&self, manager: &GlobalHotKeyManager) {
-        let keys = [Some(self.save_clip), self.screenshot, self.record]
-            .into_iter()
-            .flatten()
-            .chain(self.short_clips.iter().map(|(key, _, _)| *key));
+        let keys = [
+            Some(self.save_clip),
+            self.screenshot,
+            self.record,
+            self.mic_mute,
+        ]
+        .into_iter()
+        .flatten()
+        .chain(self.short_clips.iter().map(|(key, _, _)| *key));
         for key in keys {
             if let Err(e) = manager.register(key) {
                 tracing::warn!("cannot register hotkey {key:?} again: {e}");
@@ -302,12 +316,13 @@ impl RegisteredHotkeys {
                 source,
             });
         }
-        let (screenshot, record, short_clips) = register_optional(manager, bindings);
+        let (screenshot, record, mic_mute, short_clips) = register_optional(manager, bindings);
         log_registered(bindings, &short_clips);
         *self = Self {
             save_clip: new_save,
             screenshot,
             record,
+            mic_mute,
             short_clips,
         };
         Ok(())
@@ -320,6 +335,8 @@ impl RegisteredHotkeys {
             Some(Action::Screenshot)
         } else if self.record.is_some_and(|rec| id == rec.id()) {
             Some(Action::ToggleRecording)
+        } else if self.mic_mute.is_some_and(|mic| id == mic.id()) {
+            Some(Action::ToggleMicMute)
         } else {
             self.short_clips
                 .iter()
@@ -332,7 +349,12 @@ impl RegisteredHotkeys {
 fn register_optional(
     manager: &GlobalHotKeyManager,
     bindings: &HotkeyBindings,
-) -> (Option<HotKey>, Option<HotKey>, ShortClipHotkeys) {
+) -> (
+    Option<HotKey>,
+    Option<HotKey>,
+    Option<HotKey>,
+    ShortClipHotkeys,
+) {
     // Not worth failing over, unlike the clip hotkey.
     let optional = |keys: &str| {
         HotKey::from_str(keys)
@@ -354,12 +376,16 @@ fn register_optional(
     };
     let shot = optional(&bindings.screenshot);
     let rec = optional(&bindings.record);
+    // Off unless set: no key taken by default.
+    let mic = (!bindings.mic_mute.is_empty())
+        .then(|| optional(&bindings.mic_mute))
+        .flatten();
     let shorts = bindings
         .short_clips
         .iter()
         .filter_map(|(keys, secs)| Some((optional(keys)?, keys.clone(), *secs)))
         .collect();
-    (shot, rec, shorts)
+    (shot, rec, mic, shorts)
 }
 
 fn log_registered(bindings: &HotkeyBindings, shorts: &[(HotKey, String, u32)]) {
@@ -369,6 +395,9 @@ fn log_registered(bindings: &HotkeyBindings, shorts: &[(HotKey, String, u32)]) {
         bindings.screenshot,
         bindings.record
     );
+    if !bindings.mic_mute.is_empty() {
+        tracing::info!("{} mutes the microphone", bindings.mic_mute);
+    }
     for (_, keys, secs) in shorts {
         tracing::info!("{keys} saves the last {secs} s");
     }
@@ -600,9 +629,12 @@ mod tests {
             save_clip: "Ctrl+Alt+Shift+F20".into(),
             screenshot: "Ctrl+Alt+Shift+F21".into(),
             record: "Ctrl+Alt+Shift+F22".into(),
+            mic_mute: "Ctrl+Alt+Shift+F19".into(),
             short_clips: vec![("Ctrl+Alt+Shift+F23".into(), 10)],
         };
         let mut registered = RegisteredHotkeys::register(&manager, &initial).unwrap();
+        let mic = registered.mic_mute.unwrap();
+        assert_eq!(registered.action_for(mic.id()), Some(Action::ToggleMicMute));
         let short_key = registered.short_clips[0].0;
         assert_eq!(
             registered.action_for(short_key.id()),
@@ -632,6 +664,7 @@ mod tests {
             save_clip: "Ctrl+Alt+Shift+F20".into(),
             screenshot: "Ctrl+Alt+Shift+F21".into(),
             record: "Ctrl+Alt+Shift+F22".into(),
+            mic_mute: String::new(),
             short_clips: vec![("Ctrl+Alt+Shift+F23".into(), 15)],
         };
         let mut registered = RegisteredHotkeys::register(&manager, &initial).unwrap();

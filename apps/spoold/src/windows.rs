@@ -7,9 +7,9 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
+use std::sync::{Arc, LazyLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -43,6 +43,8 @@ enum Command {
     Request(Request, Option<Sender<Response>>),
     /// Hotkey or tray menu toggled manual recording (BUF-05).
     ToggleRecording,
+    /// The hotkey muted or unmuted the microphone (AUD-05).
+    ToggleMicMute,
     /// The detected game started, changed or ended (BUF-08).
     GameChanged,
     /// Apply a reloaded `config.toml` without restarting the daemon.
@@ -148,6 +150,9 @@ pub fn run(config: Config, path: PathBuf) -> anyhow::Result<()> {
             Action::ToggleRecording => {
                 let _ = tray.send(Command::ToggleRecording);
             }
+            Action::ToggleMicMute => {
+                let _ = tray.send(Command::ToggleMicMute);
+            }
             Action::CheckUpdate => {
                 let _ = updates.send(UpdateCommand::Check(None));
             }
@@ -184,6 +189,7 @@ fn hotkey_bindings(config: &Config) -> HotkeyBindings {
         save_clip: config.hotkeys.save_clip.clone(),
         screenshot: config.hotkeys.screenshot.clone(),
         record: config.hotkeys.record.clone(),
+        mic_mute: config.hotkeys.mic_mute.clone(),
         short_clips: config
             .hotkeys
             .short_clips
@@ -273,6 +279,10 @@ fn stopping() -> Response {
     }
 }
 
+/// Whether the mute hotkey muted the microphone (AUD-05): shared by every
+/// pipeline the daemon starts, so a restart for a new game keeps it.
+static MIC_MUTED: LazyLock<Arc<AtomicBool>> = LazyLock::new(Arc::default);
+
 fn pipeline_config(config: &Config, pause: Option<Arc<AtomicBool>>) -> spool_pipeline::Config {
     let (video, audio) = (&config.video, &config.audio);
     let sources = [
@@ -322,6 +332,7 @@ fn pipeline_config(config: &Config, pause: Option<Arc<AtomicBool>>) -> spool_pip
         buffer: Duration::from_secs(config.buffer.length_secs.into()),
         max_buffer_bytes: (config.buffer.max_memory_mb as usize).saturating_mul(1 << 20),
         pause,
+        mic_muted: Some(Arc::clone(&MIC_MUTED)),
     }
 }
 
@@ -652,6 +663,13 @@ fn control(
                     clips_saved_session,
                 );
                 let _ = reply.send(Response::ConfigReloaded);
+                continue;
+            }
+            Command::ToggleMicMute => {
+                // fetch_xor returns the old state: muted is its opposite.
+                let muted = !MIC_MUTED.fetch_xor(true, Ordering::Relaxed);
+                info!("microphone {}", if muted { "muted" } else { "on" });
+                notifier.mic_muted(muted);
                 continue;
             }
             Command::ToggleRecording => {

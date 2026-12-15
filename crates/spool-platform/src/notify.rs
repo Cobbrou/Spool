@@ -83,6 +83,13 @@ impl Notifier {
         self.notify(w!("SystemHand"), &title, error);
     }
 
+    /// The mute hotkey was pressed (AUD-05).
+    pub fn mic_muted(&self, muted: bool) {
+        let id = if muted { "mic-muted" } else { "mic-unmuted" };
+        let title = self.strings.get(id, None);
+        self.notify(w!("Notification.Default"), &title, "");
+    }
+
     /// Clicking the toast opens `notes_url` in the browser.
     pub fn update_available(&self, version: &str, notes_url: &str) {
         let title = self

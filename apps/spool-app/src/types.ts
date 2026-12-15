@@ -132,6 +132,7 @@ export type Config = {
     save_clip: string;
     screenshot: string;
     record: string;
+    mic_mute: string;
     short_clips: ShortClip[];
   };
   buffer: {

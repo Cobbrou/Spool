@@ -140,6 +140,8 @@ pub struct Config {
     /// When `true` on monitor capture, neither capture nor encode frames
     /// (GAME-05: excluded application in the foreground).
     pub pause: Option<Arc<AtomicBool>>,
+    /// When `true`, the microphone track records silence (AUD-05).
+    pub mic_muted: Option<Arc<AtomicBool>>,
 }
 
 /// One track: its encoder's stream parameters and its replay buffer.
@@ -290,6 +292,11 @@ impl Pipeline {
                     Arc::clone(&pipeline.tap),
                     Arc::clone(&pipeline.audio_gaps),
                 );
+                // Only the microphone obeys the mute hotkey (AUD-05).
+                let muted = config
+                    .mic_muted
+                    .clone()
+                    .filter(|_| endpoint == AudioSource::Microphone);
                 let bitrate = config.audio_bitrate;
                 move |ready| {
                     run_audio(
@@ -302,6 +309,7 @@ impl Pipeline {
                         stream_index,
                         &stop,
                         &gaps,
+                        muted.as_deref(),
                         ready,
                     )
                 }
@@ -855,6 +863,7 @@ fn run_audio(
     stream_index: usize,
     stop: &AtomicBool,
     gaps: &AtomicU64,
+    muted: Option<&AtomicBool>,
     ready: &Sender<Opened>,
 ) -> Result<(), PipelineError> {
     let mut encoder = AacEncoder::new(bitrate)?;
@@ -897,7 +906,11 @@ fn run_audio(
             encoded = match samples {
                 Samples::Data(data) => {
                     written += data.len() as i64;
-                    encoder.encode(data, out)
+                    if muted.is_some_and(|m| m.load(Ordering::Relaxed)) {
+                        encoder.encode_silence(data.len(), out)
+                    } else {
+                        encoder.encode(data, out)
+                    }
                 }
                 Samples::Silence(count) => {
                     written += count as i64;
@@ -1267,6 +1280,7 @@ mod tests {
             buffer: Duration::from_secs(10),
             max_buffer_bytes: 64 << 20,
             pause: None,
+            mic_muted: None,
         };
         let pipeline = Pipeline::start(&config).unwrap();
         thread::sleep(Duration::from_secs(3));

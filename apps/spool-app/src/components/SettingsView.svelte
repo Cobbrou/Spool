@@ -753,6 +753,15 @@
             <label for="hk-rec">{t('field-hotkey-record')}</label>
             <HotkeyRecorder id="hk-rec" bind:value={draft.hotkeys.record} />
           </div>
+          <div class="field-row">
+            <label for="hk-mic">{t('field-hotkey-mic-mute')}</label>
+            <div class="inline-controls">
+              {#if draft.hotkeys.mic_mute}
+                <button class="btn btn-sm btn-ghost" onclick={() => (draft.hotkeys.mic_mute = '')}>{t('field-remove')}</button>
+              {/if}
+              <HotkeyRecorder id="hk-mic" bind:value={draft.hotkeys.mic_mute} placeholder={t('field-hotkey-none')} />
+            </div>
+          </div>
 
           <hr class="divider" />
 
@@ -1095,6 +1104,12 @@
     align-items: center;
     justify-content: space-between;
     gap: 16px;
+  }
+
+  .inline-controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
   }
 
   .field-stack {

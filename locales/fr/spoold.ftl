@@ -18,6 +18,10 @@ recording-started = Enregistrement démarré
 recording-stopped = Enregistrement sauvegardé ({ $seconds } s)
 recording-failed = Erreur d'enregistrement
 
+# Notification quand le raccourci de coupure du micro est pressé (AUD-05).
+mic-muted = Micro coupé
+mic-unmuted = Micro activé
+
 # Vérification des mises à jour (menu et notifications).
 tray-check-update = Rechercher des mises à jour
 tray-check-automatically = Rechercher les mises à jour automatiquement

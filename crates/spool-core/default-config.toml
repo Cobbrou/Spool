@@ -11,6 +11,8 @@ screenshot = "Alt+F11"
 # Starts or stops a full manual recording, written as a crash-safe fragmented
 # MP4 next to the clips.
 record = "Alt+F12"
+# Mutes or unmutes the microphone track, e.g. "Alt+F8"; empty: no hotkey.
+mic_mute = ""
 # More hotkeys, each saving only the last secs seconds of the buffer, from 1
 # to length_secs below: e.g. with length_secs = 120, save_clip saves 2 min
 # and this Alt+F9 the last 30 s:
