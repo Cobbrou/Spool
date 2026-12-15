@@ -121,11 +121,9 @@ jobs:
   # the latest.json manifest the update check reads (ADR-0011).
   windows:
     name: Build the Windows installer
-    needs: prepare
     runs-on: windows-latest
     env:
       TAG: ${{ github.ref_name }}
-      TAURI_CLI_VERSION: "2.13.1"
       # Spool's OAuth clients, built into spool-storage (STO-03, STO-06). A
       # desktop client's secret is not confidential (PKCE protects the flow)
       # but stays out of the repository. Unset: users set their own client_id.
@@ -184,7 +182,8 @@ jobs:
           $version = $env:TAG.Substring(1)
           $installer = "Spool_${version}_x64-setup.exe"
           Move-Item "target\release\$installer" dist
-          npx --yes "@tauri-apps/cli@$env:TAURI_CLI_VERSION" signer sign "dist\$installer"
+          $installerPath = (Resolve-Path "dist\$installer").Path
+          pnpm --dir apps/spool-app exec tauri signer sign "$installerPath"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           # The Tauri updater format; no BOM, which JSON parsers refuse.
           @{
