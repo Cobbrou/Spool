@@ -55,6 +55,8 @@
   let detectedFilter = $state('');
   let syncSummary = $state<QueueSummary | null>(null);
   let testingBackend = $state<string | null>(null);
+  let webhookSet = $state(false);
+  let webhookUrl = $state('');
 
   const filteredDetectedGames = $derived.by(() => {
     const q = detectedFilter.trim().toLowerCase();
@@ -84,6 +86,11 @@
     } catch {
       // Non-fatal: sync.db may not exist yet.
     }
+    try {
+      webhookSet = await invoke<boolean>('discord_webhook_set');
+    } catch {
+      // Non-fatal: no keychain entry.
+    }
   });
 
   async function retryFailedSync() {
@@ -91,6 +98,18 @@
       const count = await invoke<number>('sync_retry', { clipId: null });
       onToast(t('field-sync-retried', { count }), 'success');
       syncSummary = await invoke<QueueSummary>('sync_status');
+    } catch (e) {
+      onToast(String(e), 'error');
+    }
+  }
+
+  // Saves the Discord webhook in the OS keychain (SHR-03), or forgets it when `url` is empty.
+  async function saveWebhook(url: string) {
+    try {
+      await invoke('discord_save_webhook', { url });
+      webhookSet = url.trim() !== '';
+      webhookUrl = '';
+      onToast(t(webhookSet ? 'field-discord-webhook-saved' : 'field-discord-webhook-removed'), 'success');
     } catch (e) {
       onToast(String(e), 'error');
     }
@@ -361,6 +380,26 @@
             </div>
           {/if}
 
+          <div class="field-row">
+            <label for="discord-webhook">{t('field-discord-webhook')}</label>
+            <input
+              id="discord-webhook"
+              type="password"
+              autocomplete="off"
+              class="input"
+              placeholder={webhookSet ? t('field-discord-webhook-set') : 'https://discord.com/api/webhooks/…'}
+              bind:value={webhookUrl}
+            />
+            <button class="btn btn-sm" disabled={!webhookUrl.trim()} onclick={() => saveWebhook(webhookUrl)}>
+              {t('field-discord-webhook-save')}
+            </button>
+            {#if webhookSet}
+              <button class="btn btn-sm btn-ghost" onclick={() => saveWebhook('')}>
+                {t('field-discord-webhook-remove')}
+              </button>
+            {/if}
+          </div>
+          <p class="hint">{t('field-discord-webhook-hint')}</p>
           <label class="toggle-row">
             <input type="checkbox" bind:checked={draft.updates.check_automatically} />
             <div>

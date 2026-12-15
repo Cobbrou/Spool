@@ -1,9 +1,10 @@
 //! External storage backends (Apache OpenDAL, ADR-0005), OAuth 2.0 PKCE
 //! desktop sign-in (PRV-03, PRV-04), persistent SQLite sync queue (STO-08),
 //! sync rules (STO-10), pause-while-gaming (STO-09) and remote library rebuild
-//! (LIB-08).
+//! (LIB-08), and the Discord webhook that posts a clip or its link (SHR-03).
 
 pub mod backend;
+pub mod discord;
 pub mod engine;
 pub mod error;
 pub mod layout;
@@ -14,7 +15,7 @@ pub mod secrets;
 
 pub use backend::{
     OpenDalBackend, ProgressSink, Quota, RemoteEntry, RemoteStat, StorageBackend, TransferProgress,
-    UploadOptions, build_backend, sha256_file,
+    UploadOptions, build_backend, clip_share_link, sha256_file,
 };
 pub use engine::{RemoteClipRecord, SyncEngine, rebuild_from_remote};
 pub use error::StorageError;

@@ -37,6 +37,7 @@
   let trimming = $state(false);
   let exportPreset = $state(EXPORT_PRESETS[0]);
   let exporting = $state(false);
+  let posting = $state(false);
   let copied = $state(false);
   let confirmDelete = $state(false);
   let deleting = $state(false);
@@ -151,6 +152,18 @@
       onToast(t('export-error', { error: String(e) }), 'error');
     } finally {
       exporting = false;
+    }
+  }
+
+  async function handlePostToDiscord() {
+    posting = true;
+    try {
+      await invoke('discord_post', { path: item.path, message: '' });
+      onToast(t('discord-posted'), 'success');
+    } catch (e) {
+      onToast(t('discord-post-error', { error: String(e) }), 'error');
+    } finally {
+      posting = false;
     }
   }
 
@@ -445,6 +458,9 @@
             </button>
           </div>
           <p class="muted">{t('export-hint')}</p>
+          <button class="btn btn-sm" disabled={posting} onclick={handlePostToDiscord} title={t('discord-post-hint')}>
+            {posting ? t('discord-posting') : t('discord-post')}
+          </button>
         </div>
       {/if}
 

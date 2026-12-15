@@ -139,7 +139,7 @@ pub fn sidecar_path(clip: &Path) -> PathBuf {
 
 /// Returns the existing sidecar path for `clip`, checking appdata first and
 /// falling back to the legacy adjacent `.spool.json`.
-pub(crate) fn existing_sidecar_path(clip: &Path) -> Option<PathBuf> {
+pub fn existing_sidecar_path(clip: &Path) -> Option<PathBuf> {
     let primary = sidecar_path(clip);
     if primary.exists() {
         return Some(primary);

@@ -18,7 +18,8 @@ use thiserror::Error;
 
 pub use index::{Clip, Library, Query, Sort};
 pub use sidecar::{
-    AudioTrack, Game, Kind, SCHEMA, Sidecar, Video, edit_sidecar, new_id, sidecar_path,
+    AudioTrack, Game, Kind, SCHEMA, Sidecar, Video, edit_sidecar, existing_sidecar_path, new_id,
+    sidecar_path,
 };
 pub use thumbnails::{THUMBNAIL_WIDTH, thumbnail_path};
 pub use trim::{export_clip, trim_clip};

@@ -94,6 +94,13 @@ export-saved = Export saved as a new clip
 export-hint = Re-encoded on the GPU to fit the size, scaled down if needed. Original clip is kept untouched.
 export-error = Cannot export: { $error }
 
+# Discord webhook (SHR-03): the clip, or its share link, posted to a channel.
+discord-post = Post to Discord
+discord-posting = Posting…
+discord-posted = Posted to Discord
+discord-post-hint = Posts the file up to 10 MB, else its share link when it is synced. Set the webhook in Settings.
+discord-post-error = Cannot post to Discord: { $error }
+
 # Copies (SHR-01): the file on the clipboard, to paste into Discord, a chat or a folder.
 copy = Copy file
 copy-done = Copied to clipboard
@@ -281,5 +288,12 @@ field-discord-show-game = Show detected game in Discord status
 field-discord-show-clips = Show clips saved this session in Discord status
 field-discord-app-id = Discord Application ID (optional)
 field-discord-app-id-placeholder = Numeric ID (or SPOOL_DISCORD_APP_ID)
+field-discord-webhook = Discord webhook
+field-discord-webhook-set = Saved in the Windows Credential Manager
+field-discord-webhook-save = Save
+field-discord-webhook-remove = Remove
+field-discord-webhook-saved = Discord webhook saved
+field-discord-webhook-removed = Discord webhook removed
+field-discord-webhook-hint = From the channel's Integrations > Webhooks. Kept in the OS keychain, never in config.toml; clips are only sent when you post one.
 
 

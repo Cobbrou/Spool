@@ -94,6 +94,13 @@ export-saved = Export enregistré comme nouveau clip
 export-hint = Réencodé sur le GPU pour tenir dans la taille, réduit si besoin. Le clip d'origine est conservé.
 export-error = Impossible d'exporter : { $error }
 
+# Webhook Discord (SHR-03) : le clip, ou son lien de partage, publié dans un salon.
+discord-post = Publier sur Discord
+discord-posting = Publication…
+discord-posted = Publié sur Discord
+discord-post-hint = Publie le fichier jusqu'à 10 Mo, sinon son lien de partage s'il est synchronisé. Le webhook se règle dans les Paramètres.
+discord-post-error = Impossible de publier sur Discord : { $error }
+
 # Copies (SHR-01) : le fichier dans le presse-papiers, à coller dans Discord, une discussion ou un dossier.
 copy = Copier le fichier
 copy-done = Copié dans le presse-papiers
@@ -281,5 +288,12 @@ field-discord-show-game = Afficher le jeu détecté dans le statut Discord
 field-discord-show-clips = Afficher le nombre de clips de la session dans le statut Discord
 field-discord-app-id = ID d'application Discord (optionnel)
 field-discord-app-id-placeholder = ID numérique (ou SPOOL_DISCORD_APP_ID)
+field-discord-webhook = Webhook Discord
+field-discord-webhook-set = Enregistré dans le Gestionnaire d'identification Windows
+field-discord-webhook-save = Enregistrer
+field-discord-webhook-remove = Supprimer
+field-discord-webhook-saved = Webhook Discord enregistré
+field-discord-webhook-removed = Webhook Discord supprimé
+field-discord-webhook-hint = Depuis Intégrations > Webhooks du salon. Gardé dans le trousseau du système, jamais dans config.toml ; un clip n'est envoyé que quand vous le publiez.
 
 

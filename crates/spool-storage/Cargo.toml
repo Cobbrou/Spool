@@ -28,7 +28,7 @@ opendal = { version = "0.60", features = [
     "services-dropbox",
     "services-sftp",
 ] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls-native-roots"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 rusqlite_migration = "2.9.0"
 serde = { version = "1", features = ["derive"] }

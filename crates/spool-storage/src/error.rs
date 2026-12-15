@@ -57,6 +57,9 @@ pub enum StorageError {
     #[error("serialization error: {0}")]
     Json(#[from] serde_json::Error),
 
+    #[error("cannot post to Discord: {0}")]
+    Discord(String),
+
     #[error("backend `{backend}` failed: {message}")]
     Backend { backend: String, message: String },
 }

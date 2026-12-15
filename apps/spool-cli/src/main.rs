@@ -1,6 +1,6 @@
 //! `spool`, the command line of the daemon (UX-10): sends one request to
 //! `spoold` and prints its answer, or organizes a clip of the library
-//! itself (LIB-06, EDT-01, EDT-03, SHR-01).
+//! itself (LIB-06, EDT-01, EDT-03, SHR-01, SHR-03).
 
 mod storage;
 
@@ -68,6 +68,12 @@ Commands:
             Manage external storage backends and OS keychain credentials
   share <clip-id> [<backend-id>]
             Generate a shareable link for a synced clip
+  discord webhook <url> | --remove
+            Save the Discord webhook of a channel in the OS keychain, or
+            forget it
+  discord post <clip> [<message>...]
+            Post a clip to that channel: the file up to 10 MB, else its
+            share link when it is synced
   probe     Probe local GPUs and encoders and suggest capture settings
   help      Show this help
   version   Show the versions of spool and spoold";
@@ -116,6 +122,11 @@ fn run(args: &[&str]) -> anyhow::Result<()> {
         }
         ["share", clip_id] => return storage::share_clip(clip_id, None),
         ["share", clip_id, backend_id] => return storage::share_clip(clip_id, Some(backend_id)),
+        ["discord", "webhook", "--remove"] => return storage::discord_forget(),
+        ["discord", "webhook", url] => return storage::discord_webhook(url),
+        ["discord", "post", clip, message @ ..] => {
+            return storage::discord_post(clip, &message.join(" "));
+        }
         ["copy", clip] => return copy(clip),
         ["list", options @ ..] => return list(options),
         ["favorite", clip] => return edit(clip, |s| s.favorite = true),

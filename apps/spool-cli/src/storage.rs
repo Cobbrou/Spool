@@ -1,5 +1,5 @@
 //! `spool sync`, `spool storage` and `spool share` subcommands (STO-02..STO-10,
-//! LIB-08, PRV-03, PRV-04, SHR-02).
+//! LIB-08, PRV-03, PRV-04, SHR-02) and `spool discord` (SHR-03).
 
 use std::sync::Arc;
 
@@ -7,10 +7,11 @@ use anyhow::{Context, bail};
 use spool_core::config::{Config, StorageBackendConfig, StorageBackendKind};
 use spool_core::paths;
 use spool_platform::OsKeychain;
+use spool_storage::discord::{WEBHOOK_SECRET_KEY, store_webhook};
 use spool_storage::{
     OAuthProvider, PendingAuth, S3Credentials, SecretStore, StorageBackend, StorageError,
-    SyncEngine, SyncQueue, SyncState, WebDavCredentials, build_backend, delete_credentials,
-    rebuild_from_remote, store_credentials,
+    SyncEngine, SyncQueue, SyncState, WebDavCredentials, build_backend, clip_share_link,
+    delete_credentials, discord, rebuild_from_remote, store_credentials,
 };
 use tokio::sync::watch;
 
@@ -257,21 +258,42 @@ pub fn storage_logout(backend_id: &str) -> anyhow::Result<()> {
 }
 
 pub fn share_clip(clip_id: &str, backend_id: Option<&str>) -> anyhow::Result<()> {
-    let config = load_config()?;
-    let queue = open_queue()?;
-    let jobs = queue.list(Some(SyncState::Synced))?;
-    let job = jobs
-        .into_iter()
-        .find(|j| j.clip_id == clip_id && backend_id.is_none_or(|wanted| j.backend_id == wanted))
-        .with_context(|| format!("clip `{clip_id}` is not synced to any matching backend"))?;
+    let (config, queue, secrets) = (load_config()?, open_queue()?, KeychainSecrets::default());
+    let link = runtime()?.block_on(clip_share_link(
+        &config, &queue, &secrets, clip_id, backend_id,
+    ))?;
+    println!(
+        "{}",
+        link.with_context(|| format!("clip `{clip_id}` is not synced to any matching backend"))?
+    );
+    Ok(())
+}
 
-    let cfg = find_backend(&config, &job.backend_id)?;
-    let secrets = KeychainSecrets::default();
-    let backend = build_backend(cfg, &secrets)?;
-    let rt = runtime()?;
-    match rt.block_on(backend.share_link(&job.remote_media_path))? {
-        Some(url) => println!("{url}"),
-        None => bail!("backend `{}` does not support share links", job.backend_id),
-    }
+/// Saves the Discord webhook in the OS keychain (SHR-03).
+pub fn discord_webhook(url: &str) -> anyhow::Result<()> {
+    store_webhook(&KeychainSecrets::default(), url)?;
+    println!("Discord webhook saved in the OS keychain");
+    Ok(())
+}
+
+/// Forgets the Discord webhook.
+pub fn discord_forget() -> anyhow::Result<()> {
+    KeychainSecrets::default().delete(WEBHOOK_SECRET_KEY)?;
+    println!("Discord webhook removed from the OS keychain");
+    Ok(())
+}
+
+/// Posts a clip to the Discord webhook (SHR-03): the file when a webhook
+/// takes it, else its share link (SHR-02) when it is synced.
+pub fn discord_post(clip: &str, message: &str) -> anyhow::Result<()> {
+    let (config, queue, secrets) = (load_config()?, open_queue()?, KeychainSecrets::default());
+    runtime()?.block_on(discord::post_clip(
+        &config,
+        &queue,
+        &secrets,
+        std::path::Path::new(clip),
+        message,
+    ))?;
+    println!("Posted to Discord");
     Ok(())
 }

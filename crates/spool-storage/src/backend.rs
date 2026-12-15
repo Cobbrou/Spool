@@ -10,12 +10,13 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use opendal::{EntryMode, Operator, services};
 use sha2::{Digest, Sha256};
-use spool_core::config::{StorageBackendConfig, StorageBackendKind};
+use spool_core::config::{Config, StorageBackendConfig, StorageBackendKind};
 use tokio::fs::{self, File};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use url::Url;
 
 use crate::StorageError;
+use crate::queue::{SyncQueue, SyncState};
 use crate::secrets::{
     OAuthTokens, S3Credentials, SecretStore, WebDavCredentials, load_credentials,
 };
@@ -327,6 +328,42 @@ pub fn build_backend(
     secrets: &dyn SecretStore,
 ) -> Result<Arc<dyn StorageBackend>, StorageError> {
     Ok(Arc::new(OpenDalBackend::from_config(config, secrets)?))
+}
+
+/// The share link (SHR-02) of the clip `clip_id` from the backend that
+/// holds a verified copy of it, `backend_id` or the first one; `None` when
+/// none does.
+pub async fn clip_share_link(
+    config: &Config,
+    queue: &SyncQueue,
+    secrets: &dyn SecretStore,
+    clip_id: &str,
+    backend_id: Option<&str>,
+) -> Result<Option<Url>, StorageError> {
+    let Some(job) = queue
+        .list(Some(SyncState::Synced))?
+        .into_iter()
+        .find(|j| j.clip_id == clip_id && backend_id.is_none_or(|wanted| j.backend_id == wanted))
+    else {
+        return Ok(None);
+    };
+    let backend_config = config
+        .storage
+        .backends
+        .iter()
+        .find(|b| b.id == job.backend_id)
+        .ok_or_else(|| StorageError::Config {
+            backend: job.backend_id.clone(),
+            message: "no longer in config.toml".into(),
+        })?;
+    let backend = build_backend(backend_config, secrets)?;
+    match backend.share_link(&job.remote_media_path).await? {
+        Some(url) => Ok(Some(url)),
+        None => Err(StorageError::Unsupported {
+            backend: job.backend_id,
+            operation: "share links".into(),
+        }),
+    }
 }
 
 #[async_trait]
