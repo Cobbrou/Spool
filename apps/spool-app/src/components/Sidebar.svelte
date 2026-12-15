@@ -1,5 +1,7 @@
 <script lang="ts">
   import { convertFileSrc } from '@tauri-apps/api/core';
+  // The file, not a data: URL, which the CSP refuses.
+  import logo from '../../../../assets/logo/spool-ring-write-head-64px.png?no-inline';
   import { getLocaleMode, setLocaleMode, t, type LocaleMode } from '../i18n.svelte';
   import type { FacetCount } from '../lib/filter';
   import { getThemeMode, setThemeMode } from '../theme.svelte';
@@ -79,13 +81,7 @@
 
 <aside class="sidebar" aria-label={t('nav-library')}>
   <div class="brand">
-    <span class="logo" aria-hidden="true">
-      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1">
-        <circle cx="12" cy="12" r="8.5" />
-        <circle cx="12" cy="12" r="2.6" fill="currentColor" />
-        <path d="M12 3.5v3M12 17.5v3M3.5 12h3M17.5 12h3" stroke-linecap="round" />
-      </svg>
-    </span>
+    <img class="logo" src={logo} alt="" width="30" height="30" />
     <span class="brand-name">Spool</span>
   </div>
 
@@ -276,10 +272,9 @@
     width: 30px;
     height: 30px;
     border-radius: 8px;
-    display: grid;
-    place-items: center;
-    background: var(--accent-soft);
-    color: var(--accent);
+    padding: 4px;
+    /* The logo is white and red: dark in both themes. */
+    background: #15161a;
   }
 
   .brand-name {

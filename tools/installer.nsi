@@ -24,6 +24,7 @@ ManifestDPIAware true
 !define FFMPEG "${ROOT}\.ffmpeg"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Spool"
 !define RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
+!define AUMID_KEY "Software\Classes\AppUserModelId\Spool"
 
 !include MUI2.nsh
 !include WinMessages.nsh
@@ -34,8 +35,8 @@ OutFile "${BIN}\Spool_${VERSION}_x64-setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\Spool"
 AutoCloseWindow true
 
-!define MUI_ICON "${ROOT}\apps\spool-app\src-tauri\icons\icon.ico"
-!define MUI_UNICON "${ROOT}\apps\spool-app\src-tauri\icons\icon.ico"
+!define MUI_ICON "${ROOT}\assets\logo\spool.ico"
+!define MUI_UNICON "${ROOT}\assets\logo\spool.ico"
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
@@ -74,6 +75,8 @@ Section
   File "${BIN}\spoold.exe"
   File "${BIN}\spool.exe"
   File "${APP_BIN}\spool-app.exe"
+  ; The icon of Spool's toasts (AUMID_KEY below).
+  File /oname=spool.png "${ROOT}\assets\logo\spool-ring-write-head-256px.png"
   ; All FFmpeg libraries spoold and spool-app link against (ADR-0015).
   File "${FFMPEG}\bin\*.dll"
   SetOutPath "$INSTDIR\licenses"
@@ -97,6 +100,9 @@ Section
   WriteRegStr HKCU "${UNINSTALL_KEY}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoRepair" 1
+  ; spoold registers the app its toasts come from (UX-14); this gives them the logo.
+  WriteRegStr HKCU "${AUMID_KEY}" "DisplayName" "Spool"
+  WriteRegStr HKCU "${AUMID_KEY}" "IconUri" "$INSTDIR\spool.png"
 
   ; Start the daemon and open Spool automatically on interactive installs
   ; (1-click install) and when the in-app updater passes /R (ADR-0011).
@@ -118,11 +124,13 @@ Section "Uninstall"
   ; Written by spoold when it starts at login (UX-07).
   DeleteRegValue HKCU "${RUN_KEY}" "Spool"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
+  DeleteRegKey HKCU "${AUMID_KEY}"
   Delete "$SMPROGRAMS\Spool.lnk"
   Delete "$DESKTOP\Spool.lnk"
   Delete "$INSTDIR\spoold.exe"
   Delete "$INSTDIR\spool.exe"
   Delete "$INSTDIR\spool-app.exe"
+  Delete "$INSTDIR\spool.png"
   Delete "$INSTDIR\*.dll"
   RMDir /r "$INSTDIR\licenses"
   Delete "$INSTDIR\uninstall.exe"

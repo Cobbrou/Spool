@@ -114,8 +114,8 @@ impl Notifier {
 }
 
 /// Registers [`AUMID`] for the user, so an unpackaged app can show toasts.
-/// ponytail: rewritten at each start until the installer writes it (and
-/// removes it on uninstall).
+/// The installer writes it too, with the logo as `IconUri`, and removes it on
+/// uninstall; written again at each start for builds run outside an install.
 fn register() {
     let key = HSTRING::from(format!(r"Software\Classes\AppUserModelId\{AUMID}"));
     let name: Vec<u16> = "Spool\0".encode_utf16().collect();

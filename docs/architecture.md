@@ -158,6 +158,7 @@ spool/
 │   ├── spoold/                # daemon binary
 │   ├── spool-cli/             # `spool` binary
 │   └── spool-app/             # Tauri application (src-tauri + Svelte frontend), outside the Cargo workspace: Tauri needs the built frontend
+├── assets/logo/               # the logo: PNG sizes and spool.ico, the icon of every executable, the tray and the installer
 ├── locales/                   # Fluent translation files (en, fr), shared by daemon and UI
 ├── tools/                     # dev tools: benchmarks, test-pattern generator, probes
 ├── tests/                     # end-to-end integration tests

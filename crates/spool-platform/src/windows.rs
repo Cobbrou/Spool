@@ -483,19 +483,11 @@ fn path_matches_exe(image_path: &str, exe_name: &str) -> bool {
         .is_some_and(|name| name.eq_ignore_ascii_case(exe_name))
 }
 
-/// A red disc. ponytail: drawn here until Spool has a logo.
+/// Spool's logo, at the tray's size for the screen's DPI: icon resource 1 of
+/// the running executable, which `apps/spoold/build.rs` embeds from
+/// `assets/logo/spool.ico`.
 fn icon() -> Result<Icon, BadIcon> {
-    const SIZE: u32 = 32;
-    let center = (SIZE - 1) as f32 / 2.0;
-    let rgba = (0..SIZE * SIZE)
-        .flat_map(|i| {
-            let x = (i % SIZE) as f32 - center;
-            let y = (i / SIZE) as f32 - center;
-            let alpha = if x * x + y * y <= 14.0 * 14.0 { 255 } else { 0 };
-            [0xe5, 0x48, 0x4d, alpha]
-        })
-        .collect();
-    Icon::from_rgba(rgba, SIZE, SIZE)
+    Icon::from_resource(1, None)
 }
 
 #[cfg(test)]

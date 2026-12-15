@@ -34,5 +34,5 @@
       }
     }
   },
-  "bundle": { "active": false }
+  "bundle": { "active": false, "icon": ["../../../assets/logo/spool.ico"] }
 }

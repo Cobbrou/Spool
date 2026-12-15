@@ -7,6 +7,8 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
+# The logo, embedded as the executable's icon.
+build = "../spoold/build.rs"
 
 [[bin]]
 name = "spool"
@@ -21,6 +23,9 @@ spool-library = { path = "../../crates/spool-library" }
 spool-platform = { path = "../../crates/spool-platform" }
 spool-storage = { path = "../../crates/spool-storage" }
 tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
+
+[build-dependencies]
+embed-resource = "3"
 
 [lints]
 workspace = true
