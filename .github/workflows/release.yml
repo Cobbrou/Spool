@@ -117,13 +117,11 @@ jobs:
           path: notes.md
           if-no-files-found: error
 
-  # The installer (tools/installer.nsi, ADR-0014), its updater signature and
-  # the latest.json manifest the update check reads (ADR-0011).
-  windows:
-    name: Build the Windows installer
+  # Built in parallel with `windows-app` to cut release wall-clock time.
+  windows-daemon:
+    name: Build spoold and spool
     runs-on: windows-latest
     env:
-      TAG: ${{ github.ref_name }}
       # Spool's OAuth clients, built into spool-storage (STO-03, STO-06). A
       # desktop client's secret is not confidential (PKCE protects the flow)
       # but stays out of the repository. Unset: users set their own client_id.
@@ -138,30 +136,97 @@ jobs:
       # cache would be visible to that tag only, so it saves none.
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: release
+          shared-key: release-daemon
           save-if: false
-          workspaces: |
-            . -> target
-            apps/spool-app/src-tauri -> apps/spool-app/src-tauri/target
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
+          workspaces: ". -> target"
 
-      # And its source, which every release attaches (GPL, ADR-0015).
       - name: Fetch FFmpeg
-        run: ./tools/fetch-ffmpeg.ps1 -Source dist
+        run: ./tools/fetch-ffmpeg.ps1
         env:
           GH_TOKEN: ${{ github.token }}
 
       - name: Build spoold and spool
         run: cargo build --release --locked -p spoold -p spool-cli
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-daemon
+          path: |
+            target/release/spoold.exe
+            target/release/spool.exe
+          if-no-files-found: error
+
+  windows-app:
+    name: Build spool-app
+    runs-on: windows-latest
+    env:
+      SPOOL_GDRIVE_CLIENT_ID: ${{ secrets.SPOOL_GDRIVE_CLIENT_ID }}
+      SPOOL_GDRIVE_CLIENT_SECRET: ${{ secrets.SPOOL_GDRIVE_CLIENT_SECRET }}
+      SPOOL_ONEDRIVE_CLIENT_ID: ${{ secrets.SPOOL_ONEDRIVE_CLIENT_ID }}
+      SPOOL_DROPBOX_CLIENT_ID: ${{ secrets.SPOOL_DROPBOX_CLIENT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-app
+          save-if: false
+          workspaces: "apps/spool-app/src-tauri -> apps/spool-app/src-tauri/target"
+      - name: Enable pnpm
+        run: corepack enable pnpm
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+          cache-dependency-path: apps/spool-app/pnpm-lock.yaml
+
+      - name: Fetch FFmpeg
+        run: ./tools/fetch-ffmpeg.ps1
+        env:
+          GH_TOKEN: ${{ github.token }}
+
       - name: Build spool-app
         run: |
-          corepack enable pnpm
           pnpm --dir apps/spool-app install --frozen-lockfile
           pnpm --dir apps/spool-app build
           cargo build --release --locked --features custom-protocol --manifest-path apps/spool-app/src-tauri/Cargo.toml
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-app
+          path: apps/spool-app/src-tauri/target/release/spool-app.exe
+          if-no-files-found: error
+
+  # The installer (tools/installer.nsi, ADR-0014), its updater signature and
+  # the latest.json manifest the update check reads (ADR-0011).
+  windows:
+    name: Build the Windows installer
+    needs: [windows-daemon, windows-app]
+    runs-on: windows-latest
+    env:
+      TAG: ${{ github.ref_name }}
+      TAURI_CLI_VERSION: "2.13.1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-daemon
+          path: target/release
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-app
+          path: apps/spool-app/src-tauri/target/release
+
+      # And its source, which every release attaches (GPL, ADR-0015).
+      - name: Fetch FFmpeg
+        run: ./tools/fetch-ffmpeg.ps1 -Source dist
+        env:
+          GH_TOKEN: ${{ github.token }}
 
       - name: Build the installer
         run: |
@@ -182,8 +247,7 @@ jobs:
           $version = $env:TAG.Substring(1)
           $installer = "Spool_${version}_x64-setup.exe"
           Move-Item "target\release\$installer" dist
-          $installerPath = (Resolve-Path "dist\$installer").Path
-          pnpm --dir apps/spool-app exec tauri signer sign "$installerPath"
+          npx --yes "@tauri-apps/cli@$env:TAURI_CLI_VERSION" signer sign "dist\$installer"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           # The Tauri updater format; no BOM, which JSON parsers refuse.
           @{

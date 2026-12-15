@@ -11,7 +11,9 @@ on:
   push:
     branches: [main]
     paths:
+      - "Cargo.toml"
       - "Cargo.lock"
+      - "apps/spool-app/src-tauri/Cargo.toml"
       - "apps/spool-app/src-tauri/Cargo.lock"
       - ".github/workflows/release.yml"
       - ".github/workflows/release-cache.yml"
@@ -28,33 +30,50 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  windows:
-    name: Build the release binaries
+  windows-daemon:
+    name: Cache spoold and spool
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: release
-          workspaces: |
-            . -> target
-            apps/spool-app/src-tauri -> apps/spool-app/src-tauri/target
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
+          shared-key: release-daemon
+          workspaces: ". -> target"
 
       - name: Fetch FFmpeg
-        run: ./tools/fetch-ffmpeg.ps1 -Source dist
+        run: ./tools/fetch-ffmpeg.ps1
         env:
           GH_TOKEN: ${{ github.token }}
 
       - name: Build spoold and spool
         run: cargo build --release --locked -p spoold -p spool-cli
 
+  windows-app:
+    name: Cache spool-app
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-app
+          workspaces: "apps/spool-app/src-tauri -> apps/spool-app/src-tauri/target"
+      - name: Enable pnpm
+        run: corepack enable pnpm
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+          cache-dependency-path: apps/spool-app/pnpm-lock.yaml
+
+      - name: Fetch FFmpeg
+        run: ./tools/fetch-ffmpeg.ps1
+        env:
+          GH_TOKEN: ${{ github.token }}
+
       - name: Build spool-app
         run: |
-          corepack enable pnpm
           pnpm --dir apps/spool-app install --frozen-lockfile
           pnpm --dir apps/spool-app build
           cargo build --release --locked --features custom-protocol --manifest-path apps/spool-app/src-tauri/Cargo.toml
