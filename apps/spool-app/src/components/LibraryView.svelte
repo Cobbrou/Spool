@@ -87,10 +87,10 @@
 
   const visibleItems = $derived(items.slice(0, visibleCount));
 
-  // Reset rendered batch size when filters/sort change so switching views is instant.
+  // Reset rendered batch size when filters/sort change (not when toggling a
+  // favorite, deleting a clip, or refreshing the list on window focus).
   $effect(() => {
-    // Track filter inputs.
-    void items;
+    void [search, sort, kind, favoritesOnly, selectedGame, selectedTag];
     visibleCount = PAGE_SIZE;
   });
 
