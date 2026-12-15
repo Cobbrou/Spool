@@ -417,6 +417,8 @@ fn control(
     let mut notifier = Notifier::new(
         base_config.feedback.sound,
         base_config.feedback.notification,
+        base_config.feedback.overlay,
+        base_config.feedback.overlay_position,
     );
     let mut current_rules = game_rules(&base_config);
     let wake_for_games = game_wake.clone();
@@ -607,7 +609,12 @@ fn control(
                 reply,
             } => {
                 info!("configuration reloaded");
-                notifier = Notifier::new(config.feedback.sound, config.feedback.notification);
+                notifier = Notifier::new(
+                    config.feedback.sound,
+                    config.feedback.notification,
+                    config.feedback.overlay,
+                    config.feedback.overlay_position,
+                );
                 let new_rules = game_rules(&config);
                 let mut pause_changed = false;
                 if new_rules != current_rules {
@@ -1529,7 +1536,7 @@ fn check_updates(
     mut auto: bool,
     mut channel: spool_update::Channel,
 ) {
-    let notifier = Notifier::new(false, false);
+    let notifier = Notifier::new(false, false, false, config::OverlayPosition::TopRight);
     let current = env!("CARGO_PKG_VERSION");
     let mut next = Instant::now() + FIRST_CHECK;
     let mut notified = None;

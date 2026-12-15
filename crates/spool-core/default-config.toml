@@ -156,10 +156,14 @@ only_if_synced = true
 
 [feedback]
 # When a clip is saved, or cannot be: a sound (heard in the next clip when
-# system audio is on) and a Windows notification (hidden by Windows during
-# full-screen games).
+# system audio is on), a Windows notification (hidden by Windows during
+# full-screen games), and a borderless topmost overlay (UX-04, no injection,
+# excluded from capture).
 sound = true
 notification = true
+overlay = true
+# Screen corner for the overlay: "top-right", "top-left", "bottom-right" or "bottom-left".
+overlay_position = "top-right"
 
 [discord]
 # Opt-in Discord Rich Presence (SHR-08): shows Spool's status (detected game,

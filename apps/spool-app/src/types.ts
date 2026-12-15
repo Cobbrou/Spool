@@ -195,6 +195,8 @@ export type Config = {
   feedback: {
     sound: boolean;
     notification: boolean;
+    overlay: boolean;
+    overlay_position: 'top-right' | 'top-left' | 'bottom-right' | 'bottom-left';
   };
   discord: {
     rich_presence: boolean;

@@ -16,6 +16,8 @@ mod keychain;
 #[cfg(target_os = "windows")]
 mod notify;
 #[cfg(target_os = "windows")]
+mod overlay;
+#[cfg(target_os = "windows")]
 mod system;
 #[cfg(target_os = "windows")]
 mod windows;

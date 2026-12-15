@@ -10,6 +10,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use fluent_bundle::FluentArgs;
+use spool_core::config::OverlayPosition;
 use tracing::warn;
 use windows::Data::Xml::Dom::XmlDocument;
 use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
@@ -18,6 +19,7 @@ use windows::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RegSetKeyValue
 use windows::core::{HSTRING, PCWSTR, w};
 
 use crate::i18n::Strings;
+use crate::overlay::{Overlay, Tone};
 
 /// The AppUserModelID toasts are shown under: Windows names it with the
 /// `DisplayName` registered by [`register`].
@@ -27,16 +29,19 @@ pub struct Notifier {
     strings: Strings,
     sound: bool,
     toast: bool,
+    overlay: Option<Overlay>,
 }
 
 impl Notifier {
-    /// `sound` and `toast` switch each kind of clip feedback on.
-    pub fn new(sound: bool, toast: bool) -> Self {
+    /// `sound`, `toast` and `overlay` switch each kind of clip feedback on
+    /// (UX-03, UX-04).
+    pub fn new(sound: bool, toast: bool, overlay: bool, overlay_position: OverlayPosition) -> Self {
         register();
         Self {
             strings: Strings::system(),
             sound,
             toast,
+            overlay: overlay.then(|| Overlay::new(overlay_position)),
         }
     }
 
@@ -45,29 +50,44 @@ impl Notifier {
         args.set("seconds", length.as_secs_f64().round());
         let title = self.strings.get("clip-saved", Some(&args));
         let file = path.file_name().unwrap_or(path.as_os_str());
-        self.notify(w!("Notification.Default"), &title, &file.to_string_lossy());
+        self.notify(
+            w!("Notification.Default"),
+            &title,
+            &file.to_string_lossy(),
+            Tone::Accent,
+        );
     }
 
     pub fn clip_failed(&self, error: &str) {
         let title = self.strings.get("clip-failed", None);
-        self.notify(w!("SystemHand"), &title, error);
+        self.notify(w!("SystemHand"), &title, error, Tone::Danger);
     }
 
     pub fn screenshot_saved(&self, path: &Path) {
         let title = self.strings.get("screenshot-saved", None);
         let file = path.file_name().unwrap_or(path.as_os_str());
-        self.notify(w!("Notification.Default"), &title, &file.to_string_lossy());
+        self.notify(
+            w!("Notification.Default"),
+            &title,
+            &file.to_string_lossy(),
+            Tone::Accent,
+        );
     }
 
     pub fn screenshot_failed(&self, error: &str) {
         let title = self.strings.get("screenshot-failed", None);
-        self.notify(w!("SystemHand"), &title, error);
+        self.notify(w!("SystemHand"), &title, error, Tone::Danger);
     }
 
     pub fn recording_started(&self, path: &Path) {
         let title = self.strings.get("recording-started", None);
         let file = path.file_name().unwrap_or(path.as_os_str());
-        self.notify(w!("Notification.Default"), &title, &file.to_string_lossy());
+        self.notify(
+            w!("Notification.Default"),
+            &title,
+            &file.to_string_lossy(),
+            Tone::Live,
+        );
     }
 
     pub fn recording_stopped(&self, path: &Path, length: Duration) {
@@ -75,25 +95,31 @@ impl Notifier {
         args.set("seconds", length.as_secs_f64().round());
         let title = self.strings.get("recording-stopped", Some(&args));
         let file = path.file_name().unwrap_or(path.as_os_str());
-        self.notify(w!("Notification.Default"), &title, &file.to_string_lossy());
+        self.notify(
+            w!("Notification.Default"),
+            &title,
+            &file.to_string_lossy(),
+            Tone::Live,
+        );
     }
 
     pub fn recording_failed(&self, error: &str) {
         let title = self.strings.get("recording-failed", None);
-        self.notify(w!("SystemHand"), &title, error);
+        self.notify(w!("SystemHand"), &title, error, Tone::Danger);
     }
 
     /// The mute hotkey was pressed (AUD-05).
     pub fn mic_muted(&self, muted: bool) {
         let id = if muted { "mic-muted" } else { "mic-unmuted" };
         let title = self.strings.get(id, None);
-        self.notify(w!("Notification.Default"), &title, "");
+        let tone = if muted { Tone::Danger } else { Tone::Live };
+        self.notify(w!("Notification.Default"), &title, "", tone);
     }
 
     /// The marker hotkey was pressed (BUF-07).
     pub fn marked(&self) {
         let title = self.strings.get("moment-marked", None);
-        self.notify(w!("Notification.Default"), &title, "");
+        self.notify(w!("Notification.Default"), &title, "", Tone::Accent);
     }
 
     /// Clicking the toast opens `notes_url` in the browser.
@@ -114,11 +140,14 @@ impl Notifier {
         toast(&self.strings.get("update-failed", None), error, None);
     }
 
-    fn notify(&self, sound: PCWSTR, title: &str, body: &str) {
+    fn notify(&self, sound: PCWSTR, title: &str, body: &str, tone: Tone) {
         if self.sound {
             // SAFETY: `sound` is a static NUL-terminated alias; SND_ASYNC
             // returns at once. FALSE (no such sound) is not an error.
             let _ = unsafe { PlaySoundW(sound, None, SND_ALIAS | SND_ASYNC | SND_NODEFAULT) };
+        }
+        if let Some(overlay) = &self.overlay {
+            overlay.show(title, body, tone);
         }
         if self.toast {
             toast(title, body, None);

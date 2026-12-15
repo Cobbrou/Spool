@@ -481,12 +481,27 @@ pub struct LocalRetention {
     pub only_if_synced: bool,
 }
 
-/// "Clip saved" feedback (UX-03).
+/// "Clip saved" feedback (UX-03, UX-04).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Feedback {
     pub sound: bool,
     pub notification: bool,
+    /// Borderless topmost in-game notification overlay (UX-04, no injection).
+    pub overlay: bool,
+    /// Corner of the active monitor where the overlay appears (UX-04).
+    pub overlay_position: OverlayPosition,
+}
+
+/// Screen corner for the in-game notification overlay (UX-04).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OverlayPosition {
+    #[default]
+    TopRight,
+    TopLeft,
+    BottomRight,
+    BottomLeft,
 }
 
 /// Discord Rich Presence (SHR-08): opt-in local Discord client IPC only, no
@@ -628,6 +643,8 @@ impl Default for Feedback {
         Self {
             sound: true,
             notification: true,
+            overlay: true,
+            overlay_position: OverlayPosition::TopRight,
         }
     }
 }

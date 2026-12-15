@@ -51,6 +51,13 @@
   }));
   const AUDIO_BITRATES = [96, 128, 160, 192, 256].map((v) => ({ value: v, label: `${v} kb/s` }));
 
+  const overlayPositionOptions = $derived([
+    { value: 'top-right' as const, label: t('overlay-pos-top-right') },
+    { value: 'top-left' as const, label: t('overlay-pos-top-left') },
+    { value: 'bottom-right' as const, label: t('overlay-pos-bottom-right') },
+    { value: 'bottom-left' as const, label: t('overlay-pos-bottom-left') },
+  ]);
+
   let {
     configState,
     updateInfo,
@@ -448,6 +455,25 @@
             <input type="checkbox" bind:checked={draft.feedback.notification} />
             <span>{t('field-feedback-notification')}</span>
           </label>
+
+          <label class="toggle-row">
+            <input type="checkbox" bind:checked={draft.feedback.overlay} />
+            <div>
+              <span>{t('field-feedback-overlay')}</span>
+              <p class="hint">{t('field-feedback-overlay-hint')}</p>
+            </div>
+          </label>
+
+          {#if draft.feedback.overlay}
+            <div class="field-row">
+              <label for="feedback-overlay-pos">{t('field-feedback-overlay-position')}</label>
+              <Dropdown
+                id="feedback-overlay-pos"
+                bind:value={draft.feedback.overlay_position}
+                options={overlayPositionOptions}
+              />
+            </div>
+          {/if}
 
           <label class="toggle-row">
             <input type="checkbox" bind:checked={draft.discord.rich_presence} />
