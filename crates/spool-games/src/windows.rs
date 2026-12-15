@@ -10,7 +10,9 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use tracing::{debug, info, warn};
-use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, STILL_ACTIVE, WPARAM};
+use windows::Win32::Foundation::{
+    ERROR_INSUFFICIENT_BUFFER, HANDLE, HWND, LPARAM, STILL_ACTIVE, WPARAM,
+};
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_SZ, RegCloseKey,
     RegEnumKeyExW, RegGetValueW, RegOpenKeyExW,
@@ -29,11 +31,10 @@ use windows::core::{HSTRING, Owned, PWSTR};
 
 use crate::{Catalog, Game, Installed, Rules, epic_games, steam_games};
 
-/// A process that is not a known game reads the libraries again, at most
-/// this often: a game installed while Spool runs is found when it starts.
-// ponytail: a rescan on a miss; watch the launchers' folders if a scan ever
-// shows in the measurements.
-const RESCAN_AFTER: Duration = Duration::from_secs(60);
+/// A process that is not a known game triggers a background launcher rescan at
+/// most this often so a newly installed game is picked up without stalling the
+/// foreground hook.
+const RESCAN_AFTER: Duration = Duration::from_secs(10 * 60);
 
 /// The Steam installation directory from the Windows registry, if installed.
 pub fn steam_dir() -> Option<PathBuf> {
@@ -199,12 +200,38 @@ struct Watch {
     playing: Arc<Mutex<Option<Playing>>>,
     excluded: Arc<AtomicBool>,
     on_change: Box<dyn Fn() + Send>,
+    pending_catalog: Arc<Mutex<Option<Catalog>>>,
+    rescanning: Arc<AtomicBool>,
 }
 
 impl Watch {
-    fn scan(&mut self) {
-        self.catalog = scan(&self.rules);
+    fn apply_pending_catalog(&mut self) {
+        if let Ok(mut pending) = self.pending_catalog.try_lock()
+            && let Some(catalog) = pending.take()
+        {
+            self.catalog = catalog;
+        }
+    }
+
+    fn trigger_background_scan(&mut self) {
+        if self.rescanning.swap(true, Ordering::AcqRel) {
+            return;
+        }
         self.scanned = Instant::now();
+        let rules = self.rules.clone();
+        let pending = Arc::clone(&self.pending_catalog);
+        let rescanning = Arc::clone(&self.rescanning);
+        if thread::Builder::new()
+            .name("games-rescan".into())
+            .spawn(move || {
+                let catalog = scan(&rules);
+                *lock(&pending) = Some(catalog);
+                rescanning.store(false, Ordering::Release);
+            })
+            .is_err()
+        {
+            self.rescanning.store(false, Ordering::Release);
+        }
     }
 }
 
@@ -250,6 +277,8 @@ fn watch(
         playing,
         excluded,
         on_change,
+        pending_catalog: Arc::new(Mutex::new(None)),
+        rescanning: Arc::new(AtomicBool::new(false)),
     }));
     // Force creation of this thread's message queue before publishing its ID
     // so `Detector::drop` can always wake it with `PostThreadMessageW(WM_QUIT)`.
@@ -342,10 +371,10 @@ fn on_foreground(window: HWND) {
         if was_excluded {
             info!("excluded application left the foreground, resuming capture");
         }
-        let mut game = watch.catalog.find(&path);
+        watch.apply_pending_catalog();
+        let game = watch.catalog.find(&path);
         if game.is_none() && watch.scanned.elapsed() >= RESCAN_AFTER {
-            watch.scan();
-            game = watch.catalog.find(&path);
+            watch.trigger_background_scan();
         }
         let changed = {
             let mut playing = lock(&watch.playing);
@@ -398,6 +427,21 @@ impl Process {
     }
 
     fn path(&self) -> Option<PathBuf> {
+        let mut stack = [0u16; 1024];
+        let mut len = stack.len() as u32;
+        // SAFETY: `stack` holds `len` UTF-16 code units.
+        match unsafe {
+            QueryFullProcessImageNameW(
+                *self.0,
+                PROCESS_NAME_WIN32,
+                PWSTR(stack.as_mut_ptr()),
+                &mut len,
+            )
+        } {
+            Ok(()) => return Some(String::from_utf16_lossy(&stack[..len as usize]).into()),
+            Err(e) if e.code() == ERROR_INSUFFICIENT_BUFFER.to_hresult() => {}
+            Err(_) => return None,
+        }
         let mut buffer = vec![0u16; 32_768];
         let mut len = buffer.len() as u32;
         // SAFETY: `buffer` holds `len` characters.

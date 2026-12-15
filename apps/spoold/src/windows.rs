@@ -8,7 +8,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -1230,23 +1230,62 @@ fn open_library(folder: &Path) -> Option<Library> {
     Some(library)
 }
 
-/// Applies `[retention.local]` (LIB-07): at start, then after each clip.
+/// Applies `[retention.local]` (LIB-07) on a background thread so file
+/// metadata scans and deletions never stall the controller loop.
 fn retain(library: Option<&Library>, rules: &LocalRetention, sync: Option<&SyncWorker>) {
-    let Some(library) = library else {
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+    if library.is_none() || (rules.delete_after_days.is_none() && rules.max_size_gb.is_none()) {
+        return;
+    }
+    let Some(db) = paths::library_db() else {
         return;
     };
-    let synced_ids = sync.map(SyncWorker::synced_clip_ids).unwrap_or_default();
-    match library.apply_retention_with_synced(rules, Timestamp::now(), &synced_ids) {
-        Ok(deleted) => {
-            if let Some(worker) = sync {
-                for clip in deleted {
-                    if synced_ids.contains(&clip.sidecar.id) {
-                        worker.mark_remote_only(&clip.sidecar.id);
-                    }
+    if RUNNING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let rules = rules.clone();
+    let queue = sync.map(SyncWorker::queue);
+    let spawned = thread::Builder::new()
+        .name("retention".into())
+        .spawn(move || {
+            struct Guard;
+            impl Drop for Guard {
+                fn drop(&mut self) {
+                    RUNNING.store(false, Ordering::Release);
                 }
             }
-        }
-        Err(e) => warn!("retention: {e}"),
+            let _guard = Guard;
+            let library = match Library::open(&db) {
+                Ok(lib) => lib,
+                Err(e) => {
+                    warn!("retention: cannot open library: {e}");
+                    return;
+                }
+            };
+            let synced_ids = queue
+                .as_ref()
+                .and_then(|q| q.synced_clip_ids().ok())
+                .unwrap_or_default();
+            match library.apply_retention_with_synced(&rules, Timestamp::now(), &synced_ids) {
+                Ok(deleted) => {
+                    if let Some(q) = queue {
+                        for clip in deleted {
+                            if synced_ids.contains(&clip.sidecar.id)
+                                && let Err(e) = q.mark_remote_only(&clip.sidecar.id)
+                            {
+                                warn!(
+                                    clip_id = %clip.sidecar.id,
+                                    "sync: failed to mark clip remote_only: {e}"
+                                );
+                            }
+                        }
+                    }
+                }
+                Err(e) => warn!("retention: {e}"),
+            }
+        });
+    if spawned.is_err() {
+        RUNNING.store(false, Ordering::Release);
     }
 }
 

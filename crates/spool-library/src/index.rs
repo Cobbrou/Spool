@@ -130,9 +130,9 @@ impl Library {
         let sql = format!(
             "SELECT path, sidecar FROM clips WHERE
                 (?1 IS NULL OR fold(game) = fold(?1))
-                AND NOT EXISTS (SELECT 1 FROM json_each(?2) AS wanted WHERE NOT EXISTS (
+                AND (?2 IS NULL OR NOT EXISTS (SELECT 1 FROM json_each(?2) AS wanted WHERE NOT EXISTS (
                     SELECT 1 FROM json_each(sidecar, '$.tags') AS tag
-                    WHERE fold(tag.value) = fold(wanted.value)))
+                    WHERE fold(tag.value) = fold(wanted.value))))
                 AND (NOT ?3 OR favorite)
                 AND (?4 IS NULL OR created_at >= ?4)
                 AND (?5 IS NULL OR created_at < ?5)
@@ -144,12 +144,15 @@ impl Library {
                 AND (?10 IS NULL OR coalesce(json_extract(sidecar, '$.kind'), 'clip') = ?10)
              ORDER BY {order} LIMIT ?9"
         );
+        let tags_json = (!query.tags.is_empty())
+            .then(|| serde_json::to_string(&query.tags))
+            .transpose()?;
         let ms = |d: Option<u64>| d.map(|d| i64::try_from(d).unwrap_or(i64::MAX));
         let mut statement = self.db.prepare(&sql)?;
         let rows = statement.query_map(
             params![
                 query.game,
-                serde_json::to_string(&query.tags)?,
+                tags_json,
                 query.favorites_only,
                 query.since.map(Timestamp::as_millisecond),
                 query.until.map(Timestamp::as_millisecond),
@@ -238,13 +241,22 @@ impl Library {
             .collect();
         drop(stmt);
 
-        for (id, path) in &missing {
-            remove_sidecars(path);
-            if let Some(dir) = thumbnails {
-                let _ = fs::remove_file(crate::thumbnail_path(dir, id));
-            }
-            self.db.execute("DELETE FROM clips WHERE id = ?1", [id])?;
+        if missing.is_empty() {
+            return Ok(0);
         }
+
+        let tx = self.db.unchecked_transaction()?;
+        {
+            let mut del = tx.prepare("DELETE FROM clips WHERE id = ?1")?;
+            for (id, path) in &missing {
+                remove_sidecars(path);
+                if let Some(dir) = thumbnails {
+                    let _ = fs::remove_file(crate::thumbnail_path(dir, id));
+                }
+                del.execute([id])?;
+            }
+        }
+        tx.commit()?;
         Ok(missing.len())
     }
 

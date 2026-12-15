@@ -197,19 +197,31 @@ impl Sidecar {
             path: path.to_owned(),
             source,
         };
-        // The schema first: a newer one says so rather than failing on a field.
+        // Parse in a single pass on the normal path; only fall back to probing
+        // the `schema` field if parsing fails so newer schemas still report
+        // `LibraryError::Schema` instead of a generic parse error.
         #[derive(Deserialize)]
         struct Schema {
             schema: u32,
         }
-        let Schema { schema } = serde_json::from_str(&text).map_err(parse)?;
-        if schema > SCHEMA {
-            return Err(LibraryError::Schema {
+        match serde_json::from_str::<Self>(&text) {
+            Ok(sidecar) if sidecar.schema > SCHEMA => Err(LibraryError::Schema {
                 path: path.to_owned(),
-                schema,
-            });
+                schema: sidecar.schema,
+            }),
+            Ok(sidecar) => Ok(sidecar),
+            Err(err) => {
+                if let Ok(Schema { schema }) = serde_json::from_str(&text)
+                    && schema > SCHEMA
+                {
+                    return Err(LibraryError::Schema {
+                        path: path.to_owned(),
+                        schema,
+                    });
+                }
+                Err(parse(err))
+            }
         }
-        serde_json::from_str(&text).map_err(parse)
     }
 
     /// Adds the tags it lacks (LIB-06), trimmed, blank ones skipped. Case

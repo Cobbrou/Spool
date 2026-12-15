@@ -3,7 +3,6 @@
 //! Runs its own lightweight `tokio` runtime on a dedicated OS thread, completely
 //! isolated from the real-time capture → encode → buffer threads.
 
-use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
@@ -165,16 +164,10 @@ impl SyncWorker {
         }
     }
 
-    /// Returns all clip IDs with at least one verified remote copy (`LIB-07`).
-    pub fn synced_clip_ids(&self) -> HashSet<String> {
-        self.queue.synced_clip_ids().unwrap_or_default()
-    }
-
-    /// Marks a clip as `RemoteOnly` after local retention deletes its local copy.
-    pub fn mark_remote_only(&self, clip_id: &str) {
-        if let Err(e) = self.queue.mark_remote_only(clip_id) {
-            warn!(clip_id, "sync: failed to mark clip remote_only: {e}");
-        }
+    /// Shared handle to the sync queue (used by background retention to query
+    /// verified remote copies and mark deleted local clips as `remote_only`).
+    pub fn queue(&self) -> Arc<SyncQueue> {
+        Arc::clone(&self.queue)
     }
 }
 

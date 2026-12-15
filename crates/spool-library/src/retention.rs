@@ -46,11 +46,16 @@ impl Library {
             sort: Sort::Oldest,
             ..Query::default()
         })?;
-        // A clip deleted by hand takes no space.
-        let sizes: Vec<u64> = clips
-            .iter()
-            .map(|clip| fs::metadata(&clip.path).map_or(0, |m| m.len()))
-            .collect();
+        // A clip deleted by hand takes no space. Skip per-file stat syscalls
+        // when only age-based retention (`delete_after_days`) is configured.
+        let sizes: Vec<u64> = if rules.max_size_gb.is_some() {
+            clips
+                .iter()
+                .map(|clip| fs::metadata(&clip.path).map_or(0, |m| m.len()))
+                .collect()
+        } else {
+            vec![0; clips.len()]
+        };
         let (due, left) = due(&clips, &sizes, rules, now);
         let (to_delete, kept_unsynced): (Vec<usize>, usize) = if rules.only_if_synced {
             let mut eligible = Vec::new();

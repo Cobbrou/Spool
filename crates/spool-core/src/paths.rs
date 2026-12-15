@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use directories::{BaseDirs, UserDirs};
 use jiff::ZonedDateTime;
@@ -41,7 +42,10 @@ pub fn sync_db() -> Option<PathBuf> {
 /// `%LOCALAPPDATA%\Spool\sidecars`, `~/.local/share/spool/sidecars`:
 /// per-clip JSON sidecars kept out of the user's video folder (ADR-0022).
 pub fn sidecars_dir() -> Option<PathBuf> {
-    BaseDirs::new().map(|d| d.data_local_dir().join(APP).join("sidecars"))
+    static SIDECARS_DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
+    SIDECARS_DIR
+        .get_or_init(|| BaseDirs::new().map(|d| d.data_local_dir().join(APP).join("sidecars")))
+        .clone()
 }
 
 /// `%LOCALAPPDATA%\Spool\cache\thumbnails`, `~/.cache/spool/thumbnails`:
