@@ -27,8 +27,9 @@ The implementation builds on **Apache OpenDAL**, which covers most of these serv
 ### 2.1 Google Drive in detail
 
 - **`drive.file` scope**: Spool only sees files it created itself. Google classifies it as a *non-sensitive* scope, which avoids the heavy security review required for full `drive` scopes, and it reassures users.
-- **Desktop OAuth**: *Authorization Code + PKCE* flow with a redirect to `http://127.0.0.1:<port>` (loopback). A desktop app's "client secret" is not confidential: security relies on PKCE.
-- **Custom client ID**: advanced users can provide their own Google Cloud project (useful if the app hits quota limits).
+- **Desktop OAuth**: *Authorization Code + PKCE* flow with a redirect to `http://127.0.0.1:<port>` (loopback). A desktop app's "client secret" is not confidential: security relies on PKCE. Google's token endpoint still requires it: release builds carry Spool's client ID and secret, injected by the release workflow from Actions secrets, never committed.
+- **Token refresh**: the access token lasts one hour. The backend refreshes it with the refresh token when it has expired, before each call, and saves the new tokens in the OS keychain (OneDrive also rotates its refresh token).
+- **Custom client ID**: advanced users can provide their own Google Cloud project (useful if the app hits quota limits): `client_id` in `config.toml`, its secret in the OS keychain with `spool storage set-client-secret <id> <secret>`.
 - **Resumable upload** in chunks (multiples of 256 KiB, e.g. 8 MiB), resuming after network loss or reboot.
 - **Sharing**: an `anyone` / `reader` permission created on demand, revocable from Spool.
 - **Quota**: read available space, warn before it fills up (the 15 GB free tier is shared with Gmail and Photos).

@@ -14,7 +14,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -825,7 +825,7 @@ async fn storage_test(backend_id: String) -> Result<usize, String> {
         .iter()
         .find(|b| b.id == backend_id)
         .ok_or_else(|| format!("unknown storage backend `{backend_id}`"))?;
-    let secrets = KeychainSecrets::default();
+    let secrets: Arc<dyn SecretStore> = Arc::new(KeychainSecrets::default());
     let backend = build_backend(backend_cfg, &secrets).map_err(|e| e.to_string())?;
     let entries = backend
         .list(backend.root())
@@ -872,7 +872,7 @@ fn storage_logout(backend_id: String) -> Result<(), String> {
 #[tauri::command]
 async fn storage_share_link(clip_id: String, backend_id: Option<String>) -> Result<String, String> {
     let (config, queue) = config_and_queue()?;
-    let secrets = KeychainSecrets::default();
+    let secrets: Arc<dyn SecretStore> = Arc::new(KeychainSecrets::default());
     clip_share_link(&config, &queue, &secrets, &clip_id, backend_id.as_deref())
         .await
         .map_err(|e| e.to_string())?
@@ -917,7 +917,7 @@ async fn discord_post(path: PathBuf, message: String) -> Result<(), String> {
     discord::post_clip(
         &config,
         &queue,
-        &KeychainSecrets::default(),
+        &(Arc::new(KeychainSecrets::default()) as Arc<dyn SecretStore>),
         &path,
         &message,
     )

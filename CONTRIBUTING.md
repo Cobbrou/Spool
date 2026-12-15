@@ -247,6 +247,13 @@ gh secret set TAURI_SIGNING_PRIVATE_KEY < spool-updater.key
 gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD
 ```
 
+Spool's OAuth clients for Google Drive, OneDrive and Dropbox (STO-03, STO-06) are built into release builds from Actions secrets, never from the repository: `SPOOL_GDRIVE_CLIENT_ID` and `SPOOL_GDRIVE_CLIENT_SECRET` (a Google Cloud "Desktop app" client with the `drive.file` scope), `SPOOL_ONEDRIVE_CLIENT_ID` and `SPOOL_DROPBOX_CLIENT_ID` (public PKCE clients, no secret). A release without one of them still builds: its users set their own `client_id` for that backend in `config.toml`, and its secret with `spool storage set-client-secret`.
+
+```bash
+gh secret set SPOOL_GDRIVE_CLIENT_ID
+gh secret set SPOOL_GDRIVE_CLIENT_SECRET
+```
+
 To build the installer locally (NSIS 3 installed), see the header of [`tools/installer.nsi`](./tools/installer.nsi).
 
 Release checklist (maintainers):

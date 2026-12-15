@@ -126,6 +126,13 @@ jobs:
     env:
       TAG: ${{ github.ref_name }}
       TAURI_CLI_VERSION: "2.13.1"
+      # Spool's OAuth clients, built into spool-storage (STO-03, STO-06). A
+      # desktop client's secret is not confidential (PKCE protects the flow)
+      # but stays out of the repository. Unset: users set their own client_id.
+      SPOOL_GDRIVE_CLIENT_ID: ${{ secrets.SPOOL_GDRIVE_CLIENT_ID }}
+      SPOOL_GDRIVE_CLIENT_SECRET: ${{ secrets.SPOOL_GDRIVE_CLIENT_SECRET }}
+      SPOOL_ONEDRIVE_CLIENT_ID: ${{ secrets.SPOOL_ONEDRIVE_CLIENT_ID }}
+      SPOOL_DROPBOX_CLIENT_ID: ${{ secrets.SPOOL_DROPBOX_CLIENT_ID }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

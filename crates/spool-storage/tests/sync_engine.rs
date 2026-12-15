@@ -416,6 +416,7 @@ async fn s3_public_share_link_uses_configured_public_url() {
             force_path_style: false,
         },
     };
+    let secrets: Arc<dyn spool_storage::SecretStore> = Arc::new(secrets);
     let backend = build_backend(&cfg, &secrets).unwrap();
     let link = backend
         .share_link("Spool/Counter-Strike 2/2026-12/clip.mp4")

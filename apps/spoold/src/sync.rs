@@ -71,7 +71,7 @@ impl SyncWorker {
             }
         };
 
-        let secrets = KeychainSecrets::default();
+        let secrets: Arc<dyn SecretStore> = Arc::new(KeychainSecrets::default());
         let mut backends: Vec<Arc<dyn StorageBackend>> = Vec::new();
         for cfg in &config.storage.backends {
             if !cfg.enabled {

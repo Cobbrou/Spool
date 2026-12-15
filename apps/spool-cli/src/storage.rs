@@ -10,8 +10,8 @@ use spool_platform::OsKeychain;
 use spool_storage::discord::{WEBHOOK_SECRET_KEY, store_webhook};
 use spool_storage::{
     OAuthProvider, PendingAuth, S3Credentials, SecretStore, StorageBackend, StorageError,
-    SyncEngine, SyncQueue, SyncState, WebDavCredentials, build_backend, clip_share_link,
-    delete_credentials, discord, rebuild_from_remote, store_credentials,
+    SyncEngine, SyncQueue, SyncState, WebDavCredentials, build_backend, client_secret_key,
+    clip_share_link, delete_credentials, discord, rebuild_from_remote, store_credentials,
 };
 use tokio::sync::watch;
 
@@ -98,7 +98,7 @@ pub fn sync_run() -> anyhow::Result<()> {
     let queue = Arc::new(open_queue()?);
     queue.recover_interrupted()?;
 
-    let secrets = KeychainSecrets::default();
+    let secrets: Arc<dyn SecretStore> = Arc::new(KeychainSecrets::default());
     let mut backends: Vec<Arc<dyn StorageBackend>> = Vec::new();
     for cfg in &config.storage.backends {
         if !cfg.enabled {
@@ -125,7 +125,7 @@ pub fn sync_run() -> anyhow::Result<()> {
 pub fn sync_rebuild(backend_id: &str) -> anyhow::Result<()> {
     let config = load_config()?;
     let cfg = find_backend(&config, backend_id)?;
-    let secrets = KeychainSecrets::default();
+    let secrets: Arc<dyn SecretStore> = Arc::new(KeychainSecrets::default());
     let backend = build_backend(cfg, &secrets)?;
     let rt = runtime()?;
     let records = rt.block_on(rebuild_from_remote(backend.as_ref()))?;
@@ -171,7 +171,7 @@ pub fn storage_list() -> anyhow::Result<()> {
 pub fn storage_test(backend_id: &str) -> anyhow::Result<()> {
     let config = load_config()?;
     let cfg = find_backend(&config, backend_id)?;
-    let secrets = KeychainSecrets::default();
+    let secrets: Arc<dyn SecretStore> = Arc::new(KeychainSecrets::default());
     let backend = build_backend(cfg, &secrets)?;
     let rt = runtime()?;
     let entries = rt.block_on(backend.list(backend.root()))?;
@@ -230,17 +230,11 @@ pub fn storage_login(backend_id: &str) -> anyhow::Result<()> {
         StorageBackendKind::Dropbox { client_id } => (OAuthProvider::DROPBOX, client_id.as_deref()),
         _ => bail!("backend `{backend_id}` does not use OAuth sign-in"),
     };
-    let client_id = client_id.with_context(|| {
-        format!(
-            "set `client_id` for `{backend_id}` in config.toml before signing in to {}",
-            provider.name
-        )
-    })?;
-
     let secrets = KeychainSecrets::default();
+    let client = provider.client(client_id, backend_id, &secrets)?;
     let rt = runtime()?;
     rt.block_on(async {
-        let pending = PendingAuth::start(provider, client_id).await?;
+        let pending = PendingAuth::start(provider, client).await?;
         println!("Open this URL in your browser to authorize Spool:\n");
         println!("  {}\n", pending.authorize_url);
         println!("Waiting for browser callback...");
@@ -258,7 +252,8 @@ pub fn storage_logout(backend_id: &str) -> anyhow::Result<()> {
 }
 
 pub fn share_clip(clip_id: &str, backend_id: Option<&str>) -> anyhow::Result<()> {
-    let (config, queue, secrets) = (load_config()?, open_queue()?, KeychainSecrets::default());
+    let (config, queue) = (load_config()?, open_queue()?);
+    let secrets: Arc<dyn SecretStore> = Arc::new(KeychainSecrets::default());
     let link = runtime()?.block_on(clip_share_link(
         &config, &queue, &secrets, clip_id, backend_id,
     ))?;
@@ -286,7 +281,8 @@ pub fn discord_forget() -> anyhow::Result<()> {
 /// Posts a clip to the Discord webhook (SHR-03): the file when a webhook
 /// takes it, else its share link (SHR-02) when it is synced.
 pub fn discord_post(clip: &str, message: &str) -> anyhow::Result<()> {
-    let (config, queue, secrets) = (load_config()?, open_queue()?, KeychainSecrets::default());
+    let (config, queue) = (load_config()?, open_queue()?);
+    let secrets: Arc<dyn SecretStore> = Arc::new(KeychainSecrets::default());
     runtime()?.block_on(discord::post_clip(
         &config,
         &queue,
@@ -295,5 +291,15 @@ pub fn discord_post(clip: &str, message: &str) -> anyhow::Result<()> {
         message,
     ))?;
     println!("Posted to Discord");
+    Ok(())
+}
+
+/// Saves the client secret of a backend's own OAuth client (`client_id` in
+/// config.toml) in the OS keychain: Google's desktop clients need it.
+pub fn storage_set_client_secret(backend_id: &str, secret: &str) -> anyhow::Result<()> {
+    let config = load_config()?;
+    find_backend(&config, backend_id)?;
+    KeychainSecrets::default().set(&client_secret_key(backend_id), secret.trim())?;
+    println!("stored the OAuth client secret for `{backend_id}` in the OS keychain");
     Ok(())
 }

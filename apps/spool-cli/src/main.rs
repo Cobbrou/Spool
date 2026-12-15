@@ -64,8 +64,9 @@ Commands:
             Ask GitHub whether a newer Spool is out
   sync status | retry [<clip-id>] | run | rebuild <backend-id>
             Inspect, retry, run or rebuild external storage sync
-  storage list | test <id> | login <id> | logout <id> | set-s3 <id> <key> <secret> | set-webdav <id> <password>
-            Manage external storage backends and OS keychain credentials
+  storage list | test <id> | login <id> | logout <id> | set-s3 <id> <key> <secret> | set-webdav <id> <password> | set-client-secret <id> <secret>
+            Manage external storage backends and OS keychain credentials;
+            set-client-secret is for a backend's own Google client
   share <clip-id> [<backend-id>]
             Generate a shareable link for a synced clip
   discord webhook <url> | --remove
@@ -116,6 +117,9 @@ fn run(args: &[&str]) -> anyhow::Result<()> {
         ["storage", "logout", backend_id] => return storage::storage_logout(backend_id),
         ["storage", "set-s3", backend_id, key, secret] => {
             return storage::storage_set_s3(backend_id, key, secret);
+        }
+        ["storage", "set-client-secret", backend_id, secret] => {
+            return storage::storage_set_client_secret(backend_id, secret);
         }
         ["storage", "set-webdav", backend_id, password] => {
             return storage::storage_set_webdav(backend_id, password);

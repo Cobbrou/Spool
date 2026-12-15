@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use bytes::Bytes;
+use jiff::Timestamp;
 use opendal::{EntryMode, Operator, services};
 use sha2::{Digest, Sha256};
 use spool_core::config::{Config, StorageBackendConfig, StorageBackendKind};
@@ -16,6 +17,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use url::Url;
 
 use crate::StorageError;
+use crate::oauth::{OAuthClient, OAuthProvider, refresh_tokens};
 use crate::queue::{SyncQueue, SyncState};
 use crate::secrets::{
     OAuthTokens, S3Credentials, SecretStore, WebDavCredentials, load_credentials,
@@ -138,15 +140,91 @@ enum ShareStrategy {
     },
 }
 
+/// How an [`OpenDalBackend`] reaches its storage.
+enum Access {
+    /// Credentials that do not expire.
+    Fixed(Operator),
+    /// An OAuth access token, refreshed when it expires.
+    OAuth(Box<OAuthAccess>),
+}
+
+struct OAuthAccess {
+    provider: OAuthProvider,
+    client: OAuthClient,
+    secrets: Arc<dyn SecretStore>,
+    connect: fn(&str) -> opendal::Result<Operator>,
+    current: tokio::sync::Mutex<(OAuthTokens, Operator)>,
+}
+
 /// [`StorageBackend`] backed by an Apache OpenDAL [`Operator`].
 pub struct OpenDalBackend {
     id: String,
     root: String,
-    op: Operator,
+    access: Access,
     share: ShareStrategy,
 }
 
 impl OpenDalBackend {
+    /// The operator to call now: for OAuth, with an access token refreshed
+    /// (and saved in the keychain) when it has expired.
+    async fn op(&self) -> Result<Operator, StorageError> {
+        let oauth = match &self.access {
+            Access::Fixed(op) => return Ok(op.clone()),
+            Access::OAuth(oauth) => oauth,
+        };
+        let mut current = oauth.current.lock().await;
+        if current.0.is_expired(Timestamp::now().as_second()) {
+            let tokens = refresh_tokens(
+                &oauth.provider,
+                &oauth.client,
+                &self.id,
+                &current.0,
+                oauth.secrets.as_ref(),
+            )
+            .await?;
+            let op = (oauth.connect)(&tokens.access_token)
+                .map_err(|e| StorageError::from_opendal(&self.id, None, e))?;
+            *current = (tokens, op);
+        }
+        Ok(current.1.clone())
+    }
+
+    /// A backend signed in to `provider` (tokens saved in the keychain by
+    /// `spool storage login`), reached through `connect(access_token)`.
+    fn oauth(
+        config: &StorageBackendConfig,
+        provider: OAuthProvider,
+        client_id: Option<&str>,
+        secrets: &Arc<dyn SecretStore>,
+        connect: fn(&str) -> opendal::Result<Operator>,
+    ) -> Result<Self, StorageError> {
+        let id = config.id.clone();
+        let tokens: OAuthTokens = load_credentials(secrets.as_ref(), &id)?.ok_or_else(|| {
+            StorageError::MissingCredentials {
+                backend: id.clone(),
+                message: format!(
+                    "{} is not signed in: run `spool storage login {id}`",
+                    provider.name
+                ),
+            }
+        })?;
+        let client = provider.client(client_id, &id, secrets.as_ref())?;
+        let op =
+            connect(&tokens.access_token).map_err(|e| StorageError::from_opendal(&id, None, e))?;
+        Ok(Self {
+            id,
+            root: config.root.clone(),
+            access: Access::OAuth(Box::new(OAuthAccess {
+                provider,
+                client,
+                secrets: Arc::clone(secrets),
+                connect,
+                current: tokio::sync::Mutex::new((tokens, op)),
+            })),
+            share: ShareStrategy::None,
+        })
+    }
+
     /// Creates an in-memory backend (useful for unit and integration tests).
     pub fn memory(id: impl Into<String>, root: impl Into<String>) -> Result<Self, StorageError> {
         let id = id.into();
@@ -155,7 +233,7 @@ impl OpenDalBackend {
         Ok(Self {
             id,
             root: root.into(),
-            op,
+            access: Access::Fixed(op),
             share: ShareStrategy::None,
         })
     }
@@ -176,7 +254,7 @@ impl OpenDalBackend {
         Ok(Self {
             id,
             root: root.into(),
-            op,
+            access: Access::Fixed(op),
             share: ShareStrategy::None,
         })
     }
@@ -184,7 +262,7 @@ impl OpenDalBackend {
     /// Builds a backend from `config` and credentials stored in `secrets`.
     pub fn from_config(
         config: &StorageBackendConfig,
-        secrets: &dyn SecretStore,
+        secrets: &Arc<dyn SecretStore>,
     ) -> Result<Self, StorageError> {
         let id = config.id.clone();
         let root = config.root.clone();
@@ -199,13 +277,14 @@ impl OpenDalBackend {
                 presign_expiry_secs,
                 force_path_style,
             } => {
-                let creds: S3Credentials = load_credentials(secrets, &id)?.ok_or_else(|| {
-                    StorageError::MissingCredentials {
-                        backend: id.clone(),
-                        message: "S3 access key ID and secret access key not found in keychain"
-                            .into(),
-                    }
-                })?;
+                let creds: S3Credentials =
+                    load_credentials(secrets.as_ref(), &id)?.ok_or_else(|| {
+                        StorageError::MissingCredentials {
+                            backend: id.clone(),
+                            message: "S3 access key ID and secret access key not found in keychain"
+                                .into(),
+                        }
+                    })?;
                 let mut builder = services::S3::default()
                     .bucket(bucket)
                     .region(region)
@@ -222,7 +301,7 @@ impl OpenDalBackend {
                 Ok(Self {
                     id,
                     root,
-                    op,
+                    access: Access::Fixed(op),
                     share: ShareStrategy::S3 {
                         public_url: public_url.clone(),
                         presign_expiry: Duration::from_secs(
@@ -236,7 +315,7 @@ impl OpenDalBackend {
                 if let Some(user) = username {
                     builder = builder.username(user);
                 }
-                if let Some(creds) = load_credentials::<WebDavCredentials>(secrets, &id)? {
+                if let Some(creds) = load_credentials::<WebDavCredentials>(secrets.as_ref(), &id)? {
                     builder = builder.password(&creds.password);
                 }
                 let op =
@@ -244,62 +323,31 @@ impl OpenDalBackend {
                 Ok(Self {
                     id,
                     root,
-                    op,
+                    access: Access::Fixed(op),
                     share: ShareStrategy::None,
                 })
             }
-            StorageBackendKind::GDrive { .. } => {
-                let tokens: OAuthTokens = load_credentials(secrets, &id)?.ok_or_else(|| {
-                    StorageError::MissingCredentials {
-                        backend: id.clone(),
-                        message: "Google Drive is not signed in (no OAuth token in keychain)"
-                            .into(),
-                    }
-                })?;
-                let builder = services::Gdrive::default().access_token(&tokens.access_token);
-                let op =
-                    Operator::new(builder).map_err(|e| StorageError::from_opendal(&id, None, e))?;
-                Ok(Self {
-                    id,
-                    root,
-                    op,
-                    share: ShareStrategy::None,
-                })
-            }
-            StorageBackendKind::OneDrive { .. } => {
-                let tokens: OAuthTokens = load_credentials(secrets, &id)?.ok_or_else(|| {
-                    StorageError::MissingCredentials {
-                        backend: id.clone(),
-                        message: "OneDrive is not signed in (no OAuth token in keychain)".into(),
-                    }
-                })?;
-                let builder = services::Onedrive::default().access_token(&tokens.access_token);
-                let op =
-                    Operator::new(builder).map_err(|e| StorageError::from_opendal(&id, None, e))?;
-                Ok(Self {
-                    id,
-                    root,
-                    op,
-                    share: ShareStrategy::None,
-                })
-            }
-            StorageBackendKind::Dropbox { .. } => {
-                let tokens: OAuthTokens = load_credentials(secrets, &id)?.ok_or_else(|| {
-                    StorageError::MissingCredentials {
-                        backend: id.clone(),
-                        message: "Dropbox is not signed in (no OAuth token in keychain)".into(),
-                    }
-                })?;
-                let builder = services::Dropbox::default().access_token(&tokens.access_token);
-                let op =
-                    Operator::new(builder).map_err(|e| StorageError::from_opendal(&id, None, e))?;
-                Ok(Self {
-                    id,
-                    root,
-                    op,
-                    share: ShareStrategy::None,
-                })
-            }
+            StorageBackendKind::GDrive { client_id } => Self::oauth(
+                config,
+                OAuthProvider::GDRIVE,
+                client_id.as_deref(),
+                secrets,
+                |token| Operator::new(services::Gdrive::default().access_token(token)),
+            ),
+            StorageBackendKind::OneDrive { client_id } => Self::oauth(
+                config,
+                OAuthProvider::ONEDRIVE,
+                client_id.as_deref(),
+                secrets,
+                |token| Operator::new(services::Onedrive::default().access_token(token)),
+            ),
+            StorageBackendKind::Dropbox { client_id } => Self::oauth(
+                config,
+                OAuthProvider::DROPBOX,
+                client_id.as_deref(),
+                secrets,
+                |token| Operator::new(services::Dropbox::default().access_token(token)),
+            ),
             StorageBackendKind::Sftp {
                 endpoint,
                 user,
@@ -314,7 +362,7 @@ impl OpenDalBackend {
                 Ok(Self {
                     id,
                     root,
-                    op,
+                    access: Access::Fixed(op),
                     share: ShareStrategy::None,
                 })
             }
@@ -325,7 +373,7 @@ impl OpenDalBackend {
 /// Factory creating a trait object from `config` and `secrets`.
 pub fn build_backend(
     config: &StorageBackendConfig,
-    secrets: &dyn SecretStore,
+    secrets: &Arc<dyn SecretStore>,
 ) -> Result<Arc<dyn StorageBackend>, StorageError> {
     Ok(Arc::new(OpenDalBackend::from_config(config, secrets)?))
 }
@@ -336,7 +384,7 @@ pub fn build_backend(
 pub async fn clip_share_link(
     config: &Config,
     queue: &SyncQueue,
-    secrets: &dyn SecretStore,
+    secrets: &Arc<dyn SecretStore>,
     clip_id: &str,
     backend_id: Option<&str>,
 ) -> Result<Option<Url>, StorageError> {
@@ -396,7 +444,8 @@ impl StorageBackend for OpenDalBackend {
                 source,
             })?;
 
-        let mut writer_builder = self.op.writer_with(remote_path);
+        let op = self.op().await?;
+        let mut writer_builder = op.writer_with(remote_path);
         if let Some(ct) = options.content_type.as_deref() {
             writer_builder = writer_builder.content_type(ct);
         }
@@ -458,7 +507,8 @@ impl StorageBackend for OpenDalBackend {
         remote_path: &str,
         content_type: Option<&str>,
     ) -> Result<RemoteStat, StorageError> {
-        let mut write = self.op.write_with(remote_path, data);
+        let op = self.op().await?;
+        let mut write = op.write_with(remote_path, data);
         if let Some(ct) = content_type {
             write = write.content_type(ct);
         }
@@ -483,7 +533,8 @@ impl StorageBackend for OpenDalBackend {
         }
 
         let data = self
-            .op
+            .op()
+            .await?
             .read(remote_path)
             .await
             .map_err(|e| StorageError::from_opendal(&self.id, Some(remote_path), e))?;
@@ -526,7 +577,8 @@ impl StorageBackend for OpenDalBackend {
 
     async fn read_bytes(&self, remote_path: &str) -> Result<Bytes, StorageError> {
         let data = self
-            .op
+            .op()
+            .await?
             .read(remote_path)
             .await
             .map_err(|e| StorageError::from_opendal(&self.id, Some(remote_path), e))?;
@@ -535,7 +587,8 @@ impl StorageBackend for OpenDalBackend {
 
     async fn stat(&self, remote_path: &str) -> Result<RemoteStat, StorageError> {
         let meta = self
-            .op
+            .op()
+            .await?
             .stat(remote_path)
             .await
             .map_err(|e| StorageError::from_opendal(&self.id, Some(remote_path), e))?;
@@ -547,7 +600,7 @@ impl StorageBackend for OpenDalBackend {
     }
 
     async fn delete(&self, remote_path: &str) -> Result<(), StorageError> {
-        match self.op.delete(remote_path).await {
+        match self.op().await?.delete(remote_path).await {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == opendal::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(StorageError::from_opendal(&self.id, Some(remote_path), e)),
@@ -560,7 +613,13 @@ impl StorageBackend for OpenDalBackend {
         } else {
             format!("{prefix}/")
         };
-        let entries = match self.op.list_with(&normalized).recursive(true).await {
+        let entries = match self
+            .op()
+            .await?
+            .list_with(&normalized)
+            .recursive(true)
+            .await
+        {
             Ok(list) => list,
             Err(e) if e.kind() == opendal::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => {
@@ -600,7 +659,8 @@ impl StorageBackend for OpenDalBackend {
                     return Ok(Some(url));
                 }
                 let presigned = self
-                    .op
+                    .op()
+                    .await?
                     .presign_read(remote_path, *presign_expiry)
                     .await
                     .map_err(|e| StorageError::from_opendal(&self.id, Some(remote_path), e))?;
@@ -645,4 +705,80 @@ pub async fn sha256_file(path: &Path) -> Result<(String, u64), StorageError> {
         size += n as u64;
     }
     Ok((hex::encode(hasher.finalize()), size))
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use super::*;
+    use crate::oauth::client_secret_key;
+    use crate::secrets::{MemorySecretStore, store_credentials};
+
+    /// Answers one token request with a new access token; returns the request.
+    async fn token_endpoint(listener: TcpListener) -> String {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = vec![0; 16 * 1024];
+        let n = socket.read(&mut request).await.unwrap();
+        let body = r#"{"access_token":"fresh","token_type":"Bearer","expires_in":3600}"#;
+        let answer = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        socket.write_all(answer.as_bytes()).await.unwrap();
+        String::from_utf8_lossy(&request[..n]).into_owned()
+    }
+
+    #[tokio::test]
+    async fn refreshes_an_expired_token_with_the_client_secret() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let token_url: &'static str =
+            Box::leak(format!("http://{}/token", listener.local_addr().unwrap()).into_boxed_str());
+        let provider = OAuthProvider {
+            token_url,
+            ..OAuthProvider::GDRIVE
+        };
+        let memory = MemorySecretStore::new();
+        let expired = OAuthTokens {
+            access_token: "stale".into(),
+            refresh_token: Some("keep-me".into()),
+            expires_at_unix: Some(0),
+        };
+        store_credentials(&memory, "gdrive", &expired).unwrap();
+        memory.set(&client_secret_key("gdrive"), "s3cret").unwrap();
+        let secrets: Arc<dyn SecretStore> = Arc::new(memory);
+        let config = StorageBackendConfig {
+            id: "gdrive".into(),
+            name: "Google Drive".into(),
+            enabled: true,
+            root: "Spool".into(),
+            kind: StorageBackendKind::GDrive {
+                client_id: Some("mine".into()),
+            },
+        };
+        let backend = OpenDalBackend::oauth(&config, provider, Some("mine"), &secrets, |token| {
+            Operator::new(services::Gdrive::default().access_token(token))
+        })
+        .unwrap();
+
+        let server = tokio::spawn(token_endpoint(listener));
+        backend.op().await.unwrap();
+        let request = server.await.unwrap();
+        for field in [
+            "grant_type=refresh_token",
+            "refresh_token=keep-me",
+            "client_id=mine",
+            "client_secret=s3cret",
+        ] {
+            assert!(request.contains(field), "{field} missing: {request}");
+        }
+        let saved: OAuthTokens = load_credentials(secrets.as_ref(), "gdrive")
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.access_token, "fresh");
+        assert_eq!(saved.refresh_token.as_deref(), Some("keep-me"));
+        // Valid now: no second refresh (the endpoint answers only once).
+        backend.op().await.unwrap();
+    }
 }

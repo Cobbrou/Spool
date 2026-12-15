@@ -5,6 +5,7 @@
 //! Nothing is sent unless the user asks for that one clip to be posted.
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use reqwest::multipart::{Form, Part};
@@ -132,11 +133,11 @@ pub async fn post(webhook: &Url, message: &str, post: Post<'_>) -> Result<(), St
 pub async fn post_clip(
     config: &Config,
     queue: &SyncQueue,
-    secrets: &dyn SecretStore,
+    secrets: &Arc<dyn SecretStore>,
     clip: &Path,
     message: &str,
 ) -> Result<(), StorageError> {
-    let webhook = load_webhook(secrets)?.ok_or_else(|| {
+    let webhook = load_webhook(secrets.as_ref())?.ok_or_else(|| {
         StorageError::Discord(
             "no webhook yet: set one in Settings or with `spool discord webhook <url>`".into(),
         )
