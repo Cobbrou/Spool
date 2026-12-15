@@ -66,7 +66,7 @@ fn read(reader: &IMFSourceReader, stream: u32) -> windows::core::Result<Vec<[f32
                 Some(&mut sample),
             )?;
             if let Some(sample) = sample {
-                let at = usize::try_from(time * i64::from(SAMPLE_RATE) / 10_000_000).unwrap_or(0);
+                let at = sample_index(time);
                 place(&sample, at, &mut samples)?;
             }
             if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
@@ -102,6 +102,18 @@ fn place(
     Ok(())
 }
 
+/// Converts a Media Foundation timestamp (100 ns ticks) to the nearest 48 kHz
+/// sample index. Truncating integer division loses 1 sample on every 3rd
+/// 1024-sample AAC frame (213,333.33... ticks), causing a 15.625 Hz click.
+fn sample_index(time_100ns: i64) -> usize {
+    if time_100ns <= 0 {
+        return 0;
+    }
+    let ticks = i128::from(time_100ns);
+    let rounded = (ticks * i128::from(SAMPLE_RATE) + 5_000_000) / 10_000_000;
+    usize::try_from(rounded).unwrap_or(0)
+}
+
 /// Media Foundation (and COM) started on this thread for as long as it lives.
 struct Media {
     com: bool,
@@ -109,12 +121,18 @@ struct Media {
 
 impl Media {
     fn start() -> windows::core::Result<Self> {
-        // SAFETY: COM on this thread, released in `drop` if this call took it.
+        // SAFETY: COM on this thread, released on error or in `drop` if this
+        // call took it.
         let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
-        let media = Self { com };
-        // SAFETY: balanced by MFShutdown in `drop`.
-        unsafe { MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET)? };
-        Ok(media)
+        // SAFETY: balanced by MFShutdown in `drop` only after MFStartup succeeds.
+        if let Err(e) = unsafe { MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET) } {
+            if com {
+                // SAFETY: balances the successful CoInitializeEx above.
+                unsafe { CoUninitialize() };
+            }
+            return Err(e);
+        }
+        Ok(Self { com })
     }
 }
 
@@ -128,5 +146,23 @@ impl Drop for Media {
                 CoUninitialize();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sample_index_rounds_aac_frame_timestamps_without_drift() {
+        // 1024 samples at 48 kHz = 213,333.333... 100ns ticks.
+        // Media Foundation reports truncated 100ns timestamps.
+        for frame in 0..1000_i64 {
+            let expected = (frame * 1024) as usize;
+            let truncated_hns = frame * 1024 * 10_000_000 / i64::from(SAMPLE_RATE);
+            assert_eq!(sample_index(truncated_hns), expected, "frame {frame}");
+        }
+        assert_eq!(sample_index(-1000), 0);
+        assert_eq!(sample_index(0), 0);
     }
 }
