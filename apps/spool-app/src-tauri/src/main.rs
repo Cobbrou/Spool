@@ -490,19 +490,7 @@ fn open_release_notes(url: String) -> Result<(), String> {
     if !url.starts_with("https://github.com/Cobbrou/Spool/") {
         return Err("only Spool GitHub URLs may be opened".into());
     }
-    #[cfg(target_os = "windows")]
-    {
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", &url])
-            .spawn()
-            .map_err(|e| e.to_string())?;
-        Ok(())
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = url;
-        Err("opening links works on Windows only so far".into())
-    }
+    open_in_browser(&url)
 }
 
 /// Sends a quick capture command to `spoold` over IPC.
