@@ -5,7 +5,6 @@
 //! never leaves GPU memory. Output: BT.709, limited range (16–235), the
 //! colour space the encoder signals.
 
-use std::collections::HashMap;
 use std::mem::ManuallyDrop;
 
 use thiserror::Error;
@@ -89,9 +88,9 @@ pub struct Nv12Converter {
     /// while cached.
     input: Option<(usize, ID3D11VideoProcessorInputView)>,
     /// Output views, keyed by texture pointer and array slice (same reasoning).
-    // ponytail: grows with every distinct output surface; bounded by the
-    // encoder's pool, which reuses its surfaces after warm-up.
-    outputs: HashMap<(usize, u32), ID3D11VideoProcessorOutputView>,
+    /// Linear scan over a small Vec (encoder surface pools are typically 4–16
+    /// textures) avoids HashMap hashing and COM AddRef/Release per frame.
+    outputs: Vec<((usize, u32), ID3D11VideoProcessorOutputView)>,
 }
 
 impl Nv12Converter {
@@ -140,7 +139,7 @@ impl Nv12Converter {
             vp_enum,
             vp,
             input: None,
-            outputs: HashMap::new(),
+            outputs: Vec::new(),
         })
     }
 
@@ -185,8 +184,8 @@ impl Nv12Converter {
         };
 
         let output_key = (output.as_raw() as usize, slice);
-        let output_view = match self.outputs.get(&output_key) {
-            Some(view) => view.clone(),
+        let output_idx = match self.outputs.iter().position(|(k, _)| *k == output_key) {
+            Some(idx) => idx,
             None => {
                 // Array view: FFmpeg's pool textures may be arrays.
                 let desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
@@ -210,10 +209,11 @@ impl Nv12Converter {
                     )?
                 };
                 let view = view.ok_or_else(windows::core::Error::empty)?;
-                self.outputs.insert(output_key, view.clone());
-                view
+                self.outputs.push((output_key, view));
+                self.outputs.len() - 1
             }
         };
+        let output_view = &self.outputs[output_idx].1;
 
         let mut stream = D3D11_VIDEO_PROCESSOR_STREAM {
             Enable: true.into(),
@@ -224,7 +224,7 @@ impl Nv12Converter {
         let blt = unsafe {
             self.video_context.VideoProcessorBlt(
                 &self.vp,
-                &output_view,
+                output_view,
                 0,
                 std::slice::from_ref(&stream),
             )

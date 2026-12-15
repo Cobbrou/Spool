@@ -8,6 +8,7 @@
 //! it on the [`Timeline`] shared with the video: what [`WasapiSource::read`]
 //! hands out follows on without gap from the origin.
 
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use thiserror::Error;
@@ -400,13 +401,21 @@ impl Drop for WasapiSource {
 /// Now, in 100 ns units of QPC: the clock of WASAPI timestamps and of WGC
 /// frame times.
 pub fn qpc_100ns() -> i64 {
-    let (mut now, mut frequency) = (0, 0);
-    // SAFETY: valid out-pointers; neither call fails since Windows XP.
+    static QPC_FREQ: OnceLock<i64> = OnceLock::new();
+    let frequency = *QPC_FREQ.get_or_init(|| {
+        let mut freq = 0;
+        // SAFETY: valid out-pointer; QueryPerformanceFrequency never fails on Windows XP+.
+        unsafe {
+            let _ = QueryPerformanceFrequency(&mut freq);
+        }
+        freq.max(1)
+    });
+    let mut now = 0;
+    // SAFETY: valid out-pointer; QueryPerformanceCounter never fails on Windows XP+.
     unsafe {
         let _ = QueryPerformanceCounter(&mut now);
-        let _ = QueryPerformanceFrequency(&mut frequency);
     }
-    (i128::from(now) * 10_000_000 / i128::from(frequency.max(1))) as i64
+    (i128::from(now) * 10_000_000 / i128::from(frequency)) as i64
 }
 
 #[cfg(test)]

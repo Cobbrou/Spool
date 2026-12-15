@@ -26,7 +26,8 @@ dbg_macro = "warn"
 todo = "warn"
 
 [profile.release]
-lto = "thin"
+lto = "fat"
+codegen-units = 1
 opt-level = 3
 debug = "line-tables-only" # symbols for crash reports
 strip = "none"             # separate symbols (PDB) published apart
