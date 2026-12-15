@@ -502,10 +502,11 @@ fn control(
         clips_saved_session,
     );
     loop {
+        let game_active = games.as_ref().and_then(Detector::current).is_some();
         let poll_game = (only_while_gaming && pipeline.is_some())
             || active.profile_game.is_some()
             || active.followed_game.is_some()
-            || (base_config.discord.rich_presence && games.is_some());
+            || (base_config.discord.rich_presence && game_active);
         let timeout = loop_timeout(counters && pipeline.is_some(), poll_game, next_counters);
         let command = match timeout {
             Some(wait) => inbox.recv_timeout(wait),
