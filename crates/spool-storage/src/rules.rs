@@ -114,6 +114,8 @@ mod tests {
             audio_tracks: Vec::new(),
             tags: tags.iter().map(|s| (*s).to_owned()).collect(),
             favorite,
+            title: None,
+            notes: None,
             path: None,
             sha256: None,
         }

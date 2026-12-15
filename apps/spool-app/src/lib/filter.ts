@@ -44,7 +44,8 @@ export function filterAndSort(items: Item[], filter: LibraryFilter): Item[] {
     if (needle) {
       const inGame = item.game.name.toLowerCase().includes(needle);
       const inTag = (item.tags ?? []).some((tag) => tag.toLowerCase().includes(needle));
-      if (!inGame && !inTag) return false;
+      const inText = [item.title, item.notes].some((text) => text?.toLowerCase().includes(needle));
+      if (!inGame && !inTag && !inText) return false;
     }
     return true;
   });

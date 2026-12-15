@@ -132,6 +132,8 @@ mod tests {
             }],
             tags: Vec::new(),
             favorite: false,
+            title: None,
+            notes: None,
             path: None,
             sha256: None,
         }

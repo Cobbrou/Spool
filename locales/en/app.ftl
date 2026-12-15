@@ -71,6 +71,10 @@ tags-add = Add
 tags-remove = Remove tag { $tag }
 tags-empty = No tags yet
 tags-error = Cannot update tags: { $error }
+details-title = Details
+details-name = Title
+details-notes = Notes
+details-error = Cannot update the details: { $error }
 favorite-error = Cannot update favorite: { $error }
 
 # Trims (EDT-01): the part of a clip between two marks, saved as a new clip.

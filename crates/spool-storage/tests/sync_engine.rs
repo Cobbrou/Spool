@@ -51,6 +51,8 @@ fn make_clip(
         }],
         tags: vec!["ace".into()],
         favorite: true,
+        title: None,
+        notes: None,
         path: Some(media_path.clone()),
         sha256: None,
     };

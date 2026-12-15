@@ -186,6 +186,25 @@ fn set_tags(path: PathBuf, tags: Vec<String>) -> Result<Item, String> {
     ))
 }
 
+/// Sets the title and notes of `path` in its sidecar and index (LIB-12);
+/// blank text removes them.
+#[tauri::command(async)]
+fn set_details(path: PathBuf, title: String, notes: String) -> Result<Item, String> {
+    let db = paths::library_db().ok_or("cannot find the local application data folder")?;
+    let library = Library::open(&db).map_err(|e| e.to_string())?;
+    let text = |s: String| Some(s.trim().to_owned()).filter(|s| !s.is_empty());
+    let sidecar = library
+        .edit(&path, |s| {
+            s.title = text(title);
+            s.notes = text(notes);
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(item(
+        Clip { path, sidecar },
+        paths::thumbnails_dir().as_deref(),
+    ))
+}
+
 /// Saves the part of `path` from `start_ms` to `end_ms` as a new clip next
 /// to it (EDT-01), and indexes it if spoold has made the index. Its
 /// thumbnail comes with spoold's next pass; its folder is already readable.
@@ -1041,6 +1060,7 @@ fn main() {
             clips,
             toggle_favorite,
             set_tags,
+            set_details,
             trim,
             export,
             delete_clip,

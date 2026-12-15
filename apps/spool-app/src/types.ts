@@ -21,6 +21,8 @@ export type Item = {
   audio_tracks: { label: string; codec?: string }[];
   tags: string[];
   favorite: boolean;
+  title?: string;
+  notes?: string;
 };
 
 export type SortOption = 'newest' | 'oldest' | 'longest' | 'shortest' | 'game';

@@ -50,6 +50,9 @@
   let deleting = $state(false);
   let newTag = $state('');
   let savingTags = $state(false);
+  let title = $state('');
+  let notes = $state('');
+  let savingDetails = $state(false);
   let deleteTimer: ReturnType<typeof setTimeout> | null = null;
 
   const speedOptions = SPEEDS.map((s) => ({ value: s, label: `${s}×` }));
@@ -77,6 +80,8 @@
     mediaError = false;
     confirmDelete = false;
     newTag = '';
+    title = item.title ?? '';
+    notes = item.notes ?? '';
   });
 
   $effect(() => () => {
@@ -151,6 +156,20 @@
       onToast(t('tags-error', { error: String(e) }), 'error');
     } finally {
       savingTags = false;
+    }
+  }
+
+  // Saved when a field loses focus, only if it changed (LIB-12).
+  async function saveDetails() {
+    if (title.trim() === (item.title ?? '') && notes.trim() === (item.notes ?? '')) return;
+    savingDetails = true;
+    try {
+      const updated = await invoke<Item>('set_details', { path: item.path, title, notes });
+      onItemUpdated(updated);
+    } catch (e) {
+      onToast(t('details-error', { error: String(e) }), 'error');
+    } finally {
+      savingDetails = false;
     }
   }
 
@@ -275,7 +294,7 @@
     <div class="header-left">
       <button class="btn btn-ghost" onclick={onBack}><ArrowLeft aria-hidden="true" />{t('player-back')}</button>
       <div class="title-block">
-        <h1 class="clip-title">{item.game.name}</h1>
+        <h1 class="clip-title">{item.title ?? item.game.name}</h1>
         <span class="clip-date mono">{formatDate(item.created_at)}</span>
       </div>
     </div>
@@ -460,6 +479,31 @@
     </div>
 
     <aside class="inspector" aria-label={t('player-details')}>
+      <div class="inspector-section">
+        <h2>{t('details-title')}</h2>
+        <label class="sr-only" for="clip-title">{t('details-name')}</label>
+        <input
+          id="clip-title"
+          class="input details-input"
+          type="text"
+          bind:value={title}
+          placeholder={item.game.name}
+          disabled={savingDetails}
+          onblur={saveDetails}
+          onkeydown={(e) => e.key === 'Enter' && (e.currentTarget as HTMLInputElement).blur()}
+        />
+        <label class="sr-only" for="clip-notes">{t('details-notes')}</label>
+        <textarea
+          id="clip-notes"
+          class="input details-input details-notes"
+          rows="3"
+          bind:value={notes}
+          placeholder={t('details-notes')}
+          disabled={savingDetails}
+          onblur={saveDetails}
+        ></textarea>
+      </div>
+
       <div class="inspector-section">
         <h2>{t('tags-title')}</h2>
         <form class="tag-form" onsubmit={handleAddTag}>
@@ -801,6 +845,17 @@
     text-transform: uppercase;
     letter-spacing: 0.06em;
     color: var(--text-secondary);
+  }
+
+  .details-input {
+    width: 100%;
+    box-sizing: border-box;
+    font: inherit;
+  }
+
+  .details-notes {
+    margin-top: 6px;
+    resize: vertical;
   }
 
   .tag-form {

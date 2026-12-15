@@ -90,6 +90,8 @@ test('filterAndSort filters by kind, favorites, game, tag, and search', () => {
       duration_ms: 15_000,
       created_at: '2026-12-14T17:00:00Z',
       tags: ['funny'],
+      title: 'Wallbang',
+      notes: 'From mid doors',
     }),
   ];
 
@@ -132,6 +134,14 @@ test('filterAndSort filters by kind, favorites, game, tag, and search', () => {
       sort: 'newest',
     }).map((i) => i.id),
   ).toEqual(['2']);
+  // LIB-12: titles and notes are searched too.
+  for (const search of ['WALLBANG', 'mid doors']) {
+    expect(
+      filterAndSort(items, { kind: 'all', favoritesOnly: false, game: null, tag: null, search, sort: 'newest' }).map(
+        (i) => i.id,
+      ),
+    ).toEqual(['3']);
+  }
 });
 
 test('countGames and countTags aggregate case-insensitively', () => {

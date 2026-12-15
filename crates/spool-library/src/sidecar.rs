@@ -38,6 +38,13 @@ pub struct Sidecar {
     pub tags: Vec<String>,
     #[serde(default)]
     pub favorite: bool,
+    /// A title the user gave the clip (LIB-12); `None`: named after its game
+    /// and date.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Free-form notes the user wrote about the clip (LIB-12).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
     /// Absolute path to the media file this sidecar describes (ADR-0022),
     /// allowing `Library::rebuild` to locate clips from appdata sidecars.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -320,6 +327,8 @@ pub(crate) mod tests {
             }],
             tags: Vec::new(),
             favorite: false,
+            title: None,
+            notes: None,
             path: None,
             sha256: None,
         }

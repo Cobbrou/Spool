@@ -111,7 +111,7 @@
 
 <aside class="inspector" aria-label={t('player-details')}>
   <header class="head">
-    <h2 class="title">{item?.game.name ?? t('player-details')}</h2>
+    <h2 class="title">{item?.title ?? item?.game.name ?? t('player-details')}</h2>
     <button
       class="btn btn-ghost btn-icon"
       onclick={onCollapse}

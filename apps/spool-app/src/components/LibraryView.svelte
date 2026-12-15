@@ -226,7 +226,7 @@
                 aria-current={selected}
                 onclick={() => onSelectItem(item)}
                 ondblclick={() => onOpenItem(item)}
-                aria-label={`${item.game.name} · ${formatDate(item.created_at)}`}
+                aria-label={`${item.title ?? item.game.name} · ${formatDate(item.created_at)}`}
               >
                 {#if hovered === item.id && !screenshot}
                   <!-- Hover preview (LIB-03): the clip itself, muted. -->
@@ -291,7 +291,7 @@
                 onclick={() => onSelectItem(item)}
                 ondblclick={() => onOpenItem(item)}
               >
-                <span class="game-name">{item.game.name}</span>
+                <span class="game-name">{item.title ?? item.game.name}</span>
                 <span class="meta-date mono">{formatDate(item.created_at)}</span>
               </button>
               {#if item.tags && item.tags.length > 0}

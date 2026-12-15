@@ -71,6 +71,10 @@ tags-add = Ajouter
 tags-remove = Retirer le tag { $tag }
 tags-empty = Aucun tag
 tags-error = Impossible de modifier les tags : { $error }
+details-title = Détails
+details-name = Titre
+details-notes = Notes
+details-error = Impossible de modifier les détails : { $error }
 favorite-error = Impossible de modifier le favori : { $error }
 
 # Extraits (EDT-01) : la partie d'un clip entre deux repères, enregistrée comme un nouveau clip.

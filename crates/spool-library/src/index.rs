@@ -140,7 +140,9 @@ impl Library {
                 AND (?7 IS NULL OR duration_ms <= ?7)
                 AND (?8 IS NULL OR instr(fold(game), fold(?8)) OR EXISTS (
                     SELECT 1 FROM json_each(sidecar, '$.tags') AS tag
-                    WHERE instr(fold(tag.value), fold(?8))))
+                    WHERE instr(fold(tag.value), fold(?8)))
+                    OR instr(fold(coalesce(json_extract(sidecar, '$.title'), '')), fold(?8))
+                    OR instr(fold(coalesce(json_extract(sidecar, '$.notes'), '')), fold(?8)))
                 AND (?10 IS NULL OR coalesce(json_extract(sidecar, '$.kind'), 'clip') = ?10)
              ORDER BY {order} LIMIT ?9"
         );
@@ -486,6 +488,11 @@ mod tests {
             if id == "C" {
                 sidecar.kind = Kind::Screenshot;
             }
+            // LIB-12: searched like the game and tags.
+            if id == "A" {
+                sidecar.title = Some("Triple kill".into());
+                sidecar.notes = Some("Smoke from the bridge".into());
+            }
             library
                 .add(&dir.join(format!("{id}.mp4")), &sidecar)
                 .unwrap();
@@ -584,6 +591,8 @@ mod tests {
         assert_eq!(ids(search("été")), "C");
         assert_eq!(ids(search("lutc")), "B");
         assert_eq!(ids(search("nothing")), "");
+        assert_eq!(ids(search("TRIPLE")), "A");
+        assert_eq!(ids(search("bridge")), "A");
         let kind = |kind| Query {
             kind: Some(kind),
             ..Query::default()
