@@ -215,9 +215,9 @@ Phases 5, 6 and 7 are independent of each other and can run in parallel or be re
 **Goal**: match and exceed the capture quality of vendor tools. **End of this phase = version 1.0.**
 
 ### Scope
-- [ ] Video: CAP-05 (4K, 120+ fps), CAP-06, CAP-07 (HDR), CAP-13 (aspect-ratio-preserving letterbox/pillarbox scaling), ENC-06 (HEVC), ENC-07 (AV1)
+- [ ] Video: CAP-05 (4K, 120+ fps), CAP-06, CAP-07 (HDR), CAP-13 (aspect-ratio-preserving letterbox/pillarbox scaling), ENC-06 (HEVC), ENC-07 (AV1). Done: CAP-13 (`Nv12Converter` fits each new input texture into the output with black bars, on even coordinates)
 - [ ] Audio: AUD-03 (multi-track), AUD-04 (per application), AUD-05 (push-to-talk), AUD-06
-- [ ] Buffer & reliability: BUF-04, BUF-06 (long disk-backed timeline), BUF-07 (manual markers), BUF-09, BUF-10 (disk-space guard), BUF-11 (pipeline health & latency counters), SHR-09 (resilient clipboard retry)
+- [ ] Buffer & reliability: BUF-04, BUF-06 (long disk-backed timeline), BUF-07 (manual markers), BUF-09, BUF-10 (disk-space guard), BUF-11 (pipeline health & latency counters), SHR-09 (resilient clipboard retry). Done: BUF-10 (`Pipeline::save` checks the clip's size plus 64 MB, `start_recording` 1 GB, against `GetDiskFreeSpaceExW` and fails with an actionable error), SHR-09 (`OpenClipboard` retried 5 × 20 ms)
 - [ ] Library & playback QoL: LIB-10 (deferred compression), LIB-11 (`library.db` corruption recovery & undecodable thumbnail skip cache), LIB-12 (custom clip titles & notes), LIB-13 (multi-select batch actions, date-grouped headers, compact list/table view, per-game disk usage, card context menu, inline tag autocomplete), EDT-12 (interactive trim timeline, frame stepping, loop selection, NLE shuttle keys, volume persistence, Prev/Next & grid keyboard navigation)
 - [ ] UX & CLI: UX-04 (notification overlay), UX-05 (gamepad hotkey), UX-11 (local API), UX-18 (final UI rework: UX-17 still reads as generic), UX-19 (`spool doctor`, `reload`, `library rebuild`/`prune`, `delete`, `--json`, `--stdin`/masked secrets)
 - [ ] Storage: STO-11 (encryption), STO-12 (multiple destinations)
