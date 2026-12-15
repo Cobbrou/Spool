@@ -21,6 +21,7 @@ use spool_audio::process_loopback::{
     ProcessLoopback, ProcessLoopbackMode, find_process_id_by_name,
 };
 use spool_audio::wasapi::{AudioError, Endpoint, Samples, WasapiSource, qpc_100ns};
+use spool_buffer::disk::{DiskBuffer, DiskBufferConfig};
 use spool_buffer::{Packet, ReplayBuffer};
 use spool_capture::{CaptureError, Target, find_window, open, wgc};
 use spool_encode::aac::AacEncoder;
@@ -107,6 +108,8 @@ pub enum PipelineError {
     },
     #[error("the {0} thread stopped unexpectedly")]
     Thread(String),
+    #[error("disk replay buffer failed: {0}")]
+    DiskBuffer(#[from] std::io::Error),
 }
 
 /// One audio track to capture: endpoint type, optional WASAPI device ID,
@@ -132,6 +135,17 @@ impl AudioInput {
             .as_deref()
             .unwrap_or_else(|| self.endpoint.name())
     }
+}
+
+/// Disk-backed rolling replay buffer options (BUF-06).
+#[derive(Clone, Debug)]
+pub struct DiskBufferOptions {
+    /// Directory where per-session rolling segment files are stored.
+    pub dir: PathBuf,
+    /// Maximum total bytes kept on disk across all segments.
+    pub max_bytes: u64,
+    /// Target duration of each rolling segment file.
+    pub segment_duration: Duration,
 }
 
 #[derive(Clone, Debug)]
@@ -160,6 +174,9 @@ pub struct Config {
     pub buffer: Duration,
     /// Memory cap of the video buffer: it wins over `buffer`.
     pub max_buffer_bytes: usize,
+    /// When `Some`, store the replay buffer in rolling segment files on disk
+    /// instead of RAM (BUF-06: 30 min → 2 h rewind).
+    pub disk_buffer: Option<DiskBufferOptions>,
     /// When `true` on monitor capture, neither capture nor encode frames
     /// (GAME-05: excluded application in the foreground).
     pub pause: Option<Arc<AtomicBool>>,
@@ -170,11 +187,19 @@ pub struct Config {
     pub mic_muted: Option<Arc<AtomicBool>>,
 }
 
-/// One track: its encoder's stream parameters and its replay buffer.
+/// Where encode threads push replay-buffer packets (in-RAM or rolling disk).
+#[derive(Clone)]
+enum PacketSink {
+    Ram(Arc<Mutex<ReplayBuffer>>),
+    Disk(Arc<DiskBuffer>),
+}
+
+/// One track: its encoder's stream parameters and its in-RAM replay buffer
+/// (when not using a disk-backed buffer).
 struct Track {
     parameters: AVCodecParameters,
     time_base: AVRational,
-    buffer: Arc<Mutex<ReplayBuffer>>,
+    buffer: Option<Arc<Mutex<ReplayBuffer>>>,
 }
 
 impl Track {
@@ -235,6 +260,8 @@ pub struct Pipeline {
     audio_gaps: Arc<AtomicU64>,
     video: Option<Track>,
     audio: Vec<Track>,
+    /// Shared disk-backed rolling buffer when `Config::disk_buffer` is set (BUF-06).
+    disk_buffer: Option<Arc<DiskBuffer>>,
     threads: Vec<(String, JoinHandle<Result<(), PipelineError>>)>,
     /// Screenshot requests to the `encode-video` thread (LIB-09).
     shots: Sender<ShotReply>,
@@ -276,6 +303,7 @@ impl Pipeline {
             audio_gaps: Arc::new(AtomicU64::new(0)),
             video: None,
             audio: Vec::new(),
+            disk_buffer: None,
             threads: Vec::new(),
             shots,
             tap,
@@ -287,12 +315,44 @@ impl Pipeline {
         };
 
         let ticks = rescale(millis(config.buffer), (1, 1000), (1, fps(&config.video)));
-        let buffer = Arc::new(Mutex::new(ReplayBuffer::new(
-            ticks,
-            config.max_buffer_bytes,
-        )));
+        let disk = if let Some(opts) = &config.disk_buffer {
+            DiskBuffer::cleanup_stale_sessions(&opts.dir);
+            let segment_ticks = rescale(
+                millis(opts.segment_duration),
+                (1, 1000),
+                (1, fps(&config.video)),
+            );
+            let disk = Arc::new(DiskBuffer::open(DiskBufferConfig {
+                dir: opts.dir.clone(),
+                max_ticks: ticks,
+                segment_ticks,
+                max_bytes: opts.max_bytes,
+                audio_tracks: config.audio.len(),
+            })?);
+            info!(
+                "buffer: disk-backed rolling segments in {} (up to {} s, {} MB)",
+                opts.dir.display(),
+                config.buffer.as_secs(),
+                opts.max_bytes >> 20
+            );
+            Some(disk)
+        } else {
+            None
+        };
+        pipeline.disk_buffer = disk.clone();
+
+        let (video_ram, video_sink) = match &disk {
+            Some(d) => (None, PacketSink::Disk(Arc::clone(d))),
+            None => {
+                let buf = Arc::new(Mutex::new(ReplayBuffer::new(
+                    ticks,
+                    config.max_buffer_bytes,
+                )));
+                (Some(Arc::clone(&buf)), PacketSink::Ram(buf))
+            }
+        };
         let opened = pipeline.spawn("encode-video".into(), {
-            let (config, buffer) = (config.clone(), Arc::clone(&buffer));
+            let config = config.clone();
             let stop = Arc::clone(&pipeline.stop);
             let tap = Arc::clone(&pipeline.tap);
             let counters = Counters {
@@ -304,7 +364,7 @@ impl Pipeline {
                 run_video(
                     &config,
                     origin,
-                    &buffer,
+                    &video_sink,
                     &tap,
                     &stop,
                     &counters,
@@ -316,7 +376,7 @@ impl Pipeline {
         pipeline.video = Some(Track {
             parameters: opened.parameters,
             time_base: opened.time_base,
-            buffer,
+            buffer: video_ram,
         });
 
         for (index, input) in config.audio.iter().enumerate() {
@@ -325,14 +385,19 @@ impl Pipeline {
             let process_loopback = input.process_loopback.clone();
             let volume = input.volume;
             let samples = rescale(millis(config.buffer), (1, 1000), (1, 48_000));
-            // ponytail: no byte cap, 160 kb/s is ~1.2 MB a minute.
-            let buffer = Arc::new(Mutex::new(ReplayBuffer::new(samples, usize::MAX)));
+            let (audio_ram, audio_sink) = match &disk {
+                Some(d) => (None, PacketSink::Disk(Arc::clone(d))),
+                None => {
+                    // ponytail: no byte cap, 160 kb/s is ~1.2 MB a minute.
+                    let buf = Arc::new(Mutex::new(ReplayBuffer::new(samples, usize::MAX)));
+                    (Some(Arc::clone(&buf)), PacketSink::Ram(buf))
+                }
+            };
             let name = format!("capture-audio-{}", input.track_label().replace(' ', "-"));
             let stream_index = index + 1;
             let opened = pipeline.spawn(name, {
-                let (stop, buffer, tap, gaps) = (
+                let (stop, tap, gaps) = (
                     Arc::clone(&pipeline.stop),
-                    Arc::clone(&buffer),
                     Arc::clone(&pipeline.tap),
                     Arc::clone(&pipeline.audio_gaps),
                 );
@@ -350,7 +415,7 @@ impl Pipeline {
                         volume,
                         origin,
                         bitrate,
-                        &buffer,
+                        &audio_sink,
                         &tap,
                         stream_index,
                         &stop,
@@ -363,7 +428,7 @@ impl Pipeline {
             pipeline.audio.push(Track {
                 parameters: opened.parameters,
                 time_base: opened.time_base,
-                buffer,
+                buffer: audio_ram,
             });
         }
         Ok(pipeline)
@@ -450,9 +515,64 @@ impl Pipeline {
         path: &Path,
         length: Duration,
     ) -> Result<(Duration, Vec<Duration>), PipelineError> {
+        self.save_range(path, Duration::ZERO, length)
+    }
+
+    /// Saves `length` of every track ending `ago` before the newest buffered
+    /// frame (BUF-06 Steam-style rewind). Works on both RAM and disk-backed
+    /// replay buffers.
+    pub fn save_range(
+        &self,
+        path: &Path,
+        ago: Duration,
+        length: Duration,
+    ) -> Result<(Duration, Vec<Duration>), PipelineError> {
         let video = self.video.as_ref().ok_or(PipelineError::Empty)?;
         let vtb = video.time_base();
-        let packets = lock(&video.buffer).clip(rescale(millis(length), (1, 1000), vtb));
+        let ago_ticks = rescale(millis(ago), (1, 1000), vtb);
+        let length_ticks = rescale(millis(length), (1, 1000), vtb);
+
+        let (packets, audio): (Vec<Packet>, Vec<(Vec<Packet>, i64)>) =
+            if let Some(disk) = &self.disk_buffer {
+                let mut origins = Vec::with_capacity(self.audio.len());
+                let clip = disk.read_range(ago_ticks, length_ticks, |v_start, v_end| {
+                    self.audio
+                        .iter()
+                        .map(|track| {
+                            let tb = track.time_base();
+                            let a_start = rescale(v_start, vtb, tb);
+                            let a_end = rescale(v_end, vtb, tb);
+                            origins.push(a_start);
+                            (a_start, a_end)
+                        })
+                        .collect()
+                })?;
+                let audio = clip.audio.into_iter().zip(origins).collect();
+                (clip.video, audio)
+            } else {
+                let vbuf = video.buffer.as_ref().ok_or(PipelineError::Empty)?;
+                let packets = lock(vbuf).clip_range(ago_ticks, length_ticks);
+                let (Some(first), Some(last)) = (packets.first(), packets.last()) else {
+                    return Err(PipelineError::Empty);
+                };
+                let span = first.pts..last.dts + last.duration;
+                let audio = self
+                    .audio
+                    .iter()
+                    .map(|track| {
+                        let tb = track.time_base();
+                        let span = rescale(span.start, vtb, tb)..rescale(span.end, vtb, tb);
+                        let pkts = track
+                            .buffer
+                            .as_ref()
+                            .map(|b| audio_clip(&lock(b), span.clone()))
+                            .unwrap_or_default();
+                        (pkts, span.start)
+                    })
+                    .collect();
+                (packets, audio)
+            };
+
         let (Some(first), Some(last)) = (packets.first(), packets.last()) else {
             return Err(PipelineError::Empty);
         };
@@ -461,16 +581,6 @@ impl Pipeline {
             &lock(&self.markers),
             rescale(span.start, vtb, HNS)..rescale(span.end, vtb, HNS),
         );
-
-        let audio: Vec<(Vec<Packet>, i64)> = self
-            .audio
-            .iter()
-            .map(|track| {
-                let tb = track.time_base();
-                let span = rescale(span.start, vtb, tb)..rescale(span.end, vtb, tb);
-                (audio_clip(&lock(&track.buffer), span.clone()), span.start)
-            })
-            .collect();
         let bytes = |packets: &[Packet]| packets.iter().map(|p| p.data.len() as u64).sum::<u64>();
         let needed = bytes(&packets) + audio.iter().map(|(p, _)| bytes(p)).sum::<u64>();
         ensure_space(path, needed + CLIP_HEADROOM)?;
@@ -599,12 +709,22 @@ impl Pipeline {
             .collect()
     }
 
-    /// Length and size in bytes of the video in the replay buffer.
+    /// Length and size in bytes of the video in the replay buffer (RAM or disk).
     pub fn video_buffer(&self) -> (Duration, usize) {
         let Some(video) = &self.video else {
             return (Duration::ZERO, 0);
         };
-        let buffer = lock(&video.buffer);
+        if let Some(disk) = &self.disk_buffer {
+            let length = rescale(disk.duration(), video.time_base(), HNS);
+            return (
+                Duration::from_nanos(length.max(0) as u64 * 100),
+                usize::try_from(disk.bytes()).unwrap_or(usize::MAX),
+            );
+        }
+        let Some(buf) = &video.buffer else {
+            return (Duration::ZERO, 0);
+        };
+        let buffer = lock(buf);
         let length = rescale(buffer.duration(), video.time_base(), HNS);
         (
             Duration::from_nanos(length.max(0) as u64 * 100),
@@ -719,7 +839,7 @@ struct Counters {
 fn run_video(
     config: &Config,
     origin: i64,
-    buffer: &Mutex<ReplayBuffer>,
+    buffer: &PacketSink,
     tap: &RecorderTap,
     stop: &AtomicBool,
     counters: &Counters,
@@ -1039,7 +1159,7 @@ fn run_audio(
     volume: f32,
     origin: i64,
     bitrate: i64,
-    buffer: &Mutex<ReplayBuffer>,
+    buffer: &PacketSink,
     tap: &RecorderTap,
     stream_index: usize,
     stop: &AtomicBool,
@@ -1149,14 +1269,19 @@ fn run_audio(
     Ok(())
 }
 
-fn push(
-    buffer: &Mutex<ReplayBuffer>,
-    tap: &RecorderTap,
-    stream_index: usize,
-    p: &EncodedPacket<'_>,
-) {
+fn push(buffer: &PacketSink, tap: &RecorderTap, stream_index: usize, p: &EncodedPacket<'_>) {
     tap.send_encoded(stream_index, p);
-    lock(buffer).push_slice(p.pts, p.dts, p.duration, p.keyframe, p.data);
+    match buffer {
+        PacketSink::Ram(ram) => lock(ram).push_slice(p.pts, p.dts, p.duration, p.keyframe, p.data),
+        PacketSink::Disk(disk) => disk.push_slice(
+            stream_index as u16,
+            p.pts,
+            p.dts,
+            p.duration,
+            p.keyframe,
+            p.data,
+        ),
+    }
 }
 
 /// The `record-mux` thread: waits for the first video keyframe to anchor
@@ -1519,6 +1644,7 @@ mod tests {
             audio_bitrate: 160_000,
             buffer: Duration::from_secs(10),
             max_buffer_bytes: 64 << 20,
+            disk_buffer: None,
             pause: None,
             auto_pause: None,
             mic_muted: None,

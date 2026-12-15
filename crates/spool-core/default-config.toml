@@ -31,14 +31,24 @@ gamepad_mic_mute = ""
 gamepad_mark = ""
 
 [buffer]
-# Seconds kept in memory, and saved by save_clip: 15 to 600.
+# Storage mode: "ram" (in-memory ring buffer, 15 to 600 s, BUF-01) or "disk"
+# (rolling segment files on disk, 15 to 7200 s / 2 hours, BUF-06).
+mode = "ram"
+# Seconds kept in the replay buffer, and saved by save_clip: 15 to 600 in RAM,
+# or 15 to 7200 (2 hours) when mode = "disk".
 length_secs = 30
 # Extra seconds to keep recording after pressing save_clip (BUF-04: "before +
 # after", 0 to 60). 0 saves immediately.
 after_secs = 0
-# Memory cap of the video buffer, in MB; it wins over length_secs.
+# Memory cap of the in-RAM video buffer, in MB; it wins over length_secs.
 # 30 s of 1080p60 at 20 Mb/s take about 75 MB.
 max_memory_mb = 512
+# Disk space cap of the rolling disk buffer (mode = "disk"), in MB (min 256).
+max_disk_mb = 4096
+# Length of each rolling segment file when mode = "disk", in seconds (5 to 120).
+segment_secs = 30
+# Custom folder for rolling disk buffer segments; unset uses Spool's local cache.
+# disk_dir = 'D:\SpoolBuffer'
 # Only run capture and encoding while a known game is running (no GPU or
 # audio work on the desktop).
 only_while_gaming = false

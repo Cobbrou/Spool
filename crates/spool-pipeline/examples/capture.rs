@@ -37,6 +37,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         audio_bitrate: 160_000,
         buffer: Duration::from_secs(30),
         max_buffer_bytes: 512 << 20,
+        disk_buffer: None,
         pause: None,
         auto_pause: None,
         mic_muted: None,

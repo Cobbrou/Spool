@@ -28,7 +28,7 @@ use spool_library::{
 };
 use spool_pipeline::{
     AudioInput, AudioProcessLoopback, AudioProcessLoopbackMode, AudioSource, CaptureBackend,
-    ColorPipeline, Pipeline, PipelineError, RateControl, VideoSettings,
+    ColorPipeline, DiskBufferOptions, Pipeline, PipelineError, RateControl, VideoSettings,
 };
 use spool_platform::{
     Action, AutoPausePolicy, AutoPauseReason, CaptureMode, DiscordPresence, HotkeyBindings,
@@ -163,6 +163,7 @@ pub fn run(config: Config, path: PathBuf) -> anyhow::Result<()> {
                 let request = Request::SaveClip {
                     duration_secs,
                     after_secs: None,
+                    ago_secs: None,
                 };
                 let _ = tray.send(Command::Request(request, None));
             }
@@ -499,6 +500,19 @@ fn pipeline_config(
             u64::from(config.buffer.length_secs) + u64::from(config.buffer.after_secs),
         ),
         max_buffer_bytes: (config.buffer.max_memory_mb as usize).saturating_mul(1 << 20),
+        disk_buffer: (config.buffer.mode == config::BufferMode::Disk).then(|| {
+            let dir = config
+                .buffer
+                .disk_dir
+                .clone()
+                .or_else(paths::buffer_dir)
+                .unwrap_or_else(|| std::env::temp_dir().join("spool-buffer"));
+            DiskBufferOptions {
+                dir,
+                max_bytes: u64::from(config.buffer.max_disk_mb).saturating_mul(1 << 20),
+                segment_duration: Duration::from_secs(u64::from(config.buffer.segment_secs)),
+            }
+        }),
         pause,
         auto_pause: Some(Arc::clone(&AUTO_PAUSED)),
         mic_muted: Some(Arc::clone(&MIC_MUTED)),
@@ -700,6 +714,7 @@ fn control(
                     &active,
                     &base_config,
                     pending.game,
+                    Duration::ZERO,
                     total,
                     library.as_ref(),
                     sync.as_ref(),
@@ -929,12 +944,18 @@ fn control(
             Request::SaveClip {
                 duration_secs,
                 after_secs,
+                ago_secs,
             } => {
                 // BUF-03: past the buffer's length, the whole buffer.
                 let secs = duration_secs.map_or(buffer_secs, |secs| secs.clamp(1, buffer_secs));
-                let after = after_secs
-                    .unwrap_or(active.config.buffer.after_secs)
-                    .min(60);
+                let ago = ago_secs.unwrap_or(0).min(buffer_secs);
+                let after = if ago > 0 {
+                    0
+                } else {
+                    after_secs
+                        .unwrap_or(active.config.buffer.after_secs)
+                        .min(60)
+                };
                 let game = playing(games.as_ref(), &active.pipeline);
                 if after > 0 && pipeline.is_some() {
                     info!(
@@ -956,6 +977,7 @@ fn control(
                     &active,
                     &base_config,
                     game,
+                    Duration::from_secs(ago.into()),
                     Duration::from_secs(secs.into()),
                     library.as_ref(),
                     sync.as_ref(),
@@ -1211,6 +1233,7 @@ fn control(
             &active,
             &base_config,
             pending.game,
+            Duration::ZERO,
             total,
             library.as_ref(),
             sync.as_ref(),
@@ -1290,6 +1313,7 @@ fn execute_save_clip(
     active: &Active,
     base_config: &Config,
     game: Game,
+    ago: Duration,
     length: Duration,
     library: Option<&Library>,
     sync: Option<&SyncWorker>,
@@ -1301,7 +1325,7 @@ fn execute_save_clip(
     recording: &Option<ActiveRecording>,
 ) -> Response {
     let result = match pipeline {
-        Some(pipeline) => save(pipeline, &active.folder, &game, length),
+        Some(pipeline) => save(pipeline, &active.folder, &game, ago, length),
         None => Err(anyhow!("no game is running")),
     };
     match result {
@@ -1632,11 +1656,12 @@ fn save(
     pipeline: &Pipeline,
     folder: &Path,
     game: &Game,
+    ago: Duration,
     length: Duration,
 ) -> anyhow::Result<(PathBuf, Timestamp, Duration, Vec<Duration>)> {
     let now = ZonedDateTime::now();
     let path = new_file(folder, game, &now, "mp4")?;
-    let (length, markers) = pipeline.save(&path, length)?;
+    let (length, markers) = pipeline.save_range(&path, ago, length)?;
     Ok((path, now.timestamp(), length, markers))
 }
 

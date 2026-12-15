@@ -507,3 +507,13 @@ field-video-codec-hint = Bascule automatiquement sur H.264 matériel si le GPU n
 field-video-hdr = Capture HDR (10 bits PQ)
 field-video-hdr-hint = Capture en 10 bits BT.2020 PQ lorsque l’écran est en mode HDR (bascule H.264 vers HEVC). Reste en SDR sur un écran SDR.
 export-hdr-tonemap-hint = Clip HDR : converti automatiquement en SDR (BT.709) par tone-mapping à l’export pour une lecture universelle.
+
+# Buffer long sur disque (BUF-06)
+field-buffer-mode = Stockage du buffer
+field-buffer-mode-ram = RAM (15 s – 10 min)
+field-buffer-mode-disk = Disque en segments glissants (jusqu’à 2 h)
+field-buffer-mode-hint = Le mode disque conserve jusqu’à 2 heures en segments glissants sans saturer la RAM et permet de rembobiner via `spool clip --ago`.
+field-buffer-max-disk = Espace disque max du buffer (Mo)
+field-buffer-segment-secs = Durée d’un segment (s)
+field-buffer-disk-dir = Dossier du buffer (optionnel)
+field-buffer-disk-dir-placeholder = Dossier cache Spool par défaut

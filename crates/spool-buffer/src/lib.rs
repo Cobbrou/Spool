@@ -10,6 +10,8 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+pub mod disk;
+
 /// One encoded packet.
 #[derive(Clone, Debug)]
 pub struct Packet {
@@ -199,6 +201,34 @@ impl ReplayBuffer {
         self.since(self.end().saturating_sub(ticks))
     }
 
+    /// Packets covering `length_ticks` ending `ago_ticks` before the newest
+    /// packet (BUF-06 rewind), starting on the latest keyframe at or before
+    /// the range start.
+    pub fn clip_range(&self, ago_ticks: i64, length_ticks: i64) -> Vec<Packet> {
+        if ago_ticks <= 0 {
+            return self.clip(length_ticks);
+        }
+        let end = self.end().saturating_sub(ago_ticks);
+        let start = end.saturating_sub(length_ticks.max(0));
+        let after = self
+            .keyframes
+            .partition_point(|&i| self.slot(i).dts <= start);
+        let Some(&first) = self.keyframes.get(after.saturating_sub(1)) else {
+            return Vec::new();
+        };
+        self.packets
+            .range(self.offset(first)..)
+            .take_while(|s| s.dts < end)
+            .map(|s| Packet {
+                pts: s.pts,
+                dts: s.dts,
+                duration: s.duration,
+                keyframe: s.keyframe,
+                data: self.arena.read_arc(s.byte_pos, s.len),
+            })
+            .collect()
+    }
+
     /// Packets from the latest keyframe at or before `dts` (or from the
     /// oldest one if the buffer starts later), to align a track on another.
     pub fn since(&self, dts: i64) -> Vec<Packet> {
@@ -362,5 +392,16 @@ mod tests {
         buffer.push(packet(1, true));
         buffer.push(packet(2, false));
         assert_eq!(buffer.clip(GOP).len(), 2);
+    }
+
+    #[test]
+    fn clip_range_rewinds_and_aligns_to_keyframe() {
+        let mut buffer = ReplayBuffer::new(10 * GOP, usize::MAX);
+        fill(&mut buffer, 10 * GOP, 10);
+        // End is 600. 2*GOP (120) ending 3*GOP (180) ago -> [300..420).
+        let clip = buffer.clip_range(3 * GOP, 2 * GOP);
+        assert_eq!(clip.first().map(|p| p.dts), Some(5 * GOP));
+        assert_eq!(clip.last().map(|p| p.dts), Some(7 * GOP - 1));
+        assert!(clip[0].keyframe);
     }
 }

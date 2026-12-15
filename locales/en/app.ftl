@@ -507,3 +507,13 @@ field-video-codec-hint = Falls back to hardware H.264 if your GPU does not suppo
 field-video-hdr = HDR capture (10-bit PQ)
 field-video-hdr-hint = Captures 10-bit BT.2020 PQ when your display is in HDR mode (upgrades H.264 to HEVC). Falls back to SDR on SDR displays.
 export-hdr-tonemap-hint = HDR clip: automatically tone-mapped to SDR (BT.709) on export for universal playback.
+
+# Long disk-backed replay buffer (BUF-06)
+field-buffer-mode = Buffer storage
+field-buffer-mode-ram = RAM (15 s – 10 min)
+field-buffer-mode-disk = Disk rolling segments (up to 2 h)
+field-buffer-mode-hint = Disk mode keeps up to 2 hours of rolling segments on disk with zero RAM growth and supports rewinding via `spool clip --ago`.
+field-buffer-max-disk = Max buffer disk space (MB)
+field-buffer-segment-secs = Segment duration (s)
+field-buffer-disk-dir = Buffer folder (optional)
+field-buffer-disk-dir-placeholder = Default Spool cache folder

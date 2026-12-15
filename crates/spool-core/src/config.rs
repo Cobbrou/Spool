@@ -14,8 +14,17 @@ use thiserror::Error;
 /// The documented default configuration, written on first run.
 pub const TEMPLATE: &str = include_str!("../default-config.toml");
 
-/// Length of the replay buffer, in seconds (BUF-01).
+/// Length of the in-RAM replay buffer, in seconds (BUF-01).
 const BUFFER_LENGTH: RangeInclusive<u32> = 15..=600;
+
+/// Length of the disk-backed replay buffer, in seconds (BUF-06: up to 2 hours).
+const BUFFER_LENGTH_DISK: RangeInclusive<u32> = 15..=7200;
+
+/// Duration of each rolling disk segment, in seconds (BUF-06).
+const BUFFER_SEGMENT_SECS: RangeInclusive<u32> = 5..=120;
+
+/// Minimum disk quota for the disk-backed replay buffer, in MB (BUF-06).
+const BUFFER_MIN_DISK_MB: u32 = 256;
 
 /// Extra seconds kept after pressing Save Clip (BUF-04: "before + after").
 const BUFFER_AFTER: RangeInclusive<u32> = 0..=60;
@@ -34,12 +43,21 @@ pub enum ConfigError {
         path: PathBuf,
         source: Box<toml::de::Error>,
     },
+    #[error("{path}: buffer.length_secs is {value}, it must be between {min} and {max}")]
+    BufferLength {
+        path: PathBuf,
+        value: u32,
+        min: u32,
+        max: u32,
+    },
     #[error(
-        "{path}: buffer.length_secs is {value}, it must be between {} and {}",
-        BUFFER_LENGTH.start(),
-        BUFFER_LENGTH.end()
+        "{path}: buffer.segment_secs is {value}, it must be between {} and {}",
+        BUFFER_SEGMENT_SECS.start(),
+        BUFFER_SEGMENT_SECS.end()
     )]
-    BufferLength { path: PathBuf, value: u32 },
+    BufferSegmentSecs { path: PathBuf, value: u32 },
+    #[error("{path}: buffer.max_disk_mb is {value}, it must be at least {BUFFER_MIN_DISK_MB}")]
+    BufferMaxDiskMb { path: PathBuf, value: u32 },
     #[error(
         "{path}: buffer.after_secs is {value}, it must be between {} and {}",
         BUFFER_AFTER.start(),
@@ -153,14 +171,32 @@ pub struct ShortClip {
     pub secs: u32,
 }
 
+/// Where replay buffer packets are stored (BUF-01 RAM vs BUF-06 rolling disk).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BufferMode {
+    #[default]
+    Ram,
+    Disk,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Buffer {
+    /// Storage mode: `"ram"` (15–600 s) or `"disk"` (rolling segments, 15–7200 s, BUF-06).
+    pub mode: BufferMode,
     pub length_secs: u32,
     /// Extra seconds to keep recording after pressing Save Clip (BUF-04:
     /// "before + after", `0..=60`; `0` saves immediately).
     pub after_secs: u32,
     pub max_memory_mb: u32,
+    /// Disk space cap of the rolling disk buffer, in MB (BUF-06, min 256).
+    pub max_disk_mb: u32,
+    /// Rolling segment duration for `mode = "disk"`, in seconds (`5..=120`, BUF-06).
+    pub segment_secs: u32,
+    /// Custom folder for rolling disk segments (BUF-06); `None` uses
+    /// [`crate::paths::buffer_dir`].
+    pub disk_dir: Option<PathBuf>,
     /// Only run the capture and encoding pipeline while a game is detected
     /// (BUF-08).
     pub only_while_gaming: bool,
@@ -242,6 +278,7 @@ pub struct GameProfile {
     pub rate_control: Option<RateControl>,
     pub bitrate_kbps: Option<u32>,
     pub qp: Option<u8>,
+    pub buffer_mode: Option<BufferMode>,
     pub buffer_length_secs: Option<u32>,
     pub buffer_after_secs: Option<u32>,
     pub audio_system: Option<bool>,
@@ -732,9 +769,13 @@ impl Default for Hotkeys {
 impl Default for Buffer {
     fn default() -> Self {
         Self {
+            mode: BufferMode::Ram,
             length_secs: 30,
             after_secs: 0,
             max_memory_mb: 512,
+            max_disk_mb: 4096,
+            segment_secs: 30,
+            disk_dir: None,
             only_while_gaming: false,
             pause_on_lock: true,
             pause_when_minimized: false,
@@ -858,6 +899,9 @@ impl Config {
             if let Some(qp) = profile.qp {
                 config.video.qp = qp;
             }
+            if let Some(mode) = profile.buffer_mode {
+                config.buffer.mode = mode;
+            }
             if let Some(length_secs) = profile.buffer_length_secs {
                 config.buffer.length_secs = length_secs;
             }
@@ -968,10 +1012,28 @@ impl Config {
 
     fn validate(&self, path: &Path) -> Result<(), ConfigError> {
         let length = self.buffer.length_secs;
-        if !BUFFER_LENGTH.contains(&length) {
+        let range = match self.buffer.mode {
+            BufferMode::Ram => BUFFER_LENGTH,
+            BufferMode::Disk => BUFFER_LENGTH_DISK,
+        };
+        if !range.contains(&length) {
             return Err(ConfigError::BufferLength {
                 path: path.to_owned(),
                 value: length,
+                min: *range.start(),
+                max: *range.end(),
+            });
+        }
+        if !BUFFER_SEGMENT_SECS.contains(&self.buffer.segment_secs) {
+            return Err(ConfigError::BufferSegmentSecs {
+                path: path.to_owned(),
+                value: self.buffer.segment_secs,
+            });
+        }
+        if self.buffer.max_disk_mb < BUFFER_MIN_DISK_MB {
+            return Err(ConfigError::BufferMaxDiskMb {
+                path: path.to_owned(),
+                value: self.buffer.max_disk_mb,
             });
         }
         if !BUFFER_AFTER.contains(&self.buffer.after_secs) {
@@ -1023,13 +1085,20 @@ impl Config {
         check_volume("audio.microphone_volume", self.audio.microphone_volume)?;
         check_volume("audio.voice_volume", self.audio.voice_volume)?;
         for profile in self.games.profiles.values() {
-            if let Some(length) = profile.buffer_length_secs
-                && !BUFFER_LENGTH.contains(&length)
-            {
-                return Err(ConfigError::BufferLength {
-                    path: path.to_owned(),
-                    value: length,
-                });
+            if let Some(length) = profile.buffer_length_secs {
+                let mode = profile.buffer_mode.unwrap_or(self.buffer.mode);
+                let range = match mode {
+                    BufferMode::Ram => BUFFER_LENGTH,
+                    BufferMode::Disk => BUFFER_LENGTH_DISK,
+                };
+                if !range.contains(&length) {
+                    return Err(ConfigError::BufferLength {
+                        path: path.to_owned(),
+                        value: length,
+                        min: *range.start(),
+                        max: *range.end(),
+                    });
+                }
             }
             if let Some(after) = profile.buffer_after_secs
                 && !BUFFER_AFTER.contains(&after)
@@ -1708,5 +1777,55 @@ type = "gdrive"
         assert!(!base.video.hdr);
         let hdr = parse("[video]\nhdr = true").unwrap();
         assert!(hdr.video.hdr);
+    }
+
+    #[test]
+    fn disk_buffer_mode_allows_long_durations_and_validates_limits() {
+        let base = Config::default();
+        assert_eq!(base.buffer.mode, BufferMode::Ram);
+        // 3600 s is rejected in RAM mode (> 600 s).
+        assert!(matches!(
+            parse("[buffer]\nlength_secs = 3600"),
+            Err(ConfigError::BufferLength {
+                value: 3600,
+                max: 600,
+                ..
+            })
+        ));
+        // Accepted up to 7200 s (2 h) in Disk mode (BUF-06).
+        let disk = parse(
+            "[buffer]\nmode = \"disk\"\nlength_secs = 7200\nmax_disk_mb = 8192\nsegment_secs = 30",
+        )
+        .unwrap();
+        assert_eq!(disk.buffer.mode, BufferMode::Disk);
+        assert_eq!(disk.buffer.length_secs, 7200);
+        assert_eq!(disk.buffer.max_disk_mb, 8192);
+        // Rejected above 7200 s even in Disk mode.
+        assert!(matches!(
+            parse("[buffer]\nmode = \"disk\"\nlength_secs = 7201"),
+            Err(ConfigError::BufferLength {
+                value: 7201,
+                max: 7200,
+                ..
+            })
+        ));
+        assert!(matches!(
+            parse("[buffer]\nsegment_secs = 2"),
+            Err(ConfigError::BufferSegmentSecs { value: 2, .. })
+        ));
+        assert!(matches!(
+            parse("[buffer]\nmax_disk_mb = 64"),
+            Err(ConfigError::BufferMaxDiskMb { value: 64, .. })
+        ));
+        // Per-game profile can opt into disk mode with a 1-hour buffer.
+        let profile = parse(
+            "[games.profiles.\"Elden Ring\"]\n\
+             buffer_mode = \"disk\"\n\
+             buffer_length_secs = 3600",
+        )
+        .unwrap();
+        let eff = profile.for_game("Elden Ring", "eldenring.exe");
+        assert_eq!(eff.buffer.mode, BufferMode::Disk);
+        assert_eq!(eff.buffer.length_secs, 3600);
     }
 }

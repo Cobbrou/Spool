@@ -224,6 +224,11 @@
   const codecOptions = $derived(
     (['h264', 'hevc', 'av1'] as const).map((v) => ({ value: v, label: t(`field-codec-${v}`) })),
   );
+
+  const bufferModeOptions = $derived([
+    { value: 'ram' as const, label: t('field-buffer-mode-ram') },
+    { value: 'disk' as const, label: t('field-buffer-mode-disk') },
+  ]);
   const backendOptions = $derived(
     (['auto', 'wgc', 'dxgi'] as const).map((v) => ({ value: v, label: t(`field-backend-${v}`) })),
   );
@@ -367,9 +372,15 @@
       if (!Number.isFinite(payload.video.bitrate_kbps) || payload.video.bitrate_kbps < 100) {
         payload.video.bitrate_kbps = configState?.config.video.bitrate_kbps ?? 15000;
       }
-      // Normalize empty optional folder string to null.
+      // Normalize empty optional folder strings to null.
       if (payload.storage.folder !== null && payload.storage.folder.trim() === '') {
         payload.storage.folder = null;
+      }
+      if (payload.buffer.disk_dir !== null && payload.buffer.disk_dir.trim() === '') {
+        payload.buffer.disk_dir = null;
+      }
+      if (payload.buffer.mode === 'ram' && payload.buffer.length_secs > 600) {
+        payload.buffer.length_secs = 600;
       }
       if (payload.discord.application_id !== null) {
         const trimmed = payload.discord.application_id.trim();
@@ -751,29 +762,87 @@
       {:else if tab === 'audio'}
         <div class="field-group">
           <div class="field-row">
+            <label for="buf-mode">{t('field-buffer-mode')}</label>
+            <Dropdown
+              id="buf-mode"
+              value={draft.buffer.mode}
+              options={bufferModeOptions}
+              onchange={(mode) => {
+                if (!draft) return;
+                draft.buffer.mode = mode;
+                if (mode === 'ram' && draft.buffer.length_secs > 600) {
+                  draft.buffer.length_secs = 600;
+                }
+              }}
+            />
+          </div>
+          <p class="hint">{t('field-buffer-mode-hint')}</p>
+
+          <div class="field-row">
             <label for="buf-len">{t('field-buffer-length')}</label>
             <input
               id="buf-len"
               class="input num-input"
               type="number"
               min="15"
-              max="600"
+              max={draft.buffer.mode === 'disk' ? 7200 : 600}
               bind:value={draft.buffer.length_secs}
             />
           </div>
 
-          <div class="field-row">
-            <label for="buf-ram">{t('field-buffer-memory')}</label>
-            <input
-              id="buf-ram"
-              class="input num-input"
-              type="number"
-              min="64"
-              max="8192"
-              step="64"
-              bind:value={draft.buffer.max_memory_mb}
-            />
-          </div>
+          {#if draft.buffer.mode === 'disk'}
+            <div class="field-row">
+              <label for="buf-disk-mb">{t('field-buffer-max-disk')}</label>
+              <input
+                id="buf-disk-mb"
+                class="input num-input"
+                type="number"
+                min="256"
+                max="65536"
+                step="256"
+                bind:value={draft.buffer.max_disk_mb}
+              />
+            </div>
+
+            <div class="field-row">
+              <label for="buf-seg-secs">{t('field-buffer-segment-secs')}</label>
+              <input
+                id="buf-seg-secs"
+                class="input num-input"
+                type="number"
+                min="5"
+                max="120"
+                bind:value={draft.buffer.segment_secs}
+              />
+            </div>
+
+            <div class="field-row">
+              <label for="buf-disk-dir">{t('field-buffer-disk-dir')}</label>
+              <input
+                id="buf-disk-dir"
+                class="input"
+                type="text"
+                placeholder={t('field-buffer-disk-dir-placeholder')}
+                value={draft.buffer.disk_dir ?? ''}
+                oninput={(e) => {
+                  if (draft) draft.buffer.disk_dir = e.currentTarget.value || null;
+                }}
+              />
+            </div>
+          {:else}
+            <div class="field-row">
+              <label for="buf-ram">{t('field-buffer-memory')}</label>
+              <input
+                id="buf-ram"
+                class="input num-input"
+                type="number"
+                min="64"
+                max="8192"
+                step="64"
+                bind:value={draft.buffer.max_memory_mb}
+              />
+            </div>
+          {/if}
 
           <div class="field-row">
             <label for="buf-after">{t('field-buffer-after')}</label>

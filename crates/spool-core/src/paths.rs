@@ -60,6 +60,12 @@ pub fn games_cache_dir() -> Option<PathBuf> {
     cache_root().map(|c| c.join("games"))
 }
 
+/// `%LOCALAPPDATA%\Spool\cache\buffer`, `~/.cache/spool/buffer`:
+/// rolling segment files for the disk-backed replay buffer (BUF-06).
+pub fn buffer_dir() -> Option<PathBuf> {
+    cache_root().map(|c| c.join("buffer"))
+}
+
 /// `%LOCALAPPDATA%\Spool\crashes`, `~/.local/state/spool/crashes`:
 /// local crash reports and minidumps kept on disk until the user shares them
 /// (PRV-05).

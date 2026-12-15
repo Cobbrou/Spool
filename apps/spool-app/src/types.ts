@@ -163,9 +163,13 @@ export type Config = {
     gamepad_mark: string;
   };
   buffer: {
+    mode: 'ram' | 'disk';
     length_secs: number;
     after_secs: number;
     max_memory_mb: number;
+    max_disk_mb: number;
+    segment_secs: number;
+    disk_dir: string | null;
     only_while_gaming: boolean;
     pause_on_lock: boolean;
     pause_when_minimized: boolean;

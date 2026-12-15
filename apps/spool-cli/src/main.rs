@@ -29,8 +29,9 @@ A secret left off the command line is read from a hidden prompt, or from
 standard input when it is piped, and stays out of the shell's history.
 
 Commands:
-  clip [<seconds>]
-            Save the replay buffer as a clip, or only its last seconds
+  clip [<seconds>] [--after <seconds>] [--ago <seconds>]
+            Save the replay buffer as a clip, optionally continuing for
+            --after seconds (0–60) or rewinding --ago seconds into the buffer
   screenshot
             Save what the capture shows as a PNG
   record start | stop
@@ -201,44 +202,52 @@ fn run(args: &[&str]) -> anyhow::Result<()> {
         ["trim", clip, start, end] => return trim(clip, start, end),
         ["export", clip] => return export(clip, "discord"),
         ["export", clip, size] => return export(clip, size),
-        ["clip"] => Request::SaveClip {
-            duration_secs: None,
-            after_secs: None,
-        },
-        ["clip", "--after", after] => Request::SaveClip {
-            duration_secs: None,
-            after_secs: Some(
-                after
-                    .parse()
-                    .ok()
-                    .filter(|&s| s <= 60)
-                    .context("`--after` takes a whole number of seconds from 0 to 60")?,
-            ),
-        },
-        ["clip", secs] => Request::SaveClip {
-            duration_secs: Some(
-                secs.parse()
-                    .ok()
-                    .filter(|&secs| secs > 0)
-                    .context("`clip` takes a whole number of seconds, from 1")?,
-            ),
-            after_secs: None,
-        },
-        ["clip", secs, "--after", after] => Request::SaveClip {
-            duration_secs: Some(
-                secs.parse()
-                    .ok()
-                    .filter(|&secs| secs > 0)
-                    .context("`clip` takes a whole number of seconds, from 1")?,
-            ),
-            after_secs: Some(
-                after
-                    .parse()
-                    .ok()
-                    .filter(|&s| s <= 60)
-                    .context("`--after` takes a whole number of seconds from 0 to 60")?,
-            ),
-        },
+        ["clip", rest @ ..] => {
+            let mut duration_secs: Option<u32> = None;
+            let mut after_secs: Option<u32> = None;
+            let mut ago_secs: Option<u32> = None;
+            let mut idx = 0;
+            while idx < rest.len() {
+                match rest[idx] {
+                    "--after" => {
+                        let val = rest
+                            .get(idx + 1)
+                            .context("`--after` requires a number of seconds (0 to 60)")?;
+                        after_secs =
+                            Some(val.parse().ok().filter(|&s| s <= 60).context(
+                                "`--after` takes a whole number of seconds from 0 to 60",
+                            )?);
+                        idx += 2;
+                    }
+                    "--ago" => {
+                        let val = rest
+                            .get(idx + 1)
+                            .context("`--ago` requires a number of seconds to rewind")?;
+                        ago_secs = Some(
+                            val.parse()
+                                .ok()
+                                .context("`--ago` takes a whole number of seconds")?,
+                        );
+                        idx += 2;
+                    }
+                    secs if duration_secs.is_none() => {
+                        duration_secs = Some(
+                            secs.parse()
+                                .ok()
+                                .filter(|&s| s > 0)
+                                .context("`clip` takes a whole number of seconds, from 1")?,
+                        );
+                        idx += 1;
+                    }
+                    other => bail!("unknown `clip` argument `{other}`\n\n{USAGE}"),
+                }
+            }
+            Request::SaveClip {
+                duration_secs,
+                after_secs,
+                ago_secs,
+            }
+        }
         ["screenshot"] => Request::SaveScreenshot,
         ["record", "start"] => Request::StartRecording,
         ["record", "stop"] => Request::StopRecording,
