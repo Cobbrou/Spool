@@ -35,6 +35,10 @@ export type DaemonInfo = {
   clips_folder: string;
   game: string | null;
   recording: boolean;
+  duplicated_frames: number;
+  recording_dropped_packets: number;
+  audio_discontinuities: number;
+  stopped_threads: string[];
 };
 
 export type ShortClip = {

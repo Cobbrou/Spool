@@ -203,6 +203,8 @@ pub struct Pipeline {
     skipped: Arc<AtomicU64>,
     duplicated: Arc<AtomicU64>,
     encoded: Arc<AtomicU64>,
+    /// Gaps in the captured audio, every track together (BUF-11).
+    audio_gaps: Arc<AtomicU64>,
     video: Option<Track>,
     audio: Vec<Track>,
     threads: Vec<(String, JoinHandle<Result<(), PipelineError>>)>,
@@ -230,6 +232,7 @@ impl Pipeline {
             skipped: Arc::new(AtomicU64::new(0)),
             duplicated: Arc::new(AtomicU64::new(0)),
             encoded: Arc::new(AtomicU64::new(0)),
+            audio_gaps: Arc::new(AtomicU64::new(0)),
             video: None,
             audio: Vec::new(),
             threads: Vec::new(),
@@ -281,10 +284,11 @@ impl Pipeline {
             let name = format!("capture-audio-{}", endpoint.name().replace(' ', "-"));
             let stream_index = index + 1;
             let opened = pipeline.spawn(name, {
-                let (stop, buffer, tap) = (
+                let (stop, buffer, tap, gaps) = (
                     Arc::clone(&pipeline.stop),
                     Arc::clone(&buffer),
                     Arc::clone(&pipeline.tap),
+                    Arc::clone(&pipeline.audio_gaps),
                 );
                 let bitrate = config.audio_bitrate;
                 move |ready| {
@@ -297,6 +301,7 @@ impl Pipeline {
                         &tap,
                         stream_index,
                         &stop,
+                        &gaps,
                         ready,
                     )
                 }
@@ -354,7 +359,8 @@ impl Pipeline {
         let handle = self.recording.take().ok_or(PipelineError::NotRecording)?;
         self.tap.active.store(false, Ordering::Relaxed);
         *lock(&self.tap.sender) = None;
-        let dropped = self.tap.dropped.swap(0, Ordering::Relaxed);
+        // Kept until the next recording starts, for the status (BUF-11).
+        let dropped = self.tap.dropped.load(Ordering::Relaxed);
         if dropped > 0 {
             warn!("manual recording dropped {dropped} packets (disk could not keep up)");
         }
@@ -458,6 +464,34 @@ impl Pipeline {
     /// Video frames handed to the encoder, duplicates included.
     pub fn encoded_frames(&self) -> u64 {
         self.encoded.load(Ordering::Relaxed)
+    }
+
+    /// Packets the current or last manual recording dropped because the
+    /// disk could not keep up (BUF-11).
+    pub fn recording_dropped_packets(&self) -> u64 {
+        self.tap.dropped.load(Ordering::Relaxed)
+    }
+
+    /// Gaps in the captured audio, every track together: discontinuities,
+    /// holes filled with silence, lost devices (BUF-11).
+    pub fn audio_discontinuities(&self) -> u64 {
+        self.audio_gaps.load(Ordering::Relaxed)
+    }
+
+    /// The names of the pipeline threads that stopped while the pipeline
+    /// runs: their track no longer records (BUF-11).
+    pub fn stopped_threads(&self) -> Vec<String> {
+        let recorder = self
+            .recording
+            .as_ref()
+            .filter(|handle| handle.is_finished())
+            .map(|_| "record-mux".to_owned());
+        self.threads
+            .iter()
+            .filter(|(_, handle)| handle.is_finished())
+            .map(|(name, _)| name.clone())
+            .chain(recorder)
+            .collect()
     }
 
     /// Length and size in bytes of the video in the replay buffer.
@@ -820,6 +854,7 @@ fn run_audio(
     tap: &RecorderTap,
     stream_index: usize,
     stop: &AtomicBool,
+    gaps: &AtomicU64,
     ready: &Sender<Opened>,
 ) -> Result<(), PipelineError> {
     let mut encoder = AacEncoder::new(bitrate)?;
@@ -871,8 +906,14 @@ fn run_audio(
             };
         });
         encoded?;
+        let found = current.take_discontinuities();
+        if found > 0 {
+            gaps.fetch_add(found, Ordering::Relaxed);
+        }
         match read {
             Err(e @ AudioError::Invalidated(_)) => {
+                // The outage until it reopens is a gap too.
+                gaps.fetch_add(1, Ordering::Relaxed);
                 warn!("{e}: reopening the audio device");
                 // Dropped before the next one opens: one MMCSS registration.
                 source = None;
@@ -1248,6 +1289,8 @@ mod tests {
             "{}",
             pipeline.skipped_frames()
         );
+        // BUF-11: every thread still runs.
+        assert_eq!(pipeline.stopped_threads(), Vec::<String>::new());
         pipeline.stop().unwrap();
         // Cut on the keyframe (1 s GOP) at or before 2 s back.
         assert!((2.0..3.1).contains(&length.as_secs_f64()), "{length:?}");

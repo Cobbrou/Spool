@@ -432,7 +432,7 @@ fn control(
     let _ = started.send(Ok(()));
     let since = Instant::now();
     let mut failed_game = None;
-    let mut last = [0; 3];
+    let mut last = [0; 4];
     if only_while_gaming {
         sync_pipeline(
             &base_config,
@@ -870,6 +870,14 @@ fn control(
                     .and_then(Detector::current)
                     .map(|game| game.name),
                 recording: recording.is_some(),
+                duplicated_frames: pipeline.as_ref().map_or(0, Pipeline::duplicated_frames),
+                recording_dropped_packets: pipeline
+                    .as_ref()
+                    .map_or(0, Pipeline::recording_dropped_packets),
+                audio_discontinuities: pipeline.as_ref().map_or(0, Pipeline::audio_discontinuities),
+                stopped_threads: pipeline
+                    .as_ref()
+                    .map_or_else(Vec::new, Pipeline::stopped_threads),
             }),
             // Answered by the IPC server and the `updates` thread.
             Request::Hello { .. }
@@ -992,7 +1000,7 @@ fn sync_pipeline(
     pipeline: &mut Option<Pipeline>,
     failed_game: &mut Option<String>,
     games: Option<&Detector>,
-    last: &mut [u64; 3],
+    last: &mut [u64; 4],
 ) {
     let current = games.and_then(Detector::current);
     let (mut desired_config, desired_profile) = match &current {
@@ -1032,7 +1040,7 @@ fn sync_pipeline(
         if let Some(running) = pipeline.take() {
             info!("replay buffer off: no game running");
             stop_pipeline(running);
-            *last = [0; 3];
+            *last = [0; 4];
         }
         *failed_game = None;
         active.pipeline = pipeline_config(&desired_config, pause.clone());
@@ -1060,7 +1068,7 @@ fn sync_pipeline(
                 }
                 *pipeline = Some(started);
                 *failed_game = None;
-                *last = [0; 3];
+                *last = [0; 4];
                 active.config = desired_config;
                 active.pipeline = desired_pipeline;
                 active.folder = desired_folder;
@@ -1104,7 +1112,7 @@ fn sync_pipeline(
             Ok(started) => {
                 *pipeline = Some(started);
                 *failed_game = None;
-                *last = [0; 3];
+                *last = [0; 4];
                 active.config = desired_config;
                 active.pipeline = desired_pipeline;
                 active.folder = desired_folder;
@@ -1138,22 +1146,28 @@ fn sync_pipeline(
 /// Logs the frame counters since `last` (what it returns) and the video
 /// buffer: a capture that falls short of the frame rate shows as
 /// duplicates, an encoder that falls behind as skips.
-fn log_counters(pipeline: &Pipeline, last: [u64; 3]) -> [u64; 3] {
+fn log_counters(pipeline: &Pipeline, last: [u64; 4]) -> [u64; 4] {
     let now = [
         pipeline.encoded_frames(),
         pipeline.duplicated_frames(),
         pipeline.skipped_frames(),
+        pipeline.audio_discontinuities(),
     ];
     let (length, bytes) = pipeline.video_buffer();
     debug!(
-        "last {} s: {} video frames encoded, {} repeated, {} skipped; video buffer {:.1} s, {:.1} MB",
+        "last {} s: {} video frames encoded, {} repeated, {} skipped, {} audio gaps; video buffer {:.1} s, {:.1} MB",
         COUNTERS_EVERY.as_secs(),
         now[0] - last[0],
         now[1] - last[1],
         now[2] - last[2],
+        now[3] - last[3],
         length.as_secs_f64(),
         bytes as f64 / f64::from(1 << 20),
     );
+    let stopped = pipeline.stopped_threads();
+    if !stopped.is_empty() {
+        warn!("pipeline threads stopped: {}", stopped.join(", "));
+    }
     now
 }
 

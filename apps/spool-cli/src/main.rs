@@ -189,6 +189,20 @@ fn run(args: &[&str]) -> anyhow::Result<()> {
             );
             println!("Replay buffer: {} s", status.buffer_secs);
             println!("Skipped frames: {}", status.skipped_frames);
+            println!("Repeated frames: {}", status.duplicated_frames);
+            println!("Audio gaps: {}", status.audio_discontinuities);
+            if status.recording_dropped_packets > 0 {
+                println!(
+                    "Recording dropped packets: {} (the disk could not keep up)",
+                    status.recording_dropped_packets
+                );
+            }
+            if !status.stopped_threads.is_empty() {
+                println!(
+                    "Stopped threads: {} (restart Spool; see the log)",
+                    status.stopped_threads.join(", ")
+                );
+            }
             println!("Clips: {}", status.clips_folder.display());
             println!("Game: {}", status.game.as_deref().unwrap_or("none"));
             if status.recording {

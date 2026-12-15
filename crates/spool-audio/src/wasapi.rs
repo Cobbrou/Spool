@@ -187,6 +187,8 @@ pub struct WasapiSource {
     mmcss: Option<HANDLE>,
     timeline: Timeline,
     last_packet: Instant,
+    /// Gaps since the last [`Self::take_discontinuities`] (BUF-11).
+    discontinuities: u64,
 }
 
 impl WasapiSource {
@@ -286,6 +288,7 @@ impl WasapiSource {
             mmcss: None,
             timeline: Timeline::new(origin_100ns),
             last_packet: Instant::now(),
+            discontinuities: 0,
         };
         // SAFETY: valid client and event; the event outlives the stream
         // (closed in Drop, after Stop).
@@ -329,6 +332,12 @@ impl WasapiSource {
         Ok(())
     }
 
+    /// Gaps in the captured audio since the last call: discontinuities
+    /// WASAPI reports and silence inserted to fill a hole (BUF-11).
+    pub fn take_discontinuities(&mut self) -> u64 {
+        std::mem::take(&mut self.discontinuities)
+    }
+
     /// Hands out every pending WASAPI packet. False if there was none.
     fn read_packets(&mut self, out: &mut dyn FnMut(Samples<'_>)) -> Result<bool, AudioError> {
         let endpoint = self.endpoint;
@@ -347,6 +356,7 @@ impl WasapiSource {
             got = true;
             if flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32 != 0 {
                 debug!("{}: discontinuity", endpoint.name());
+                self.discontinuities += 1;
             }
             let frames = count as usize;
             let placement = if flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 != 0 {
@@ -360,6 +370,7 @@ impl WasapiSource {
                 self.timeline.place(qpc as i64, frames)
             };
             if placement.silence > 0 {
+                self.discontinuities += 1;
                 debug!(
                     "{}: {} samples of silence inserted",
                     endpoint.name(),

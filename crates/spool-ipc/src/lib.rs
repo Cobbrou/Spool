@@ -114,6 +114,18 @@ pub struct Status {
     /// Whether a manual recording is active (BUF-05).
     #[serde(default)]
     pub recording: bool,
+    /// Video frames encoded again because no new frame was captured in time.
+    #[serde(default)]
+    pub duplicated_frames: u64,
+    /// Packets the current or last manual recording dropped (BUF-11).
+    #[serde(default)]
+    pub recording_dropped_packets: u64,
+    /// Gaps in the captured audio (BUF-11).
+    #[serde(default)]
+    pub audio_discontinuities: u64,
+    /// Pipeline threads that stopped while capture runs (BUF-11).
+    #[serde(default)]
+    pub stopped_threads: Vec<String>,
 }
 
 #[derive(Debug, Error)]
@@ -455,6 +467,10 @@ mod tests {
                     clips_folder: "clips".into(),
                     game: None,
                     recording: false,
+                    duplicated_frames: 0,
+                    recording_dropped_packets: 0,
+                    audio_discontinuities: 0,
+                    stopped_threads: Vec::new(),
                 }),
                 _ => Response::Error {
                     message: "no".into(),
