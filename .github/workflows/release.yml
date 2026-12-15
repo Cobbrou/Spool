@@ -136,8 +136,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      # Restores the cache release-cache.yml saves on main; a tag run's own
+      # cache would be visible to that tag only, so it saves none.
       - uses: Swatinem/rust-cache@v2
         with:
+          shared-key: release
+          save-if: false
           workspaces: |
             . -> target
             apps/spool-app/src-tauri -> apps/spool-app/src-tauri/target
