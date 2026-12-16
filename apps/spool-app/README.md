@@ -19,7 +19,7 @@ cd apps\spool-app
 pnpm install
 pnpm test                 # Vitest: formatting, filter/sort logic, EN/FR locale parity and plurals, type-ahead
 pnpm tauri dev            # the window, reloaded on each change
-pnpm tauri build --debug  # src-tauri\target\debug\spool-app.exe (no installer yet): copy .ffmpeg\bin\*.dll next to it
+pnpm tauri build --debug  # src-tauri\target\debug\spool-app.exe: copy .ffmpeg\bin\*.dll next to it (NSIS installer is built via tools\installer.nsi)
 ```
 
 The strings are in [`locales/<lang>/app.ftl`](../../locales/).

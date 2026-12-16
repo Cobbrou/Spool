@@ -2,7 +2,7 @@
 
 Thank you for your interest in Spool! This guide explains how to contribute and the rules every change has to follow, commit messages included.
 
-> **Project status: phase 1 — MVP "Instant Replay".** Phase 0 (foundations, technical spikes) is done. The most useful contributions right now are feedback on the [documentation](./docs/README.md), the [roadmap](./docs/roadmap.md) and the [open questions](./docs/open-questions.md).
+> **Project status: phase 4 — advanced capture & quality (`v0.4.1`, towards `v1.0`).** Phases 0, 2 and 3 are done; phase 1's reference-setup benchmarks and endurance runs continue in parallel. Bug reports, hardware feedback (especially AMD AMF / Intel QSV / HDR), translations and pull requests are all welcome.
 
 ## Table of contents
 
@@ -39,7 +39,7 @@ Thank you for your interest in Spool! This guide explains how to contribute and 
 | Suggest a feature | Check [features.md](./docs/features.md) first: it may already be planned. Open an issue describing the problem it solves, not only the solution. |
 | Discuss the design | Comment on an open question or propose an ADR (copy [`docs/adr/template.md`](./docs/adr/template.md)). |
 | Write code | Pick an issue or a feature ID from the current phase of the [roadmap](./docs/roadmap.md), say in the issue that you are working on it, then follow this guide. |
-| Translate | Edit the Fluent files in `locales/` (once they exist). |
+| Translate | Edit the Fluent files in `locales/` (`locales/en`, `locales/fr`) or add a new locale. |
 
 Work outside the current roadmap phase is welcome as discussion, but code for a later phase will usually wait until that phase starts.
 

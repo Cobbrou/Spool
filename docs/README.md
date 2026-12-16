@@ -1,6 +1,6 @@
 # Spool documentation
 
-> Project status: **phase 1 — MVP "Instant Replay"**. Phase 0 (foundations) is done: workspace, CI, technical spikes and synthetic test sources.
+> Project status: **phase 4 — advanced capture & quality (`v0.4.1`, towards `v1.0`)**. Phases 0, 2 and 3 are done (daemon, Tauri 2 + Svelte 5 library & player, external cloud sync & sharing); phase 1's reference-setup benchmarks and endurance runs continue in parallel.
 
 ## Where to start?
 
