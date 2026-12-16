@@ -9,18 +9,30 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "lint": "eslint src && oxlint src",
     "test": "vitest run",
     "tauri": "tauri"
   },
   "dependencies": {
     "@fluent/bundle": "^0.19.1",
     "@lucide/svelte": "^1.91.0",
-    "@tauri-apps/api": "^2.13.0"
+    "@tauri-apps/api": "^2.13.0",
+    "clsx": "^2.1.1",
+    "tailwind-merge": "^3.7.3",
+    "tailwind-variants": "^4.1.0"
   },
   "devDependencies": {
+    "@shadcn/lint": "^0.2.5",
     "@sveltejs/vite-plugin-svelte": "^7.3.3",
+    "@tailwindcss/vite": "^4.3.5",
     "@tauri-apps/cli": "^2.13.1",
+    "@typescript-eslint/parser": "^8.76.0",
+    "eslint": "^10.17.0",
+    "oxlint": "^1.98.0",
     "svelte": "^5.61.0",
+    "svelte-eslint-parser": "^1.13.0",
+    "systomic": "^0.5.0",
+    "tailwindcss": "^4.3.5",
     "vite": "^8.4.2",
     "vitest": "^5.1.2"
   }

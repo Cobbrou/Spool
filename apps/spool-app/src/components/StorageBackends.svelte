@@ -343,7 +343,7 @@
 {/snippet}
 
 <div class="field-stack">
-  <span class="section-label">{t('field-storage-backends')}</span>
+  <span class="label-caps">{t('field-storage-backends')}</span>
   {#if storage.backends.length === 0}
     <p class="hint">{t('field-storage-backends-empty')}</p>
   {/if}
@@ -713,7 +713,7 @@
   .field-stack {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 10px;
   }
 
   .field-row {
@@ -736,16 +736,17 @@
   }
 
   .toggle-row input[type='checkbox'] {
-    margin-top: 3px;
-    width: 16px;
-    height: 16px;
+    margin-top: 2px;
+    width: 15px;
+    height: 15px;
     accent-color: var(--accent);
+    cursor: pointer;
   }
 
   .hint {
     margin: 0;
     font-size: 12px;
-    color: var(--text-muted);
+    color: var(--text-secondary);
   }
 
   .backend {
@@ -753,10 +754,16 @@
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    padding: 8px 12px;
+    padding: 10px 12px;
     border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-sm);
-    background: var(--bg-elevated);
+    border-radius: var(--radius-md);
+    background: var(--bg-surface);
+    box-shadow: var(--shadow-surface);
+    transition: border-color 140ms var(--ease-fluid);
+  }
+
+  .backend:hover {
+    border-color: var(--border-strong);
   }
 
   .backend-name {
@@ -773,6 +780,7 @@
 
   .mono {
     font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
   }
 
   .actions {
@@ -786,9 +794,11 @@
     display: flex;
     flex-direction: column;
     gap: 10px;
-    padding: 12px;
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-sm);
+    padding: 14px;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-lg);
+    background: var(--bg-surface);
+    box-shadow: var(--shadow-surface);
   }
 
   .form-actions {
@@ -810,12 +820,13 @@
   .rules-section {
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    margin-top: 8px;
-    padding: 10px 12px;
+    gap: 10px;
+    margin-top: 4px;
+    padding: 12px 14px;
     border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-sm);
-    background: var(--bg-elevated);
+    border-radius: var(--radius-lg);
+    background: var(--bg-surface);
+    box-shadow: var(--shadow-surface);
   }
 
   .encryption-header,
@@ -833,7 +844,7 @@
   .target-list {
     display: flex;
     flex-wrap: wrap;
-    gap: 8px;
+    gap: 6px;
     justify-content: flex-end;
     max-width: 320px;
   }
@@ -845,9 +856,14 @@
     padding: 4px 8px;
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-sm);
-    background: var(--bg-surface);
+    background: var(--bg-elevated);
     font-size: 12px;
     cursor: pointer;
+    transition: border-color 120ms var(--ease-fluid);
+  }
+
+  .target-chip:hover {
+    border-color: var(--border-strong);
   }
 
   .target-chip input[type='checkbox'] {
@@ -860,7 +876,7 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    font-weight: 500;
+    font-weight: 600;
     color: var(--text-primary);
   }
 
@@ -879,13 +895,13 @@
     display: flex;
     flex-direction: column;
     gap: 8px;
-    padding-top: 6px;
+    padding-top: 8px;
     border-top: 1px solid var(--border-subtle);
   }
 
   .recovery-pre {
     margin: 0;
-    padding: 8px 10px;
+    padding: 10px 12px;
     font-size: 11px;
     line-height: 1.5;
     border: 1px solid var(--border-subtle);

@@ -381,7 +381,7 @@
 
 <svelte:window onkeydown={handleGlobalKey} />
 
-<div class="app-shell">
+<div class="flex h-dvh w-full flex-col overflow-hidden bg-canvas">
   <TitleBar
     config={configState?.config ?? null}
     {daemon}
@@ -396,7 +396,7 @@
     onStartDaemon={handleStartDaemon}
   />
 
-  <div class="app-body">
+  <div class="flex min-h-0 flex-1">
     {#if open}
       <PlayerView
         item={open}
@@ -449,7 +449,7 @@
         onOpenSettings={() => (view = 'settings')}
       />
 
-      <main class="main-area">
+      <main class="flex h-full min-w-0 flex-1 bg-canvas">
         {#if view === 'settings'}
           <SettingsView
             {configState}
@@ -541,27 +541,3 @@
 {/if}
 
 <Toast {toasts} onDismiss={dismissToast} />
-
-<style>
-  .app-shell {
-    display: flex;
-    flex-direction: column;
-    width: 100%;
-    height: 100vh;
-    overflow: hidden;
-    background: var(--bg-canvas);
-  }
-
-  .app-body {
-    flex: 1;
-    min-height: 0;
-    display: flex;
-  }
-
-  .main-area {
-    flex: 1;
-    min-width: 0;
-    height: 100%;
-    display: flex;
-  }
-</style>

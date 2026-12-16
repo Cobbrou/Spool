@@ -70,7 +70,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
 cargo deny check                       # licenses (GPL-3.0 compatible) + advisories
 cargo bench -p <crate>                 # criterion benchmarks
-# apps/spool-app (outside the workspace): pnpm test && pnpm build, then cargo fmt --check and cargo clippy --all-targets -- -D warnings in its src-tauri/
+# apps/spool-app (outside the workspace): pnpm lint && pnpm test && pnpm build, then cargo fmt --check and cargo clippy --all-targets -- -D warnings in its src-tauri/
 ```
 
 Every change must pass `fmt`, `clippy -D warnings` and the tests before it is considered done.
@@ -97,39 +97,53 @@ Every change must pass `fmt`, `clippy -D warnings` and the tests before it is co
 - **File writes** (clips, sidecars, config): always atomic (temporary file + `fsync` + rename).
 - **Tests**: use the synthetic sources (video test pattern, audio sine) to test the pipeline without a GPU or a game.
 
-## Design system & UI rules (`spool-app`: Svelte 5 + Tauri 2)
+## Design system & UI rules (`spool-app`: Svelte 5 + Tauri 2 + Tailwind CSS v4)
+
+Settled in [ADR-0025](./docs/adr/0025-ui-design-system.md). We stay on **Svelte 5** (zero React overhead) while combining **shadcn/ui** component encapsulation, **Fluid Functionalism** purposeful motion, **craft-first UI engineering** (OKLCH, concentric geometry, optical alignment, tabular typography), and automated lint enforcement (**`@shadcn/lint`** + **`systomic`**).
 
 ### Art direction
-A native Windows desktop utility: sober, dense, fast and technical (in the spirit of Linear, Raycast, LosslessCut). No "SaaS dashboard" look, no Tailwind `slate` / `blue-500` palette.
+A native Windows desktop utility: sober, dense, fast, tactile and technical (in the spirit of Linear, Raycast, LosslessCut). Zero "AI slop" or generic SaaS dashboard styling: no Tailwind default palettes (`slate-*`, `blue-*`, `zinc-*`), no flashy gradients, no heavy drop shadows, no decorative animations.
 
-### Color tokens
-CSS variables in `:root`, neutral grays only. These are the dark theme's; the light theme (UX-09) defines the same tokens with its own values, so components only ever use the tokens, never a raw color.
+### OKLCH semantic color tokens (`src/styles/theme.css`)
+All colors are authored in **OKLCH** for perceptual uniformity and mapped into Tailwind CSS v4 `@theme inline`. Dark and light themes (`UX-09`, `:root[data-theme="dark" | "light"]`) define the exact same semantic tokens; components **only** consume semantic utilities (`bg-canvas`, `bg-surface`, `bg-elevated`, `text-foreground`, `text-muted-foreground`, `border-subtle`, `bg-accent`, `text-accent-foreground`, etc.), never raw hex/rgb/oklch values or default Tailwind color scales.
 
-| Token | Value | Use |
+| Semantic token | Tailwind utility | Role |
 |---|---|---|
-| `--bg-canvas` | `#09090B` | Main background |
-| `--bg-surface` | `#111113` | Sidebar, top bar, inspector panel |
-| `--bg-elevated` | `#18181B` (hover `#1F1F23`) | Cards, dropdowns, inputs |
-| `--border-subtle` | `rgba(255, 255, 255, 0.08)` (focus/active `0.16`) | Borders, separators |
-| `--text-primary` | `#FAFAFA` | Body text |
-| `--text-secondary` | `#A1A1AA` | Secondary text |
-| `--text-muted` | `#71717A` | Hints and placeholders only: under 4.5:1 on `--bg-canvas`, never for text the user needs |
-| `--accent` | `#F97316` (hover `#EA580C`) | Selection, timeline, key actions; text on it is `--bg-canvas`, not white (white fails contrast) |
-| `--status-live` | `#10B981` | Buffer running, sync OK |
-| `--status-danger` | `#EF4444` | Deletion, errors |
+| `--bg-canvas` | `bg-canvas` | Main window canvas (`oklch(0.141 0.004 285.8)` dark / `oklch(0.992 0.001 286)` light) |
+| `--bg-surface` | `bg-surface` | Sidebar, title bar, inspector chrome |
+| `--bg-elevated` / `--bg-elevated-hover` | `bg-elevated` / `hover:bg-elevated-hover` | Cards, inputs, popovers, controls |
+| `--bg-media` / `--media-scrim` / `--text-on-media` | `bg-media`, `bg-media-scrim`, `text-on-media` | Video stage, badges and controls over thumbnails (constant across themes) |
+| `--border-subtle` / `--border-strong` | `border-subtle` / `border-strong` | 1px hairlines, dividers, focus/hover edges |
+| `--text-primary` / `--text-secondary` / `--text-muted` | `text-foreground` / `text-secondary` / `text-muted` | Primary copy, metadata, hints/placeholders only (`text-muted` is never used for essential text) |
+| `--accent` / `--accent-hover` / `--accent-soft` / `--accent-text` | `bg-accent`, `text-accent`, `bg-accent-soft`, `text-accent-foreground` | Selection, timeline, primary actions (`#F97316` equivalent in OKLCH); foreground on accent is dark (`--accent-text`), never white |
+| `--status-live` / `--status-live-soft` | `text-status-live` / `bg-status-live-soft` | Buffer active, sync OK |
+| `--status-danger` / `--status-danger-soft` | `text-status-danger` / `bg-status-danger-soft` | Recording, deletion, errors |
 
-### Typography
-- UI: `Inter`, `Geist` or `system-ui, sans-serif`; `13px` body, `11px` uppercase labels with `letter-spacing: 0.06em`.
-- Technical values (durations, resolution, FPS, memory, hotkeys, timecodes): `JetBrains Mono`, `Consolas`, `monospace`, with `font-variant-numeric: tabular-nums`.
-- Fonts are bundled with the app (OFL), never loaded from a CDN: the UI makes no network calls.
+### Surface, geometry & typography craft
+- **Concentric border radii**: nested elements obey `outerRadius = innerRadius + padding` (e.g. `rounded-lg` 8px container with `p-1` 4px wraps `rounded-sm` 4px items).
+- **Crisp elevation**: prefer 1px hairline borders (`border-subtle` / `border-strong`) and subtle top inner-highlight in dark mode over heavy blurred shadows.
+- **Typography**:
+  - UI: `Inter`, `Geist`, `system-ui, sans-serif`; `13px` body (`leading-[1.45]`), `12px` dense controls, `11px` uppercase section labels (`tracking-[0.06em] font-semibold`), `text-wrap: balance` on headings, `text-wrap: pretty` on body copy, `-webkit-font-smoothing: antialiased`.
+  - Technical values (durations, resolution, FPS, file sizes, counts, dates, hotkeys, paths, timecodes): `JetBrains Mono`, `Consolas`, `monospace` with `tabular-nums`.
+  - Fonts are bundled locally (OFL), never loaded from a CDN.
+- **Icons**: `@lucide/svelte`, `16px` default (`14px` in compact toolbars/pills), `strokeWidth={1.5}` via `setLucideProps`. No emoji or Unicode symbols as icons. Every icon-only button has an `aria-label`.
 
-### Svelte 5, Tauri 2 and pnpm conventions
-- **Svelte 5 runes only**: `$state`, `$derived`, `$effect`, `$props` and snippets (`{#snippet}`). Never the legacy syntax (`export let`, `$:`, `createEventDispatcher`).
+### Fluid Functionalism motion rules
+- **Motion is information, not decoration**: transitions explain spatial origin, state transitions, and intent.
+- **Proximity & spatial continuity**: navigation groups and segmented controls use smooth sliding highlights/indicators (`ease-out-expo` `cubic-bezier(0.22, 1, 0.36, 1)`) so focus/selection travels rather than teleporting.
+- **Tactile feedback**: interactive buttons apply subtle press compression (`active:scale-[0.985]`); popovers, modals and toasts enter/exit with crisp `140ms–200ms` opacity + micro-translate/scale transitions.
+- **Bounded & accessible**: no bouncy overshoot on utility controls; interactive transitions stay `<= 240ms`; `@media (prefers-reduced-motion: reduce)` collapses all transitions and animations.
+
+### Component architecture, Svelte 5 & lint contracts
+- **Encapsulated primitives (`src/components/ui/`)**: `Button`, `Badge`, `Input`, `Kbd`, `Switch`, `Card`, `Separator`, `Dialog`, `SectionHeader`, plus accessible composite controls (`Dropdown`, `ContextMenu`, `TagInput`, `Toast`). Feature views compose primitives and pass only layout classes (`flex`, `grid`, `gap-*`, `w-*`, `min-w-0`); internal styling lives inside `src/components/ui/`.
+- **Automated lint gate (`pnpm lint`)**:
+  - ESLint (`svelte-eslint-parser` + `@shadcn/lint`) enforces `shadcn/no-raw-colors`, `shadcn/no-arbitrary-values`, `shadcn/no-inline-styles`, `shadcn/no-unknown-classes`, and `shadcn/no-restyle` (disabled inside `src/components/ui/`).
+  - Oxlint + `systomic` checks TypeScript modules (`src/**/*.ts`).
+- **Svelte 5 runes only**: `$state`, `$derived`, `$effect`, `$props` and snippets (`{#snippet}`). Never legacy syntax (`export let`, `$:`, `createEventDispatcher`).
 - **Package manager**: `pnpm` only, never `npm` or `yarn`.
-- **Icons**: `@lucide/svelte` (Lucide's Svelte 5 package), `16px`, `strokeWidth={1.5}` by default. No emoji or Unicode symbols as icons (`★`, `📁`…). An icon-only button has an `aria-label`.
-- **No native `<select>`**: a `Dropdown.svelte` component styled on `--bg-elevated`, keyboard- and screen-reader-accessible like the control it replaces (UX-13): `listbox` / `option` roles, arrow keys, Enter, Escape, type-ahead, focus returned to the trigger.
-- **Title bar**: the window uses `decorations: false`, a `data-tauri-drag-region` bar and controls through `getCurrentWindow()` from `@tauri-apps/api/window`. Declare the permissions it needs in `src-tauri/capabilities/default.json`: `core:window:allow-start-dragging`, `core:window:allow-minimize`, `core:window:allow-toggle-maximize`, `core:window:allow-close`, `core:window:allow-is-maximized`.
-- **Display quality**: no truncated text; plurals through Fluent's plural selectors in both languages (`1 clip` / `2 clips`, `1 élément` / `2 éléments`); no heavy drop shadows or flashy gradients.
+- **No native `<select>`**: use `Dropdown.svelte` (`listbox` / `option` roles, arrow keys, Enter, Escape, type-ahead, focus returned to trigger — `UX-13`).
+- **Title bar**: `decorations: false`, `data-tauri-drag-region` on non-interactive chrome, window controls via `getCurrentWindow()` from `@tauri-apps/api/window` with permissions in `src-tauri/capabilities/default.json`.
+- **Display quality & i18n**: no truncated critical text; plurals via Fluent (`locales/en`, `locales/fr`); actionable error states and clear empty states.
 
 ## Non-negotiable rules
 

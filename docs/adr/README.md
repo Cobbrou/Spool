@@ -34,6 +34,7 @@ Every structural decision is recorded in a short ADR: context, decision, consequ
 | [0022](./0022-appdata-sidecars.md) | Store local clip sidecars in local app data | Accepted |
 | [0023](./0023-export-decoding.md) | Exports: Media Foundation decodes, the capture's encoder re-encodes | Accepted |
 | [0024](./0024-mix-track.md) | Clips with several audio sources carry their mix, first | Accepted |
+| [0025](./0025-ui-design-system.md) | UI design system: Tailwind v4, OKLCH tokens, encapsulated primitives and automated lint contracts | Accepted |
 
 ## Writing an ADR
 

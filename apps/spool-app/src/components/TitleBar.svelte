@@ -15,7 +15,10 @@
   // The file, not a data: URL, which the CSP refuses.
   import logo from '../../../../assets/logo/spool-ring-write-head-64px.png?no-inline';
   import { t } from '../i18n.svelte';
+  import { cn } from '../lib/cn';
   import type { Config, DaemonInfo } from '../types';
+  import Button from './ui/Button.svelte';
+  import Kbd from './ui/Kbd.svelte';
 
   type DaemonAction = 'save_clip' | 'save_screenshot' | 'start_recording' | 'stop_recording';
 
@@ -52,6 +55,9 @@
           : t('daemon-online'),
   );
 
+  const isLive = $derived(Boolean(daemon) && !daemon?.recording);
+  const isRecording = $derived(Boolean(daemon?.recording));
+
   onMount(() => {
     const sync = async () => {
       maximized = await appWindow.isMaximized();
@@ -64,28 +70,46 @@
   });
 </script>
 
-<header class="titlebar" data-tauri-drag-region>
-  <div class="left" data-tauri-drag-region>
-    <div class="brand" data-tauri-drag-region>
-      <img class="logo" src={logo} alt="" width="20" height="20" data-tauri-drag-region />
-      <span class="brand-name" data-tauri-drag-region>Spool</span>
+<header
+  class="grid h-10 shrink-0 grid-cols-3 items-center gap-3 border-b border-subtle bg-surface pl-3 select-none"
+  data-tauri-drag-region
+>
+  <div class="flex h-full min-w-0 items-center gap-3.5" data-tauri-drag-region>
+    <div class="flex shrink-0 items-center gap-2" data-tauri-drag-region>
+      <img
+        class="size-5 rounded-xs bg-media p-0.5 ring-1 ring-subtle"
+        src={logo}
+        alt=""
+        width="20"
+        height="20"
+        data-tauri-drag-region
+      />
+      <span class="font-semibold tracking-tight text-foreground" data-tauri-drag-region>Spool</span>
     </div>
 
-    <div class="telemetry" data-tauri-drag-region>
-      <span class="readout" title={status} data-tauri-drag-region>
+    <div
+      class="flex h-7 shrink-0 items-center gap-0.5 whitespace-nowrap rounded-full border border-subtle bg-canvas py-0.5 pr-1 pl-2.5"
+      data-tauri-drag-region
+    >
+      <span class="mr-1.5 inline-flex items-center gap-1.5 text-xs text-secondary" title={status} data-tauri-drag-region>
         <span
-          class="dot"
-          class:live={Boolean(daemon) && !daemon?.recording}
-          class:recording={Boolean(daemon?.recording)}
+          class={cn(
+            'size-1.5 shrink-0 rounded-full transition-colors duration-150',
+            isRecording && 'bg-danger ring-3 ring-danger-soft animate-pulse',
+            isLive && 'bg-live ring-3 ring-live-soft',
+            !isLive && !isRecording && 'bg-muted',
+          )}
           aria-hidden="true"
         ></span>
         <span class="sr-only">{status}</span>
         {#if daemon}
           <span data-tauri-drag-region>{t('titlebar-buffer')}</span>
-          <span class="mono" data-tauri-drag-region>{daemon.buffer_secs}s</span>
+          <span class="font-mono tabular-nums text-foreground" data-tauri-drag-region>{daemon.buffer_secs}s</span>
           {#if config}
-            <span class="sep" aria-hidden="true" data-tauri-drag-region>·</span>
-            <span class="mono" data-tauri-drag-region>{config.video.height}p {config.video.fps}</span>
+            <span class="text-muted" aria-hidden="true" data-tauri-drag-region>·</span>
+            <span class="font-mono tabular-nums text-foreground" data-tauri-drag-region>
+              {config.video.height}p {config.video.fps}
+            </span>
           {/if}
         {:else}
           <span data-tauri-drag-region>{status}</span>
@@ -94,29 +118,31 @@
 
       {#if daemon}
         {#if config?.hotkeys.save_clip}
-          <kbd class="mono" title={t('field-hotkey-clip')} data-tauri-drag-region>{config.hotkeys.save_clip}</kbd>
+          <Kbd class="mr-1" title={t('field-hotkey-clip')} dragRegion>{config.hotkeys.save_clip}</Kbd>
         {/if}
-        <button
-          class="btn btn-ghost btn-icon"
+        <Button
+          variant="ghost"
+          size="icon-sm"
           disabled={busyAction !== null}
           onclick={() => onDaemonAction('save_clip')}
           aria-label={t('daemon-action-clip')}
           title={t('daemon-action-clip')}
         >
-          <Clapperboard />
-        </button>
-        <button
-          class="btn btn-ghost btn-icon"
+          <Clapperboard size={14} />
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon-sm"
           disabled={busyAction !== null}
           onclick={() => onDaemonAction('save_screenshot')}
           aria-label={t('daemon-action-screenshot')}
           title={t('daemon-action-screenshot')}
         >
-          <Camera />
-        </button>
-        <button
-          class="btn btn-ghost btn-icon"
-          class:recording={daemon.recording}
+          <Camera size={14} />
+        </Button>
+        <Button
+          variant={daemon.recording ? 'danger' : 'ghost'}
+          size="icon-sm"
           disabled={busyAction !== null}
           aria-pressed={daemon.recording}
           onclick={() => onDaemonAction(daemon.recording ? 'stop_recording' : 'start_recording')}
@@ -124,24 +150,24 @@
           title={daemon.recording ? t('daemon-action-record-stop') : t('daemon-action-record-start')}
         >
           {#if daemon.recording}
-            <Square size={14} />
+            <Square size={12} />
           {:else}
-            <Circle />
+            <Circle size={14} />
           {/if}
-        </button>
+        </Button>
       {:else}
-        <button class="btn btn-sm" disabled={busyAction !== null} onclick={onStartDaemon}>
+        <Button variant="default" size="xs" disabled={busyAction !== null} onclick={onStartDaemon}>
           {t('daemon-action-start')}
-        </button>
+        </Button>
       {/if}
     </div>
   </div>
 
-  <div class="search" role="search">
-    <Search class="search-icon" aria-hidden="true" />
+  <div class="relative mx-auto flex w-80 max-w-full items-center" role="search">
+    <Search class="pointer-events-none absolute left-2.5 text-muted" size={14} aria-hidden="true" />
     <input
       bind:this={searchInput}
-      class="input search-input"
+      class="h-7 w-full rounded-md border border-subtle bg-canvas pr-8 pl-8 text-xs text-foreground placeholder:text-muted transition-colors duration-150 ease-fluid hover:border-strong"
       type="search"
       value={search}
       placeholder={t('library-search-placeholder')}
@@ -150,243 +176,60 @@
     />
     {#if search}
       <button
-        class="clear"
+        type="button"
+        class="absolute right-1 grid size-5 cursor-pointer place-items-center rounded-xs text-secondary transition-colors duration-150 hover:bg-elevated-hover hover:text-foreground"
         onclick={() => onSearchChange('')}
         aria-label={t('library-search-clear')}
         title={t('library-search-clear')}
       >
-        <X size={14} />
+        <X size={13} />
       </button>
+    {:else}
+      <span class="pointer-events-none absolute right-2" aria-hidden="true">
+        <Kbd>/</Kbd>
+      </span>
     {/if}
   </div>
 
-  <div class="right" data-tauri-drag-region>
-    <div class="window-controls">
+  <div class="flex h-full justify-end" data-tauri-drag-region>
+    <div class="flex h-full">
       <button
-        class="win-btn"
+        type="button"
+        class="grid h-full w-11 cursor-default place-items-center text-secondary transition-colors duration-100 hover:bg-elevated-hover hover:text-foreground"
         onclick={() => void appWindow.minimize()}
         aria-label={t('titlebar-minimize')}
         title={t('titlebar-minimize')}
       >
-        <Minus />
+        <Minus size={14} />
       </button>
       <button
-        class="win-btn"
+        type="button"
+        class="grid h-full w-11 cursor-default place-items-center text-secondary transition-colors duration-100 hover:bg-elevated-hover hover:text-foreground"
         onclick={() => void appWindow.toggleMaximize()}
         aria-label={maximized ? t('titlebar-restore') : t('titlebar-maximize')}
         title={maximized ? t('titlebar-restore') : t('titlebar-maximize')}
       >
         {#if maximized}
-          <Copy size={14} />
+          <Copy size={13} />
         {:else}
-          <Square size={14} />
+          <Square size={13} />
         {/if}
       </button>
       <button
-        class="win-btn close"
+        type="button"
+        class="grid h-full w-11 cursor-default place-items-center text-secondary transition-colors duration-100 hover:bg-danger hover:text-on-media"
         onclick={() => void appWindow.close()}
         aria-label={t('titlebar-close')}
         title={t('titlebar-close')}
       >
-        <X />
+        <X size={15} />
       </button>
     </div>
   </div>
 </header>
 
 <style>
-  .titlebar {
-    height: 40px;
-    flex-shrink: 0;
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-    align-items: center;
-    gap: 12px;
-    padding-left: 12px;
-    background: var(--bg-surface);
-    border-bottom: 1px solid var(--border-subtle);
-    user-select: none;
-  }
-
-  .left {
-    display: flex;
-    align-items: center;
-    gap: 14px;
-    min-width: 0;
-    height: 100%;
-  }
-
-  .brand {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-shrink: 0;
-  }
-
-  .logo {
-    width: 20px;
-    height: 20px;
-    border-radius: var(--radius-sm);
-    padding: 2px;
-    /* The logo is white and red: on a dark tile in both themes. */
-    background: var(--bg-media);
-  }
-
-  .brand-name {
-    font-weight: 600;
-    letter-spacing: -0.01em;
-  }
-
-  .telemetry {
-    display: flex;
-    align-items: center;
-    gap: 2px;
-    height: 28px;
-    padding: 0 2px 0 10px;
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-pill);
-    background: var(--bg-canvas);
-    white-space: nowrap;
-    flex-shrink: 0;
-  }
-
-  .readout {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    margin-right: 6px;
-    font-size: 12px;
-    color: var(--text-secondary);
-  }
-
-  .readout .mono {
-    color: var(--text-primary);
-  }
-
-  .sep {
-    color: var(--text-muted);
-  }
-
-  .dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: var(--text-muted);
-    flex-shrink: 0;
-  }
-
-  .dot.live {
-    background: var(--status-live);
-    box-shadow: 0 0 0 3px var(--status-live-soft);
-  }
-
-  .dot.recording {
-    background: var(--status-danger);
-    box-shadow: 0 0 0 3px var(--status-danger-soft);
-  }
-
-  kbd {
-    margin-right: 4px;
-    padding: 1px 6px;
-    border: 1px solid var(--border-subtle);
-    border-bottom-width: 2px;
-    border-radius: var(--radius-sm);
-    background: var(--bg-elevated);
-    color: var(--text-secondary);
-    font-size: 11px;
-  }
-
-  .telemetry .btn-icon {
-    padding: 4px;
-    border-radius: var(--radius-pill);
-  }
-
-  .telemetry .btn-icon.recording {
-    color: var(--status-danger);
-  }
-
-  .telemetry .btn-sm {
-    border-radius: var(--radius-pill);
-    padding: 2px 10px;
-  }
-
-  .search {
-    position: relative;
-    width: 340px;
-    display: flex;
-    align-items: center;
-  }
-
-  .search :global(.search-icon) {
-    position: absolute;
-    left: 9px;
-    color: var(--text-muted);
-    pointer-events: none;
-  }
-
-  .search-input {
-    width: 100%;
-    height: 28px;
-    padding: 0 28px 0 32px;
-    background: var(--bg-canvas);
-  }
-
-  .search-input::-webkit-search-cancel-button {
+  input[type='search']::-webkit-search-cancel-button {
     display: none;
-  }
-
-  .clear {
-    position: absolute;
-    right: 4px;
-    display: grid;
-    place-items: center;
-    padding: 3px;
-    border: 0;
-    border-radius: var(--radius-sm);
-    background: transparent;
-    color: var(--text-secondary);
-    cursor: pointer;
-  }
-
-  .clear:hover {
-    color: var(--text-primary);
-    background: var(--bg-elevated-hover);
-  }
-
-  .right {
-    height: 100%;
-    display: flex;
-    justify-content: flex-end;
-  }
-
-  .window-controls {
-    display: flex;
-    height: 100%;
-  }
-
-  .win-btn {
-    width: 46px;
-    height: 100%;
-    display: grid;
-    place-items: center;
-    border: 0;
-    background: transparent;
-    color: var(--text-secondary);
-    cursor: default;
-    transition: background 100ms ease, color 100ms ease;
-  }
-
-  .win-btn:hover {
-    background: var(--bg-elevated-hover);
-    color: var(--text-primary);
-  }
-
-  .win-btn.close:hover {
-    background: var(--status-danger);
-    color: var(--text-primary);
-  }
-
-  .win-btn:focus-visible {
-    box-shadow: inset 0 0 0 2px var(--accent);
   }
 </style>

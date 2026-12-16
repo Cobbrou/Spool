@@ -1,0 +1,10 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "extends": [
+    "./node_modules/systomic/configs/recommended.json"
+  ],
+  "ignorePatterns": ["dist/**", "src-tauri/**", "node_modules/**", "**/*.test.ts"],
+  "rules": {
+    "systomic/prefer-temporal": "off"
+  }
+}

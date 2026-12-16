@@ -23,7 +23,10 @@
   import GamepadRecorder from './GamepadRecorder.svelte';
   import HotkeyRecorder from './HotkeyRecorder.svelte';
   import StorageBackends from './StorageBackends.svelte';
+  import Button from './ui/Button.svelte';
+  import ProximityList from './ui/ProximityList.svelte';
   import { getLocaleMode, setLocaleMode, t, type LocaleMode } from '../i18n.svelte';
+  import { cn } from '../lib/cn';
   import { getThemeMode, setThemeMode } from '../theme.svelte';
   import type {
     AudioDevices,
@@ -425,36 +428,63 @@
   }
 </script>
 
-<section class="settings" aria-label={t('settings-title')}>
-  <header class="settings-header">
-    <div>
-      <h1>{t('settings-title')}</h1>
-      <p class="subtitle">{t('settings-subtitle')}</p>
+<section class="flex h-full min-w-0 flex-1 flex-col bg-canvas" aria-label={t('settings-title')}>
+  <header class="flex shrink-0 items-center justify-between gap-4 border-b border-subtle bg-surface px-6 py-3.5">
+    <div class="flex flex-col gap-0.5">
+      <h1 class="m-0 text-lg font-semibold tracking-tight text-foreground">{t('settings-title')}</h1>
+      <p class="m-0 text-xs text-secondary">{t('settings-subtitle')}</p>
     </div>
-    <div class="header-actions">
+    <div class="flex items-center gap-2">
       {#if configState}
-        <button class="btn btn-ghost" onclick={openConfigFolder}>{t('settings-open-config-folder')}</button>
+        <Button variant="ghost" size="sm" onclick={openConfigFolder}>{t('settings-open-config-folder')}</Button>
       {/if}
       {#if dirty}
-        <button class="btn" onclick={discard} disabled={saving}>{t('settings-reset')}</button>
+        <Button variant="default" size="sm" onclick={discard} disabled={saving}>{t('settings-reset')}</Button>
       {/if}
-      <button class="btn btn-primary" onclick={() => save()} disabled={!dirty || saving}>
+      <Button variant="primary" size="sm" onclick={() => save()} disabled={!dirty || saving}>
         {saving ? t('settings-saving') : t('settings-save')}
-      </button>
+      </Button>
     </div>
   </header>
 
-  <div class="settings-body">
-    <div class="tabs" role="tablist" aria-label={t('settings-title')}>
-      <button class="tab" role="tab" aria-selected={tab === 'general'} class:active={tab === 'general'} onclick={() => (tab = 'general')}>{t('settings-tab-general')}</button>
-      <button class="tab" role="tab" aria-selected={tab === 'capture'} class:active={tab === 'capture'} onclick={() => (tab = 'capture')}>{t('settings-tab-capture')}</button>
-      <button class="tab" role="tab" aria-selected={tab === 'audio'} class:active={tab === 'audio'} onclick={() => (tab = 'audio')}>{t('settings-tab-audio')}</button>
-      <button class="tab" role="tab" aria-selected={tab === 'hotkeys'} class:active={tab === 'hotkeys'} onclick={() => (tab = 'hotkeys')}>{t('settings-tab-hotkeys')}</button>
-      <button class="tab" role="tab" aria-selected={tab === 'games'} class:active={tab === 'games'} onclick={() => (tab = 'games')}>{t('settings-tab-games')}</button>
-      <button class="tab" role="tab" aria-selected={tab === 'storage'} class:active={tab === 'storage'} onclick={() => (tab = 'storage')}>{t('settings-tab-storage')}</button>
+  <div class="flex min-h-0 flex-1">
+    <div
+      class="w-52 shrink-0 border-r border-subtle bg-surface px-2.5 py-3 select-none"
+      role="tablist"
+      aria-label={t('settings-title')}
+    >
+      <ProximityList>
+        {#each [
+          { id: 'general' as const, label: t('settings-tab-general') },
+          { id: 'capture' as const, label: t('settings-tab-capture') },
+          { id: 'audio' as const, label: t('settings-tab-audio') },
+          { id: 'hotkeys' as const, label: t('settings-tab-hotkeys') },
+          { id: 'games' as const, label: t('settings-tab-games') },
+          { id: 'storage' as const, label: t('settings-tab-storage') },
+        ] as item (item.id)}
+          <button
+            type="button"
+            data-proximity-item
+            class={cn(
+              'relative z-10 flex min-h-8 w-full cursor-pointer items-center rounded-md px-2.5 py-1.5 text-left text-sm transition-colors duration-150 ease-fluid',
+              tab === item.id
+                ? 'bg-elevated font-medium text-foreground shadow-surface'
+                : 'text-secondary hover:text-foreground',
+            )}
+            role="tab"
+            aria-selected={tab === item.id}
+            onclick={() => (tab = item.id)}
+          >
+            {#if tab === item.id}
+              <span class="absolute left-0 top-1.5 bottom-1.5 w-0.5 rounded-r-full bg-accent" aria-hidden="true"></span>
+            {/if}
+            <span>{item.label}</span>
+          </button>
+        {/each}
+      </ProximityList>
     </div>
 
-    <div class="panel" role="tabpanel">
+    <div class="max-w-3xl flex-1 overflow-y-auto px-7 pt-5 pb-10" role="tabpanel">
       {#if !draft}
         <p class="muted">{t('settings-loading')}</p>
       {:else if tab === 'general'}
@@ -1302,7 +1332,7 @@
           <hr class="divider" />
 
           <div class="field-stack">
-            <span class="section-label">{t('field-compression-title')}</span>
+            <span class="label-caps">{t('field-compression-title')}</span>
             <p class="hint">{t('field-compression-hint')}</p>
           </div>
 
@@ -1355,7 +1385,7 @@
           <hr class="divider" />
 
           <div class="field-stack">
-            <span class="section-label">{t('field-sync-title')}</span>
+            <span class="label-caps">{t('field-sync-title')}</span>
             {#if syncSummary}
               <div class="field-row">
                 <p class="hint">
@@ -1431,90 +1461,10 @@
 </section>
 
 <style>
-  .settings {
-    flex: 1;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    height: 100%;
-  }
-
-  .settings-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 16px;
-    padding: 16px 24px;
-    border-bottom: 1px solid var(--border-subtle);
-  }
-
-  .settings-header h1 {
-    margin: 0;
-    font-size: 19px;
-    font-weight: 700;
-  }
-
-  .subtitle {
-    margin: 4px 0 0;
-    font-size: 12.5px;
-    color: var(--text-secondary);
-  }
-
-  .header-actions {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-
-  .settings-body {
-    flex: 1;
-    min-height: 0;
-    display: flex;
-  }
-
-  .tabs {
-    width: 210px;
-    flex-shrink: 0;
-    padding: 16px 12px;
-    border-right: 1px solid var(--border-subtle);
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-  }
-
-  .tab {
-    padding: 8px 12px;
-    border: 0;
-    border-radius: var(--radius-sm);
-    background: transparent;
-    color: var(--text-secondary);
-    text-align: left;
-    cursor: pointer;
-    font-weight: 500;
-  }
-
-  .tab:hover {
-    background: var(--bg-elevated-hover);
-    color: var(--text-primary);
-  }
-
-  .tab.active {
-    background: var(--bg-elevated);
-    color: var(--text-primary);
-    box-shadow: inset 2px 0 0 var(--accent);
-  }
-
-  .panel {
-    flex: 1;
-    overflow-y: auto;
-    padding: 20px 28px 36px;
-    max-width: 720px;
-  }
-
   .field-group {
     display: flex;
     flex-direction: column;
-    gap: 16px;
+    gap: 14px;
   }
 
   .field-row {
@@ -1522,6 +1472,10 @@
     align-items: center;
     justify-content: space-between;
     gap: 16px;
+    padding: 8px 12px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-surface);
   }
 
   .inline-controls {
@@ -1533,32 +1487,45 @@
   .field-stack {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 8px;
   }
 
   .toggle-row {
     display: flex;
     align-items: flex-start;
     gap: 10px;
+    padding: 8px 12px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-surface);
     cursor: pointer;
+    transition: border-color 140ms var(--ease-fluid), background-color 140ms var(--ease-fluid);
+  }
+
+  .toggle-row:hover {
+    border-color: var(--border-strong);
+    background: var(--bg-elevated);
   }
 
   .toggle-row input[type='checkbox'] {
-    margin-top: 3px;
-    width: 16px;
-    height: 16px;
+    margin-top: 2px;
+    width: 15px;
+    height: 15px;
     accent-color: var(--accent);
+    cursor: pointer;
   }
 
   .hint {
     margin: 2px 0 0;
     font-size: 12px;
-    color: var(--text-muted);
+    color: var(--text-secondary);
   }
 
   .num-input {
     width: 110px;
     text-align: right;
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
   }
 
   .detected-list {
@@ -1566,7 +1533,7 @@
     overflow-y: auto;
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-md);
-    background: var(--bg-elevated);
+    background: var(--bg-surface);
     display: flex;
     flex-direction: column;
   }
@@ -1577,6 +1544,11 @@
     gap: 10px;
     padding: 8px 12px;
     border-bottom: 1px solid var(--border-subtle);
+    transition: background-color 120ms var(--ease-fluid);
+  }
+
+  .detected-row:hover {
+    background: var(--bg-elevated);
   }
 
   .detected-row:last-child {
@@ -1587,7 +1559,7 @@
   .detected-badge {
     width: 24px;
     height: 24px;
-    border-radius: 5px;
+    border-radius: var(--radius-xs);
     flex-shrink: 0;
   }
 
@@ -1599,7 +1571,9 @@
     display: grid;
     place-items: center;
     background: var(--accent-soft);
-    color: var(--accent-hover);
+    border: 1px solid var(--accent-border);
+    color: var(--accent);
+    font-family: var(--font-mono);
     font-size: 11px;
     font-weight: 700;
   }
@@ -1633,9 +1607,12 @@
   }
 
   h3 {
-    margin: 0;
-    font-size: 14px;
+    margin: 6px 0 0;
+    font-size: 11px;
     font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--text-secondary);
   }
 
   .list-row {
@@ -1644,8 +1621,8 @@
     justify-content: space-between;
     gap: 12px;
     padding: 8px 12px;
-    border-radius: var(--radius-sm);
-    background: var(--bg-elevated);
+    border-radius: var(--radius-md);
+    background: var(--bg-surface);
     border: 1px solid var(--border-subtle);
   }
 
@@ -1666,9 +1643,10 @@
 
   .update-card {
     padding: 14px 16px;
-    border-radius: var(--radius-md);
-    background: var(--bg-elevated);
+    border-radius: var(--radius-lg);
+    background: var(--bg-surface);
     border: 1px solid var(--border-subtle);
+    box-shadow: var(--shadow-surface);
     display: flex;
     flex-direction: column;
     gap: 10px;
@@ -1687,6 +1665,7 @@
     gap: 8px;
     padding: 10px 12px;
     border-radius: var(--radius-sm);
+    border: 1px solid var(--accent-border);
     background: var(--accent-soft);
   }
 
@@ -1718,6 +1697,8 @@
   .volume-value {
     width: 44px;
     text-align: right;
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
     font-size: 12px;
     color: var(--text-secondary);
   }

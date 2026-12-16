@@ -22,12 +22,14 @@
   import { clock } from '../format';
   import { currentLang, t } from '../i18n.svelte';
   import { copyItem, openItemFolder } from '../lib/actions';
-  import { createdAtMs } from '../lib/filter';
+  import { cn } from '../lib/cn';
   import { type Direction, dayStart, formatBytes, groupByDay, moveInGrid, rangeIds } from '../lib/library';
   import type { FilterKind, GameArtworkInfo, Item, SortOption } from '../types';
   import ContextMenu, { type MenuEntry } from './ContextMenu.svelte';
   import Dropdown from './Dropdown.svelte';
   import TagInput from './TagInput.svelte';
+  import Badge from './ui/Badge.svelte';
+  import Button from './ui/Button.svelte';
 
   type Layout = 'grid' | 'list';
   type Toast = (text: string, tone?: 'info' | 'success' | 'error') => void;
@@ -70,18 +72,13 @@
     selectedGame: string | null;
     selectedGameArtwork?: GameArtworkInfo | null;
     selectedTag: string | null;
-    /// The item shown in the inspector, outlined in the grid, and the one
-    /// that keyboard focus starts from.
     selectedId: string | null;
-    /// Every selected item's ID; batch actions apply when there are several.
     selection: string[];
-    /// Every tag of the library, most used first, for suggestions.
     allTags: string[];
     inspectorOpen: boolean;
     onSortChange: (value: SortOption) => void;
     onClearFilters: () => void;
     onRefresh: () => void;
-    /// The new selection and the item to show in the inspector.
     onSelectionChange: (ids: string[], focusId: string | null) => void;
     onOpenItem: (item: Item) => void;
     onToggleFavorite: (item: Item) => void;
@@ -89,7 +86,6 @@
     onShowInspector: () => void;
     onBatchFavorite: (items: Item[], favorite: boolean) => Promise<void>;
     onBatchTag: (items: Item[], tag: string) => Promise<void>;
-    /// Deletes the items, one or several, already confirmed.
     onBatchDelete: (items: Item[]) => Promise<void>;
     onToast: Toast;
   } = $props();
@@ -104,7 +100,6 @@
   let sentinel = $state<HTMLDivElement | undefined>(undefined);
   let layout = $state<Layout>(localStorage.getItem(LAYOUT_KEY) === 'list' ? 'list' : 'grid');
   let itemsBox = $state<HTMLDivElement | undefined>(undefined);
-  // Where Shift+click and Shift+arrows extend the selection from.
   let anchorId: string | null = null;
   let confirmBatchDelete = $state(false);
   let batchBusy = $state(false);
@@ -138,14 +133,11 @@
     }
   });
 
-  // Reset rendered batch size when filters/sort change (not when toggling a
-  // favorite, deleting a clip, or refreshing the list on window focus).
   $effect(() => {
     void [search, sort, kind, favoritesOnly, selectedGame, selectedTag];
     visibleCount = PAGE_SIZE;
   });
 
-  // Items new filters hide leave the selection: none comes back selected.
   $effect(() => {
     void [search, kind, favoritesOnly, selectedGame, selectedTag];
     untrack(() => {
@@ -153,7 +145,6 @@
     });
   });
 
-  // Load more cards smoothly as the user scrolls near the bottom (5,000+ clips).
   $effect(() => {
     const el = sentinel;
     if (!el || visibleCount >= items.length) return;
@@ -170,7 +161,6 @@
   });
 
   const selectedSet = $derived(new Set(selection));
-  // Batch actions only reach the selected items that the filters show.
   const selectedItems = $derived(items.filter((i) => selectedSet.has(i.id)));
   const multi = $derived(selectedItems.length > 1);
   const allFavorite = $derived(selectedItems.every((i) => i.favorite));
@@ -180,8 +170,6 @@
     confirmBatchDelete = false;
   });
 
-  // Day headers when sorted by date; one unnamed section otherwise. Only the
-  // first `visibleCount` items are rendered.
   type Section = { day: number | null; total: number; items: Item[] };
   const sections = $derived.by((): Section[] => {
     const groups =
@@ -198,8 +186,6 @@
     return out;
   });
   const renderedIds = $derived(sections.flatMap((s) => s.items.map((i) => i.id)));
-  // The one item in the tab order (roving tabindex): the inspector's item, or
-  // the first one when it is not rendered.
   const tabStopId = $derived(selectedId && renderedIds.includes(selectedId) ? selectedId : (renderedIds[0] ?? null));
 
   const hasFilters = $derived(
@@ -223,7 +209,6 @@
   function dayLabel(day: number): string {
     const today = dayStart(Date.now());
     if (day === today) return t('library-day-today');
-    // Not today - 24 h: a day can last 23 or 25 hours.
     if (day === dayStart(today - 1)) return t('library-day-yesterday');
     return dayFormatter.format(new Date(day));
   }
@@ -299,7 +284,6 @@
     if (!next || !nextItem) return;
     next.focus();
     next.scrollIntoView({ block: 'nearest' });
-    // Ctrl moves the focus alone, to pick items with Ctrl+Space.
     if (!e.ctrlKey && !e.metaKey) select(nextItem, { shiftKey: e.shiftKey, ctrlKey: false, metaKey: false });
   }
 
@@ -307,7 +291,6 @@
     if (menu) return;
     const tag = (e.target as HTMLElement | null)?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || (e.target as HTMLElement | null)?.isContentEditable) return;
-    // Not from a dialog over the library (the first-run wizard).
     if ((e.target as HTMLElement | null)?.closest('[role="dialog"]')) return;
     if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'a') {
       e.preventDefault();
@@ -321,7 +304,6 @@
   }
 
   function openMenu(item: Item, x: number, y: number, origin: HTMLElement | null) {
-    // Right-clicking outside the selection selects that item alone.
     if (!selectedSet.has(item.id)) {
       anchorId = item.id;
       onSelectionChange([item.id], item.id);
@@ -415,8 +397,8 @@
 {#snippet media(item: Item, preview: boolean)}
   {@const screenshot = item.kind === 'screenshot'}
   {#if preview && hovered === item.id && !screenshot}
-    <!-- Hover preview (LIB-03): the clip itself, muted. -->
     <video
+      class="block size-full object-cover"
       src={convertFileSrc(item.path)}
       poster={item.thumbnail ? convertFileSrc(item.thumbnail) : undefined}
       muted
@@ -428,6 +410,7 @@
     ></video>
   {:else if item.thumbnail || screenshot}
     <img
+      class="block size-full object-cover transition-transform duration-200 ease-fluid group-hover:scale-102"
       src={convertFileSrc(item.thumbnail ?? item.path)}
       alt=""
       loading="lazy"
@@ -436,14 +419,20 @@
       }}
     />
   {:else}
-    <span class="blank"></span>
+    <span class="block size-full bg-media"></span>
   {/if}
 {/snippet}
 
-{#snippet favButton(item: Item)}
+{#snippet favButton(item: Item, overlay: boolean)}
   <button
-    class="fav-btn"
-    class:is-fav={item.favorite}
+    type="button"
+    class={cn(
+      'grid size-7 cursor-pointer place-items-center rounded-md transition-all duration-150 ease-fluid',
+      overlay
+        ? 'absolute top-2 right-2 bg-media-scrim text-on-media backdrop-blur-xs hover:bg-media'
+        : 'shrink-0 text-secondary hover:bg-elevated-hover hover:text-foreground',
+      item.favorite ? 'text-accent opacity-100' : overlay ? 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100' : '',
+    )}
     aria-pressed={item.favorite}
     onclick={() => onToggleFavorite(item)}
     aria-label={item.favorite ? t('library-favorite-remove') : t('library-favorite-add')}
@@ -455,12 +444,18 @@
 
 {#snippet tagList(item: Item, max: number)}
   {#if item.tags && item.tags.length > 0}
-    <div class="card-tags">
+    <div class="flex flex-wrap items-center gap-1">
       {#each item.tags.slice(0, max) as tag (tag)}
-        <button class="mini-tag" onclick={() => onSelectTag(tag)}>#{tag}</button>
+        <button
+          type="button"
+          class="cursor-pointer rounded-full border border-subtle bg-elevated px-2 py-0.5 text-2xs text-secondary transition-colors duration-100 hover:border-strong hover:text-foreground"
+          onclick={() => onSelectTag(tag)}
+        >
+          #{tag}
+        </button>
       {/each}
       {#if item.tags.length > max}
-        <span class="mini-tag-more mono">+{item.tags.length - max}</span>
+        <span class="font-mono text-2xs tabular-nums text-muted">+{item.tags.length - max}</span>
       {/if}
     </div>
   {/if}
@@ -471,8 +466,12 @@
   {@const selected = item.id === selectedId || inSelection}
   {@const screenshot = item.kind === 'screenshot'}
   <article
-    class="card"
-    class:selected
+    class={cn(
+      'group flex flex-col overflow-hidden rounded-lg border bg-surface transition-all duration-150 ease-fluid',
+      selected
+        ? 'border-accent bg-elevated ring-1 ring-accent'
+        : 'border-subtle hover:border-strong hover:bg-elevated',
+    )}
     role="listitem"
     onmouseenter={() => !screenshot && startHover(item.id)}
     onmouseleave={() => stopHover(item.id)}
@@ -481,10 +480,10 @@
       openMenu(item, e.clientX, e.clientY, e.currentTarget.querySelector<HTMLElement>('[data-nav]'));
     }}
   >
-    <div class="media-wrap">
-      <!-- Click selects (shown in the inspector), double-click opens the player. -->
+    <div class="relative aspect-video overflow-hidden bg-media">
       <button
-        class="media-trigger"
+        type="button"
+        class="relative block size-full cursor-pointer border-0 bg-transparent p-0"
         data-nav={item.id}
         tabindex={item.id === tabStopId ? 0 : -1}
         aria-current={item.id === selectedId}
@@ -495,30 +494,41 @@
       >
         {@render media(item, true)}
         {#if screenshot}
-          <span class="badge badge-right">{t('library-screenshot')}</span>
+          <span class="pointer-events-none absolute right-2 bottom-2">
+            <Badge variant="media">{t('library-screenshot')}</Badge>
+          </span>
         {:else}
-          <span class="badge badge-right mono">{clock(item.duration_ms)}</span>
+          <span class="pointer-events-none absolute right-2 bottom-2">
+            <Badge variant="media" mono>{clock(item.duration_ms)}</Badge>
+          </span>
           {#if item.video?.height}
-            <span class="badge badge-left mono">{item.video.height}p{item.video.fps ? ` ${item.video.fps}` : ''}</span>
+            <span class="pointer-events-none absolute bottom-2 left-2">
+              <Badge variant="media" mono>{item.video.height}p{item.video.fps ? ` ${item.video.fps}` : ''}</Badge>
+            </span>
           {/if}
         {/if}
         {#if multi && inSelection}
-          <span class="check" aria-hidden="true"><Check size={14} /></span>
+          <span
+            class="absolute top-2 left-2 grid size-5 place-items-center rounded-sm bg-accent text-accent-foreground"
+            aria-hidden="true"
+          >
+            <Check size={13} />
+          </span>
         {/if}
       </button>
-      {@render favButton(item)}
+      {@render favButton(item, true)}
     </div>
 
-    <div class="card-body">
-      <!-- The same as the picture above, out of the tab order. -->
+    <div class="flex flex-col gap-1.5 p-2.5">
       <button
-        class="card-title-btn"
+        type="button"
+        class="flex cursor-pointer flex-col gap-0.5 border-0 bg-transparent p-0 text-left"
         tabindex="-1"
         onclick={(e) => select(item, e)}
         ondblclick={() => onOpenItem(item)}
       >
-        <span class="game-name">{item.title ?? item.game.name}</span>
-        <span class="meta-date mono">{formatDate(item.created_at)}</span>
+        <span class="truncate text-sm font-medium text-foreground">{item.title ?? item.game.name}</span>
+        <span class="font-mono text-2xs tabular-nums text-secondary">{formatDate(item.created_at)}</span>
       </button>
       {@render tagList(item, 3)}
     </div>
@@ -530,8 +540,12 @@
   {@const selected = item.id === selectedId || inSelection}
   {@const screenshot = item.kind === 'screenshot'}
   <article
-    class="row"
-    class:selected
+    class={cn(
+      'group flex items-center gap-2 rounded-md border px-2 py-1.5 transition-colors duration-150 ease-fluid',
+      selected
+        ? 'border-accent bg-elevated ring-1 ring-accent'
+        : 'border-subtle bg-surface hover:border-strong hover:bg-elevated',
+    )}
     role="listitem"
     oncontextmenu={(e) => {
       e.preventDefault();
@@ -539,7 +553,8 @@
     }}
   >
     <button
-      class="row-main"
+      type="button"
+      class="row-grid min-w-0 flex-1 cursor-pointer items-center gap-3 border-0 bg-transparent p-0 text-left"
       data-nav={item.id}
       tabindex={item.id === tabStopId ? 0 : -1}
       aria-current={item.id === selectedId}
@@ -548,42 +563,56 @@
       ondblclick={() => onOpenItem(item)}
       aria-label={`${item.title ?? item.game.name} · ${formatDate(item.created_at)}`}
     >
-      <span class="row-thumb">
+      <span class="relative aspect-video w-16 shrink-0 overflow-hidden rounded-xs bg-media">
         {@render media(item, false)}
         {#if multi && inSelection}
-          <span class="check" aria-hidden="true"><Check size={12} /></span>
+          <span
+            class="absolute inset-0 grid place-items-center bg-accent-soft text-accent"
+            aria-hidden="true"
+          >
+            <Check size={14} />
+          </span>
         {/if}
       </span>
-      <span class="row-title">
-        <span class="game-name">{item.title ?? item.game.name}</span>
+      <span class="flex min-w-0 flex-col">
+        <span class="truncate text-sm font-medium text-foreground">{item.title ?? item.game.name}</span>
         {#if item.title}
-          <span class="row-sub">{item.game.name}</span>
+          <span class="truncate text-xs text-secondary">{item.game.name}</span>
         {/if}
       </span>
-      <span class="row-cell mono">{formatDate(item.created_at)}</span>
-      <span class="row-cell mono">{screenshot ? t('library-screenshot') : clock(item.duration_ms)}</span>
-      <span class="row-cell mono">{item.video?.height ? `${item.video.height}p${item.video.fps && !screenshot ? ` ${item.video.fps}` : ''}` : ''}</span>
-      <span class="row-cell mono">{item.size_bytes ? formatBytes(item.size_bytes, currentLang()) : ''}</span>
+      <span class="whitespace-nowrap font-mono text-xs tabular-nums text-secondary">{formatDate(item.created_at)}</span>
+      <span class="whitespace-nowrap text-right font-mono text-xs tabular-nums text-foreground">
+        {screenshot ? t('library-screenshot') : clock(item.duration_ms)}
+      </span>
+      <span class="whitespace-nowrap text-right font-mono text-xs tabular-nums text-secondary">
+        {item.video?.height ? `${item.video.height}p${item.video.fps && !screenshot ? ` ${item.video.fps}` : ''}` : ''}
+      </span>
+      <span class="whitespace-nowrap text-right font-mono text-xs tabular-nums text-secondary">
+        {item.size_bytes ? formatBytes(item.size_bytes, currentLang()) : ''}
+      </span>
     </button>
     {@render tagList(item, 2)}
-    {@render favButton(item)}
+    {@render favButton(item, false)}
   </article>
 {/snippet}
 
-<section class="library" aria-label={t('nav-library')}>
-  <header class="toolbar">
-    <div class="toolbar-left">
+<section class="flex min-h-0 min-w-0 flex-1 flex-col bg-canvas" aria-label={t('nav-library')}>
+  <header class="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-subtle bg-surface px-3.5">
+    <div class="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
       {#if multi}
-        <span class="result-count mono" aria-live="polite">{t('library-selected', { count: selectedItems.length })}</span>
-        <button
-          class="btn btn-sm"
+        <span class="shrink-0 font-mono text-xs font-medium tabular-nums text-accent" aria-live="polite">
+          {t('library-selected', { count: selectedItems.length })}
+        </span>
+        <Button
+          variant="default"
+          size="sm"
           disabled={batchBusy}
           onclick={() => batch(() => onBatchFavorite(selectedItems, !allFavorite))}
         >
-          <Star size={14} fill={allFavorite ? 'currentColor' : 'none'} aria-hidden="true" />
+          <Star size={13} fill={allFavorite ? 'currentColor' : 'none'} aria-hidden="true" />
           {allFavorite ? t('library-favorite-remove') : t('library-favorite-add')}
-        </button>
-        <div class="batch-tag">
+        </Button>
+        <div class="w-44">
           <TagInput
             suggestions={allTags}
             placeholder={t('tags-placeholder')}
@@ -591,149 +620,181 @@
             onAdd={(tag) => batch(() => onBatchTag(selectedItems, tag))}
           />
         </div>
-        <button
-          class="btn btn-sm"
-          class:btn-danger={confirmBatchDelete}
+        <Button
+          variant={confirmBatchDelete ? 'danger' : 'default'}
+          size="sm"
           disabled={batchBusy}
           onclick={batchDelete}
           onblur={() => (confirmBatchDelete = false)}
         >
-          <Trash2 size={14} aria-hidden="true" />
+          <Trash2 size={13} aria-hidden="true" />
           {confirmBatchDelete
             ? t('library-delete-selected-confirm', { count: selectedItems.length })
             : t('library-delete-selected', { count: selectedItems.length })}
-        </button>
-        <button
-          class="btn btn-ghost btn-icon"
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon"
           onclick={() => onSelectionChange(selectedId ? [selectedId] : [], selectedId)}
           aria-label={t('library-select-clear')}
           title={t('library-select-clear')}
         >
-          <X />
-        </button>
+          <X size={15} />
+        </Button>
       {:else}
-        <span class="result-count mono">{t('library-count', { count: items.length })}</span>
+        <span class="shrink-0 font-mono text-xs tabular-nums text-secondary">
+          {t('library-count', { count: items.length })}
+        </span>
         {#if hasFilters}
           {#if kind !== 'all'}
-            <span class="chip">{kind === 'clip' ? t('nav-clips') : t('nav-screenshots')}</span>
+            <Badge>{kind === 'clip' ? t('nav-clips') : t('nav-screenshots')}</Badge>
           {/if}
           {#if favoritesOnly}
-            <span class="chip"><Star size={12} aria-hidden="true" />{t('nav-favorites')}</span>
+            <Badge variant="accent"><Star size={11} aria-hidden="true" />{t('nav-favorites')}</Badge>
           {/if}
           {#if selectedGame}
-            <span class="chip">{selectedGame}</span>
+            <Badge>{selectedGame}</Badge>
           {/if}
           {#if selectedTag}
-            <span class="chip">#{selectedTag}</span>
+            <Badge variant="accent">#{selectedTag}</Badge>
           {/if}
           {#if search.trim()}
-            <span class="chip">“{search.trim()}”</span>
+            <Badge>“{search.trim()}”</Badge>
           {/if}
-          <button class="btn btn-sm btn-ghost" onclick={onClearFilters}>{t('library-filter-clear')}</button>
+          <Button variant="ghost" size="xs" onclick={onClearFilters}>{t('library-filter-clear')}</Button>
         {/if}
       {/if}
     </div>
 
-    <div class="toolbar-right">
+    <div class="flex shrink-0 items-center gap-1.5">
       <Dropdown value={sort} options={sortOptions} onchange={onSortChange} ariaLabel={t('library-sort-label')} />
-      <div class="segmented" role="group" aria-label={t('library-layout')}>
+      <div
+        class="inline-flex items-center rounded-md border border-subtle bg-canvas p-0.5"
+        role="group"
+        aria-label={t('library-layout')}
+      >
         <button
-          class="btn btn-ghost btn-icon"
-          class:on={layout === 'grid'}
+          type="button"
+          class={cn(
+            'grid size-6 cursor-pointer place-items-center rounded-sm transition-colors duration-150',
+            layout === 'grid' ? 'bg-elevated text-foreground shadow-surface' : 'text-secondary hover:text-foreground',
+          )}
           aria-pressed={layout === 'grid'}
           onclick={() => (layout = 'grid')}
           title={t('library-layout-grid')}
           aria-label={t('library-layout-grid')}
         >
-          <LayoutGrid />
+          <LayoutGrid size={14} />
         </button>
         <button
-          class="btn btn-ghost btn-icon"
-          class:on={layout === 'list'}
+          type="button"
+          class={cn(
+            'grid size-6 cursor-pointer place-items-center rounded-sm transition-colors duration-150',
+            layout === 'list' ? 'bg-elevated text-foreground shadow-surface' : 'text-secondary hover:text-foreground',
+          )}
           aria-pressed={layout === 'list'}
           onclick={() => (layout = 'list')}
           title={t('library-layout-list')}
           aria-label={t('library-layout-list')}
         >
-          <List />
+          <List size={14} />
         </button>
       </div>
-      <button
-        class="btn btn-ghost btn-icon"
+      <Button
+        variant="ghost"
+        size="icon"
         onclick={onRefresh}
         title={t('library-refresh')}
         aria-label={t('library-refresh')}
       >
-        <RefreshCw />
-      </button>
+        <RefreshCw size={14} />
+      </Button>
       {#if !inspectorOpen}
-        <button
-          class="btn btn-ghost btn-icon"
+        <Button
+          variant="ghost"
+          size="icon"
           onclick={onShowInspector}
           title={t('inspector-show')}
           aria-label={t('inspector-show')}
         >
-          <PanelRightOpen />
-        </button>
+          <PanelRightOpen size={15} />
+        </Button>
       {/if}
     </div>
   </header>
 
-  <div class="content">
+  <div class="flex-1 overflow-y-auto p-4">
     {#if selectedGame && (selectedGameArtwork?.header || selectedGameArtwork?.cover)}
-      <div class="game-banner">
+      <div class="relative mb-5 overflow-hidden rounded-xl border border-subtle bg-surface">
         {#if selectedGameArtwork.header}
-          <img class="game-banner-bg" src={convertFileSrc(selectedGameArtwork.header)} alt="" />
+          <img
+            class="pointer-events-none absolute inset-0 size-full object-cover opacity-25 blur-xs"
+            src={convertFileSrc(selectedGameArtwork.header)}
+            alt=""
+          />
         {/if}
-        <div class="game-banner-inner">
+        <div class="relative flex items-center gap-4 p-4">
           {#if selectedGameArtwork.cover}
-            <img class="game-cover" src={convertFileSrc(selectedGameArtwork.cover)} alt={selectedGame} />
+            <img
+              class="h-20 w-14 shrink-0 rounded-md border border-strong object-cover shadow-popover"
+              src={convertFileSrc(selectedGameArtwork.cover)}
+              alt={selectedGame}
+            />
           {/if}
-          <div class="game-banner-meta">
-            <h2>{selectedGame}</h2>
-            <span class="game-banner-count mono">{t('library-count', { count: items.length })}</span>
+          <div class="flex flex-col gap-1">
+            <h2 class="m-0 text-lg font-semibold tracking-tight text-foreground">{selectedGame}</h2>
+            <span class="font-mono text-xs tabular-nums text-secondary">
+              {t('library-count', { count: items.length })}
+            </span>
           </div>
         </div>
       </div>
     {/if}
+
     {#if error}
-      <div class="state-box" role="alert">
-        <p class="state-title">{t('library-error', { error })}</p>
+      <div class="mx-auto my-12 flex max-w-md flex-col items-center gap-2 rounded-xl border border-danger bg-danger-soft p-6 text-center" role="alert">
+        <p class="m-0 text-sm font-medium text-danger">{t('library-error', { error })}</p>
       </div>
     {:else if totalItems === 0}
-      <div class="state-box">
-        <Clapperboard size={32} class="state-icon" aria-hidden="true" />
-        <p class="state-title">{t('library-empty')}</p>
-        <p class="state-hint">{t('library-empty-hint')}</p>
+      <div class="mx-auto my-16 flex max-w-sm flex-col items-center gap-2.5 text-center">
+        <div class="grid size-12 place-items-center rounded-xl border border-subtle bg-surface text-secondary shadow-surface">
+          <Clapperboard size={24} aria-hidden="true" />
+        </div>
+        <p class="m-0 text-base font-medium text-foreground">{t('library-empty')}</p>
+        <p class="m-0 text-sm text-secondary">{t('library-empty-hint')}</p>
       </div>
     {:else if items.length === 0}
-      <div class="state-box">
-        <p class="state-title">{t('library-no-results')}</p>
-        <button class="btn btn-primary" onclick={onClearFilters}>{t('library-filter-clear')}</button>
+      <div class="mx-auto my-16 flex max-w-sm flex-col items-center gap-3 text-center">
+        <p class="m-0 text-base font-medium text-foreground">{t('library-no-results')}</p>
+        <Button variant="primary" size="sm" onclick={onClearFilters}>{t('library-filter-clear')}</Button>
       </div>
     {:else}
       <!-- svelte-ignore a11y_no_static_element_interactions: arrow keys bubble up from the items' buttons -->
-      <div class="items" bind:this={itemsBox} onkeydown={onItemsKeydown}>
+      <div class="flex flex-col gap-5" bind:this={itemsBox} onkeydown={onItemsKeydown}>
         {#each sections as section (section.day ?? 'all')}
-          {#if section.day !== null}
-            <h3 class="day-heading">
-              <span>{dayLabel(section.day)}</span>
-              <span class="day-count mono">{t('library-count', { count: section.total })}</span>
-            </h3>
-          {/if}
-          <div class={layout === 'grid' ? 'grid' : 'rows'} role="list">
-            {#each section.items as item (item.id)}
-              {#if layout === 'grid'}
-                {@render card(item)}
-              {:else}
-                {@render row(item)}
-              {/if}
-            {/each}
+          <div class="flex flex-col gap-2.5">
+            {#if section.day !== null}
+              <h3 class="m-0 flex items-baseline justify-between gap-2 border-b border-subtle pb-1.5 text-xs font-semibold text-foreground">
+                <span class="capitalize">{dayLabel(section.day)}</span>
+                <span class="font-mono text-2xs font-normal tabular-nums text-secondary">
+                  {t('library-count', { count: section.total })}
+                </span>
+              </h3>
+            {/if}
+            <div class={layout === 'grid' ? 'cards-grid' : 'flex flex-col gap-1.5'} role="list">
+              {#each section.items as item (item.id)}
+                {#if layout === 'grid'}
+                  {@render card(item)}
+                {:else}
+                  {@render row(item)}
+                {/if}
+              {/each}
+            </div>
           </div>
         {/each}
       </div>
       {#if visibleCount < items.length}
-        <div class="load-sentinel" bind:this={sentinel} aria-hidden="true"></div>
+        <div class="h-8" bind:this={sentinel} aria-hidden="true"></div>
       {/if}
     {/if}
   </div>
@@ -744,468 +805,20 @@
     x={menu.x}
     y={menu.y}
     entries={menuEntries}
-    ariaLabel={t('library-menu', { name: menu.item.title ?? menu.item.game.name })}
+    ariaLabel={menu.item.title ?? menu.item.game.name}
     onClose={closeMenu}
   />
 {/if}
 
 <style>
-  .library {
-    flex: 1;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    height: 100%;
-  }
-
-  .toolbar {
-    min-height: 44px;
-    flex-shrink: 0;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 4px 12px 4px 16px;
-    border-bottom: 1px solid var(--border-subtle);
-  }
-
-  .toolbar-left {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    min-width: 0;
-    flex-wrap: wrap;
-  }
-
-  .toolbar-right {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    flex-shrink: 0;
-  }
-
-  .result-count {
-    margin-right: 6px;
-    font-size: 12px;
-    color: var(--text-secondary);
-  }
-
-  .chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    padding: 2px 8px;
-    border-radius: var(--radius-pill);
-    border: 1px solid var(--border-subtle);
-    background: var(--bg-elevated);
-    color: var(--text-primary);
-    font-size: 12px;
-  }
-
-  .chip :global(svg) {
-    color: var(--accent);
-  }
-
-  .content {
-    flex: 1;
-    overflow-y: auto;
-    padding: 16px;
-  }
-
-  .game-banner {
-    position: relative;
-    overflow: hidden;
-    border-radius: var(--radius-md);
-    border: 1px solid var(--border-subtle);
-    background: var(--bg-elevated);
-    margin-bottom: 16px;
-    min-height: 112px;
-    display: flex;
-    align-items: center;
-  }
-
-  .game-banner-bg {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-    opacity: 0.28;
-    filter: blur(2px);
-    pointer-events: none;
-  }
-
-  .game-banner-inner {
-    position: relative;
-    display: flex;
-    align-items: center;
-    gap: 16px;
-    padding: 14px 18px;
-  }
-
-  .game-cover {
-    width: 58px;
-    height: 86px;
-    object-fit: cover;
-    border-radius: var(--radius-sm);
-    flex-shrink: 0;
-  }
-
-  .game-banner-meta h2 {
-    margin: 0 0 4px;
-    font-size: 18px;
-    font-weight: 600;
-  }
-
-  .game-banner-count {
-    font-size: 12px;
-    color: var(--text-secondary);
-  }
-
-  .grid {
+  .cards-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(228px, 1fr));
     gap: 12px;
   }
 
-  .card {
-    display: flex;
-    flex-direction: column;
-    border-radius: var(--radius-md);
-    overflow: hidden;
-    background: var(--bg-elevated);
-    border: 1px solid var(--border-subtle);
-    transition: border-color 120ms ease, box-shadow 120ms ease;
-    /* Smooth scrolling with 5,000+ clips (Phase 2 exit criterion). */
-    content-visibility: auto;
-    contain-intrinsic-size: auto 230px;
-  }
-
-  .card:hover {
-    border-color: var(--border-strong);
-  }
-
-  .card.selected {
-    border-color: var(--accent);
-    box-shadow: 0 0 0 1px var(--accent);
-  }
-
-  .media-wrap {
-    position: relative;
-    width: 100%;
-    aspect-ratio: 16 / 9;
-    background: var(--bg-media);
-  }
-
-  .media-trigger {
-    display: block;
-    width: 100%;
-    height: 100%;
-    padding: 0;
-    border: 0;
-    background: transparent;
-    cursor: pointer;
-    position: relative;
-  }
-
-  .media-trigger:focus-visible {
-    box-shadow: inset 0 0 0 2px var(--accent);
-  }
-
-  .media-trigger img,
-  .media-trigger video,
-  .blank {
-    display: block;
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-  }
-
-  .badge {
-    position: absolute;
-    bottom: 6px;
-    padding: 1px 6px;
-    border-radius: var(--radius-sm);
-    background: var(--media-scrim);
-    color: var(--text-on-media);
-    font-size: 11px;
-  }
-
-  .badge-right {
-    right: 6px;
-  }
-
-  .badge-left {
-    left: 6px;
-  }
-
-  .fav-btn {
-    position: absolute;
-    top: 6px;
-    right: 6px;
-    width: 26px;
-    height: 26px;
-    border-radius: var(--radius-sm);
-    border: 0;
-    background: var(--media-scrim);
-    color: var(--text-on-media);
+  .row-grid {
     display: grid;
-    place-items: center;
-    cursor: pointer;
-    opacity: 0;
-    transition: opacity 120ms ease;
-  }
-
-  .card:hover .fav-btn,
-  .fav-btn.is-fav,
-  .fav-btn:focus-visible {
-    opacity: 1;
-  }
-
-  .fav-btn.is-fav {
-    color: var(--accent);
-  }
-
-  .card-body {
-    padding: 8px 10px 10px;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-
-  .card-title-btn {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 2px 8px;
-    padding: 0;
-    border: 0;
-    background: transparent;
-    text-align: left;
-    cursor: pointer;
-  }
-
-  .game-name {
-    font-weight: 500;
-    color: var(--text-primary);
-  }
-
-  .meta-date {
-    font-size: 11px;
-    color: var(--text-secondary);
-  }
-
-  .card-tags {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px;
-  }
-
-  .mini-tag {
-    border: 1px solid var(--border-subtle);
-    padding: 1px 6px;
-    border-radius: var(--radius-pill);
-    background: transparent;
-    color: var(--text-secondary);
-    font-size: 11px;
-    cursor: pointer;
-  }
-
-  .mini-tag:hover {
-    border-color: var(--accent);
-    color: var(--text-primary);
-  }
-
-  .mini-tag-more {
-    font-size: 11px;
-    color: var(--text-secondary);
-    padding: 1px 4px;
-  }
-
-  .state-box {
-    max-width: 440px;
-    margin: 72px auto;
-    text-align: center;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 10px;
-  }
-
-  .state-box :global(.state-icon) {
-    color: var(--text-secondary);
-  }
-
-  .state-title {
-    margin: 0;
-    font-size: 14px;
-    font-weight: 600;
-    color: var(--text-primary);
-  }
-
-  .state-hint {
-    margin: 0;
-    color: var(--text-secondary);
-  }
-
-  .segmented {
-    display: flex;
-    gap: 2px;
-    padding: 2px;
-    border-radius: var(--radius-sm);
-    border: 1px solid var(--border-subtle);
-  }
-
-  .segmented .btn.on {
-    background: var(--bg-elevated-hover);
-    color: var(--text-primary);
-  }
-
-  .batch-tag {
-    width: 180px;
-  }
-
-  .day-heading {
-    display: flex;
-    align-items: baseline;
-    gap: 10px;
-    margin: 20px 0 10px;
-    font-size: 13px;
-    font-weight: 600;
-    color: var(--text-primary);
-  }
-
-  .items > .day-heading:first-child {
-    margin-top: 0;
-  }
-
-  .day-count {
-    font-size: 11px;
-    font-weight: 400;
-    color: var(--text-secondary);
-  }
-
-  .check {
-    position: absolute;
-    top: 6px;
-    left: 6px;
-    display: grid;
-    place-items: center;
-    width: 20px;
-    height: 20px;
-    border-radius: var(--radius-sm);
-    background: var(--accent);
-    color: var(--accent-text);
-  }
-
-  .rows {
-    display: flex;
-    flex-direction: column;
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-md);
-    overflow: hidden;
-  }
-
-  .row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding-right: 8px;
-    background: var(--bg-elevated);
-    border-bottom: 1px solid var(--border-subtle);
-    content-visibility: auto;
-    contain-intrinsic-size: auto 54px;
-  }
-
-  .row:last-child {
-    border-bottom: 0;
-  }
-
-  .row:hover {
-    background: var(--bg-elevated-hover);
-  }
-
-  .row.selected {
-    background: var(--accent-soft);
-    box-shadow: inset 2px 0 0 var(--accent);
-  }
-
-  .row-main {
-    flex: 1;
-    min-width: 0;
-    display: grid;
-    grid-template-columns: 80px minmax(0, 1fr) 150px 64px 72px 72px;
-    align-items: center;
-    gap: 12px;
-    padding: 4px 0 4px 4px;
-    border: 0;
-    background: transparent;
-    color: var(--text-primary);
-    text-align: left;
-    cursor: pointer;
-  }
-
-  .row-main:focus-visible {
-    outline: none;
-    box-shadow: inset 0 0 0 2px var(--accent);
-  }
-
-  .row-thumb {
-    position: relative;
-    width: 80px;
-    aspect-ratio: 16 / 9;
-    border-radius: var(--radius-sm);
-    overflow: hidden;
-    background: var(--bg-media);
-  }
-
-  .row-thumb img,
-  .row-thumb .blank {
-    display: block;
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-  }
-
-  .row-thumb .check {
-    top: 3px;
-    left: 3px;
-    width: 16px;
-    height: 16px;
-  }
-
-  .row-title {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-    overflow-wrap: anywhere;
-  }
-
-  .row-sub {
-    font-size: 11px;
-    color: var(--text-secondary);
-  }
-
-  .row-cell {
-    font-size: 12px;
-    color: var(--text-secondary);
-  }
-
-  .row .fav-btn {
-    position: static;
-    opacity: 0;
-    background: transparent;
-    color: var(--text-secondary);
-  }
-
-  .row:hover .fav-btn,
-  .row .fav-btn.is-fav,
-  .row .fav-btn:focus-visible {
-    opacity: 1;
-  }
-
-  .row .fav-btn.is-fav {
-    color: var(--accent);
+    grid-template-columns: 64px minmax(0, 1fr) auto 64px 72px 68px;
   }
 </style>

@@ -6,6 +6,7 @@
   import Check from '@lucide/svelte/icons/check';
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import { tick } from 'svelte';
+  import { cn } from '../lib/cn';
   import { typeahead } from '../lib/typeahead';
 
   type Option = { value: T; label: string };
@@ -36,6 +37,7 @@
   let top = $state(0);
   let left = $state(0);
   let minWidth = $state(0);
+  let opensAbove = $state(false);
   let trigger = $state<HTMLButtonElement>();
   let list = $state<HTMLUListElement>();
   let query = '';
@@ -60,6 +62,7 @@
     const r = trigger.getBoundingClientRect();
     const h = list.offsetHeight;
     const fitsBelow = r.bottom + 4 + h <= innerHeight - 8 || r.top - 4 - h < 8;
+    opensAbove = !fitsBelow;
     top = fitsBelow ? r.bottom + 4 : r.top - 4 - h;
     left = Math.max(8, Math.min(r.left, innerWidth - list.offsetWidth - 8));
   }
@@ -176,9 +179,11 @@
   bind:this={trigger}
   {id}
   type="button"
-  class="trigger"
-  class:mono
-  class:open
+  class={cn(
+    'inline-flex h-8 cursor-pointer items-center justify-between gap-2 whitespace-nowrap rounded-md border border-subtle bg-elevated px-2.5 text-sm text-foreground shadow-surface select-none transition-colors duration-150 ease-fluid hover:border-strong hover:bg-elevated-hover disabled:cursor-not-allowed disabled:opacity-45',
+    open && 'border-strong bg-elevated-hover',
+    mono && 'font-mono tabular-nums',
+  )}
   role="combobox"
   aria-label={ariaLabel}
   aria-haspopup="listbox"
@@ -195,8 +200,12 @@
   onkeydown={onKeydown}
   onblur={close}
 >
-  <span>{selectedLabel}</span>
-  <ChevronDown size={14} aria-hidden="true" />
+  <span class="truncate">{selectedLabel}</span>
+  <ChevronDown
+    size={14}
+    class={cn('shrink-0 text-secondary transition-transform duration-150 ease-fluid', open && 'rotate-180')}
+    aria-hidden="true"
+  />
 </button>
 
 {#if open}
@@ -204,7 +213,10 @@
   <ul
     bind:this={list}
     id={`${uid}-list`}
-    class="list"
+    class={cn(
+      'animate-popover fixed z-50 m-0 max-h-72 w-max max-w-sm list-none overflow-y-auto scroll-py-1 rounded-lg border border-strong bg-elevated p-1 shadow-popover',
+      opensAbove ? 'origin-bottom' : 'origin-top',
+    )}
     role="listbox"
     aria-label={ariaLabel}
     style:top={`${top}px`}
@@ -218,91 +230,20 @@
         id={`${uid}-${i}`}
         role="option"
         aria-selected={i === selectedIndex}
-        class:active={i === active}
-        class:mono
+        class={cn(
+          'flex cursor-pointer items-center justify-between gap-4 whitespace-nowrap rounded-sm px-2 py-1.5 text-sm select-none transition-colors duration-100',
+          i === active ? 'bg-elevated-hover text-foreground' : 'text-secondary',
+          i === selectedIndex && 'font-medium text-foreground',
+          mono && 'font-mono tabular-nums',
+        )}
         onpointerenter={() => (active = i)}
         onclick={() => choose(i)}
       >
         <span>{option.label}</span>
         {#if i === selectedIndex}
-          <Check size={14} aria-hidden="true" />
+          <Check size={14} class="shrink-0 text-accent" aria-hidden="true" />
         {/if}
       </li>
     {/each}
   </ul>
 {/if}
-
-<style>
-  .trigger {
-    display: inline-flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 5px 8px 5px 10px;
-    border-radius: var(--radius-sm);
-    border: 1px solid var(--border-subtle);
-    background: var(--bg-elevated);
-    color: var(--text-primary);
-    white-space: nowrap;
-    cursor: pointer;
-    transition: border-color 120ms ease, background 120ms ease;
-  }
-
-  .trigger :global(svg) {
-    flex-shrink: 0;
-    color: var(--text-secondary);
-  }
-
-  .trigger:hover:not(:disabled),
-  .trigger.open {
-    border-color: var(--border-strong);
-    background: var(--bg-elevated-hover);
-  }
-
-  .trigger:disabled {
-    opacity: 0.45;
-    cursor: not-allowed;
-  }
-
-  .list {
-    position: fixed;
-    z-index: 200;
-    margin: 0;
-    padding: 4px;
-    list-style: none;
-    width: max-content;
-    max-width: calc(100vw - 16px);
-    max-height: 280px;
-    overflow-y: auto;
-    background: var(--bg-elevated);
-    border: 1px solid var(--border-strong);
-    border-radius: var(--radius-md);
-    box-shadow: var(--shadow-md);
-  }
-
-  li {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 16px;
-    padding: 6px 8px;
-    border-radius: var(--radius-sm);
-    color: var(--text-secondary);
-    white-space: nowrap;
-    cursor: pointer;
-  }
-
-  li.active {
-    background: var(--bg-elevated-hover);
-    color: var(--text-primary);
-  }
-
-  li[aria-selected='true'] {
-    color: var(--text-primary);
-    font-weight: 500;
-  }
-
-  li :global(svg) {
-    color: var(--accent);
-  }
-</style>

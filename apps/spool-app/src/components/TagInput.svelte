@@ -4,6 +4,7 @@
   // pick a suggestion announced through aria-activedescendant, Enter adds it
   // (or the text typed when none is picked), Escape closes the list.
   import { tick } from 'svelte';
+  import { cn } from '../lib/cn';
 
   let {
     suggestions,
@@ -80,9 +81,9 @@
   }
 </script>
 
-<div class="tag-input">
+<div class="relative min-w-0 flex-1">
   <input
-    class="input"
+    class="h-8 w-full rounded-md border border-subtle bg-elevated px-2.5 text-sm text-foreground placeholder:text-muted transition-colors duration-150 ease-fluid hover:border-strong disabled:cursor-not-allowed disabled:opacity-45"
     type="text"
     role="combobox"
     aria-label={ariaLabel}
@@ -103,14 +104,23 @@
     onkeydown={onKeydown}
     onblur={() => (open = false)}
   />
-  <ul id={`${uid}-list`} class="list" role="listbox" aria-label={ariaLabel} hidden={!expanded}>
+  <ul
+    id={`${uid}-list`}
+    class="animate-popover absolute inset-x-0 top-full z-40 mt-1 origin-top list-none rounded-lg border border-strong bg-elevated p-1 shadow-popover"
+    role="listbox"
+    aria-label={ariaLabel}
+    hidden={!expanded}
+  >
     {#each matches as tag, i (tag)}
       <!-- svelte-ignore a11y_click_events_have_key_events: keys stay on the combobox -->
       <li
         id={`${uid}-${i}`}
         role="option"
         aria-selected={i === active}
-        class:active={i === active}
+        class={cn(
+          'cursor-pointer break-all rounded-sm px-2 py-1 text-sm select-none transition-colors duration-100',
+          i === active ? 'bg-elevated-hover text-foreground' : 'text-secondary',
+        )}
         onpointerdown={(e) => e.preventDefault()}
         onpointerenter={() => (active = i)}
         onclick={() => void add(tag)}
@@ -120,47 +130,3 @@
     {/each}
   </ul>
 </div>
-
-<style>
-  .tag-input {
-    position: relative;
-    flex: 1;
-    min-width: 0;
-  }
-
-  .tag-input .input {
-    width: 100%;
-  }
-
-  .list {
-    position: absolute;
-    z-index: 50;
-    top: calc(100% + 4px);
-    left: 0;
-    right: 0;
-    margin: 0;
-    padding: 4px;
-    list-style: none;
-    background: var(--bg-elevated);
-    border: 1px solid var(--border-strong);
-    border-radius: var(--radius-md);
-    box-shadow: var(--shadow-md);
-  }
-
-  .list[hidden] {
-    display: none;
-  }
-
-  li {
-    padding: 5px 8px;
-    border-radius: var(--radius-sm);
-    color: var(--text-secondary);
-    overflow-wrap: anywhere;
-    cursor: pointer;
-  }
-
-  li.active {
-    background: var(--bg-elevated-hover);
-    color: var(--text-primary);
-  }
-</style>

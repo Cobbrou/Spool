@@ -14,6 +14,7 @@
   import { Gamepad2 } from '@lucide/svelte';
   import { t } from '../i18n.svelte';
   import { formatGamepadCombo, pressedGamepadButtons } from '../lib/gamepad';
+  import Button from './ui/Button.svelte';
 
   let {
     id,
@@ -90,50 +91,23 @@
 
 <svelte:window onkeydown={handleKeyDown} />
 
-<div class="gamepad-field">
+<div class="inline-flex items-center gap-1.5">
   <input
     {id}
-    class="input mono gamepad-input"
+    class="h-8 w-36 rounded-md border border-subtle bg-elevated px-2.5 font-mono text-xs tabular-nums text-foreground placeholder:text-muted transition-colors duration-150 hover:border-strong disabled:opacity-45"
     type="text"
     bind:value
     placeholder={placeholder || 'LB+RB+Back'}
     disabled={recording}
   />
-  <button
-    type="button"
-    class="btn btn-sm record-btn"
-    class:recording
+  <Button
+    variant={recording ? 'primary' : 'default'}
+    size="sm"
     onclick={startRecording}
     aria-pressed={recording}
     title={t('gamepad-record-hint')}
   >
     <Gamepad2 size={14} strokeWidth={1.5} aria-hidden="true" />
     <span>{recordLabel}</span>
-  </button>
+  </Button>
 </div>
-
-<style>
-  .gamepad-field {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-  }
-
-  .gamepad-input {
-    width: 150px;
-    font-size: 12px;
-  }
-
-  .record-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    white-space: nowrap;
-  }
-
-  .record-btn.recording {
-    border-color: var(--accent);
-    background: var(--accent-soft);
-    color: var(--text-primary);
-  }
-</style>

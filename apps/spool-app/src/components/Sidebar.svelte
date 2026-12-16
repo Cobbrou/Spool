@@ -9,9 +9,11 @@
   import Star from '@lucide/svelte/icons/star';
   import { convertFileSrc } from '@tauri-apps/api/core';
   import { currentLang, t } from '../i18n.svelte';
+  import { cn } from '../lib/cn';
   import type { FacetCount } from '../lib/filter';
   import { formatBytes } from '../lib/library';
   import type { DaemonInfo, FilterKind, GameArtworkInfo, QueueSummary } from '../types';
+  import ProximityList from './ui/ProximityList.svelte';
 
   type View = 'library' | 'settings';
 
@@ -74,87 +76,186 @@
           ? t('daemon-playing', { game: daemon.game })
           : t('daemon-online'),
   );
+  const isLive = $derived(Boolean(daemon) && !daemon?.recording);
+  const isRecording = $derived(Boolean(daemon?.recording));
   const pending = $derived((syncSummary?.queued ?? 0) + (syncSummary?.uploading ?? 0));
   // Disk usage per game (LIB-13), and in all.
   const gamesBytes = $derived(games.reduce((sum, game) => sum + (game.bytes ?? 0), 0));
+
+  const navItemBase =
+    'relative z-10 flex min-h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-sm select-none transition-colors duration-150 ease-fluid';
 </script>
 
-<aside class="sidebar" aria-label={t('nav-library')}>
-  <nav class="nav-scroll">
-    <div class="nav-group">
-      <span class="group-label label-caps">{t('nav-library')}</span>
-      <button class="nav-item" class:active={isAll} aria-current={isAll} onclick={() => onSelectLibrary('all', false)}>
-        <span class="nav-label"><LayoutGrid aria-hidden="true" />{t('nav-all')}</span>
-        <span class="count mono">{totalCount}</span>
-      </button>
-      <button class="nav-item" class:active={isClips} aria-current={isClips} onclick={() => onSelectLibrary('clip', false)}>
-        <span class="nav-label"><Film aria-hidden="true" />{t('nav-clips')}</span>
-        <span class="count mono">{clipCount}</span>
-      </button>
-      <button
-        class="nav-item"
-        class:active={isScreenshots}
-        aria-current={isScreenshots}
-        onclick={() => onSelectLibrary('screenshot', false)}
-      >
-        <span class="nav-label"><Image aria-hidden="true" />{t('nav-screenshots')}</span>
-        <span class="count mono">{screenshotCount}</span>
-      </button>
-      <button
-        class="nav-item"
-        class:active={isFavorites}
-        aria-current={isFavorites}
-        onclick={() => onSelectLibrary('all', true)}
-      >
-        <span class="nav-label"><Star aria-hidden="true" />{t('nav-favorites')}</span>
-        <span class="count mono">{favoriteCount}</span>
-      </button>
+<aside
+  class="flex h-full w-56 shrink-0 flex-col border-r border-subtle bg-surface select-none"
+  aria-label={t('nav-library')}
+>
+  <nav class="flex flex-1 flex-col gap-4 overflow-y-auto px-2 py-2.5">
+    <div class="flex flex-col gap-1">
+      <span class="label-caps px-2.5 py-1">{t('nav-library')}</span>
+      <ProximityList>
+        <button
+          type="button"
+          data-proximity-item
+          class={cn(
+            navItemBase,
+            isAll ? 'bg-elevated font-medium text-foreground shadow-surface' : 'text-secondary hover:text-foreground',
+          )}
+          aria-current={isAll}
+          onclick={() => onSelectLibrary('all', false)}
+        >
+          {#if isAll}
+            <span class="absolute left-0 top-1.5 bottom-1.5 w-0.5 rounded-r-full bg-accent" aria-hidden="true"></span>
+          {/if}
+          <span class="inline-flex min-w-0 items-center gap-2">
+            <LayoutGrid size={15} class={isAll ? 'shrink-0 text-accent' : 'shrink-0'} aria-hidden="true" />
+            <span class="truncate">{t('nav-all')}</span>
+          </span>
+          <span class="shrink-0 font-mono text-2xs tabular-nums text-secondary">{totalCount}</span>
+        </button>
+
+        <button
+          type="button"
+          data-proximity-item
+          class={cn(
+            navItemBase,
+            isClips ? 'bg-elevated font-medium text-foreground shadow-surface' : 'text-secondary hover:text-foreground',
+          )}
+          aria-current={isClips}
+          onclick={() => onSelectLibrary('clip', false)}
+        >
+          {#if isClips}
+            <span class="absolute left-0 top-1.5 bottom-1.5 w-0.5 rounded-r-full bg-accent" aria-hidden="true"></span>
+          {/if}
+          <span class="inline-flex min-w-0 items-center gap-2">
+            <Film size={15} class={isClips ? 'shrink-0 text-accent' : 'shrink-0'} aria-hidden="true" />
+            <span class="truncate">{t('nav-clips')}</span>
+          </span>
+          <span class="shrink-0 font-mono text-2xs tabular-nums text-secondary">{clipCount}</span>
+        </button>
+
+        <button
+          type="button"
+          data-proximity-item
+          class={cn(
+            navItemBase,
+            isScreenshots
+              ? 'bg-elevated font-medium text-foreground shadow-surface'
+              : 'text-secondary hover:text-foreground',
+          )}
+          aria-current={isScreenshots}
+          onclick={() => onSelectLibrary('screenshot', false)}
+        >
+          {#if isScreenshots}
+            <span class="absolute left-0 top-1.5 bottom-1.5 w-0.5 rounded-r-full bg-accent" aria-hidden="true"></span>
+          {/if}
+          <span class="inline-flex min-w-0 items-center gap-2">
+            <Image size={15} class={isScreenshots ? 'shrink-0 text-accent' : 'shrink-0'} aria-hidden="true" />
+            <span class="truncate">{t('nav-screenshots')}</span>
+          </span>
+          <span class="shrink-0 font-mono text-2xs tabular-nums text-secondary">{screenshotCount}</span>
+        </button>
+
+        <button
+          type="button"
+          data-proximity-item
+          class={cn(
+            navItemBase,
+            isFavorites
+              ? 'bg-elevated font-medium text-foreground shadow-surface'
+              : 'text-secondary hover:text-foreground',
+          )}
+          aria-current={isFavorites}
+          onclick={() => onSelectLibrary('all', true)}
+        >
+          {#if isFavorites}
+            <span class="absolute left-0 top-1.5 bottom-1.5 w-0.5 rounded-r-full bg-accent" aria-hidden="true"></span>
+          {/if}
+          <span class="inline-flex min-w-0 items-center gap-2">
+            <Star size={15} class={isFavorites ? 'shrink-0 text-accent' : 'shrink-0'} aria-hidden="true" />
+            <span class="truncate">{t('nav-favorites')}</span>
+          </span>
+          <span class="shrink-0 font-mono text-2xs tabular-nums text-secondary">{favoriteCount}</span>
+        </button>
+      </ProximityList>
     </div>
 
     {#if games.length > 0}
-      <div class="nav-group">
-        <span class="group-label label-caps games-label">
+      <div class="flex flex-col gap-1">
+        <span class="label-caps flex items-center justify-between gap-2 px-2.5 py-1">
           <span>{t('nav-games')}</span>
           {#if gamesBytes > 0}
-            <span class="games-total mono" title={t('nav-games-size')}>{formatBytes(gamesBytes, currentLang())}</span>
+            <span class="font-mono font-normal normal-case tracking-normal tabular-nums text-secondary" title={t('nav-games-size')}>
+              {formatBytes(gamesBytes, currentLang())}
+            </span>
           {/if}
         </span>
-        {#each games as game (game.name)}
-          {@const art = gameArtwork[game.name]}
-          {@const active = view === 'library' && selectedGame?.toLowerCase() === game.name.toLowerCase()}
-          <button
-            class="nav-item"
-            class:active
-            aria-current={active}
-            onclick={() => onSelectGame(active ? null : game.name)}
-          >
-            <span class="nav-label">
-              {#if art?.icon}
-                <img class="game-icon" src={convertFileSrc(art.icon)} alt="" loading="lazy" />
-              {:else}
-                <span class="game-monogram" aria-hidden="true">{game.name.slice(0, 2).toUpperCase()}</span>
+        <ProximityList>
+          {#each games as game (game.name)}
+            {@const art = gameArtwork[game.name]}
+            {@const active = view === 'library' && selectedGame?.toLowerCase() === game.name.toLowerCase()}
+            <button
+              type="button"
+              data-proximity-item
+              class={cn(
+                navItemBase,
+                active ? 'bg-elevated font-medium text-foreground shadow-surface' : 'text-secondary hover:text-foreground',
+              )}
+              aria-current={active}
+              onclick={() => onSelectGame(active ? null : game.name)}
+            >
+              {#if active}
+                <span class="absolute left-0 top-1.5 bottom-1.5 w-0.5 rounded-r-full bg-accent" aria-hidden="true"></span>
               {/if}
-              <span>{game.name}</span>
-            </span>
-            <span class="game-stats mono">
-              <span class="count">{game.count}</span>
-              {#if game.bytes}
-                <span class="size">{formatBytes(game.bytes, currentLang())}</span>
-              {/if}
-            </span>
-          </button>
-        {/each}
+              <span class="inline-flex min-w-0 items-center gap-2">
+                {#if art?.icon}
+                  <img
+                    class="size-4 shrink-0 rounded-xs object-cover ring-1 ring-subtle"
+                    src={convertFileSrc(art.icon)}
+                    alt=""
+                    loading="lazy"
+                  />
+                {:else}
+                  <span
+                    class="inline-grid size-4 shrink-0 place-items-center rounded-xs border border-subtle bg-elevated font-mono text-2xs font-bold text-secondary"
+                    aria-hidden="true"
+                  >
+                    {game.name.slice(0, 1).toUpperCase()}
+                  </span>
+                {/if}
+                <span class="truncate">{game.name}</span>
+              </span>
+              <span class="flex shrink-0 flex-col items-end font-mono leading-tight tabular-nums">
+                <span class="text-2xs text-secondary">{game.count}</span>
+                {#if game.bytes}
+                  <span class="text-2xs text-muted">{formatBytes(game.bytes, currentLang())}</span>
+                {/if}
+              </span>
+            </button>
+          {/each}
+        </ProximityList>
       </div>
     {/if}
 
     {#if tags.length > 0}
-      <div class="nav-group">
-        <span class="group-label label-caps">{t('nav-tags')}</span>
-        <div class="tag-cloud">
+      <div class="flex flex-col gap-1">
+        <span class="label-caps px-2.5 py-1">{t('nav-tags')}</span>
+        <div class="flex flex-wrap gap-1 px-1.5">
           {#each tags as tag (tag.name)}
             {@const active = view === 'library' && selectedTag?.toLowerCase() === tag.name.toLowerCase()}
-            <button class="tag-pill" class:active aria-pressed={active} onclick={() => onSelectTag(active ? null : tag.name)}>
-              #{tag.name} <span class="tag-count mono">{tag.count}</span>
+            <button
+              type="button"
+              class={cn(
+                'inline-flex cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-xs transition-colors duration-150 ease-fluid',
+                active
+                  ? 'border-accent bg-accent-soft text-foreground'
+                  : 'border-subtle bg-transparent text-secondary hover:border-strong hover:bg-elevated-hover hover:text-foreground',
+              )}
+              aria-pressed={active}
+              onclick={() => onSelectTag(active ? null : tag.name)}
+            >
+              <span>#{tag.name}</span>
+              <span class="font-mono text-2xs tabular-nums text-muted">{tag.count}</span>
             </button>
           {/each}
         </div>
@@ -162,286 +263,72 @@
     {/if}
   </nav>
 
-  <footer class="sidebar-footer">
+  <footer class="flex flex-col gap-2 border-t border-subtle p-2">
     {#if availableUpdateVersion}
-      <button class="update-pill" onclick={onOpenSettings}>
+      <button
+        type="button"
+        class="group flex w-full cursor-pointer items-center justify-between rounded-md border border-accent-border bg-accent-soft px-2.5 py-1.5 text-xs font-semibold text-foreground transition-colors duration-150 ease-fluid hover:border-accent hover:bg-accent hover:text-accent-foreground"
+        onclick={onOpenSettings}
+      >
         <span>{t('update-badge', { version: availableUpdateVersion })}</span>
-        <ArrowRight size={14} aria-hidden="true" />
+        <ArrowRight
+          size={14}
+          class="transition-transform duration-150 ease-fluid group-hover:translate-x-0.5"
+          aria-hidden="true"
+        />
       </button>
     {/if}
 
-    <div class="status-block">
-      <div class="status-line">
+    <div class="flex flex-col gap-1 rounded-md border border-subtle bg-canvas px-2.5 py-2 text-xs">
+      <div class="flex items-center gap-2 text-foreground">
         <span
-          class="dot"
-          class:live={Boolean(daemon) && !daemon?.recording}
-          class:recording={Boolean(daemon?.recording)}
+          class={cn(
+            'mx-0.5 size-1.5 shrink-0 rounded-full',
+            isRecording && 'bg-danger animate-pulse',
+            isLive && 'bg-live',
+            !isLive && !isRecording && 'bg-muted',
+          )}
           aria-hidden="true"
         ></span>
-        <span>{status}</span>
+        <span class="truncate">{status}</span>
       </div>
       {#if backendCount === 0}
-        <div class="status-line secondary">
-          <HardDrive size={14} aria-hidden="true" />
-          <span>{t('sidebar-storage-local')}</span>
+        <div class="flex items-center gap-2 text-secondary">
+          <HardDrive size={13} class="shrink-0" aria-hidden="true" />
+          <span class="truncate">{t('sidebar-storage-local')}</span>
         </div>
       {:else if syncSummary}
-        <div class="status-line secondary">
-          <Cloud size={14} aria-hidden="true" />
-          <span>{t('sidebar-sync-synced', { count: syncSummary.synced })}</span>
+        <div class="flex items-center gap-2 text-secondary">
+          <Cloud size={13} class="shrink-0" aria-hidden="true" />
+          <span class="truncate">{t('sidebar-sync-synced', { count: syncSummary.synced })}</span>
         </div>
         {#if pending > 0}
-          <div class="status-line secondary indent">{t('sidebar-sync-pending', { count: pending })}</div>
+          <div class="pl-5 text-secondary">{t('sidebar-sync-pending', { count: pending })}</div>
         {/if}
         {#if syncSummary.failed > 0}
-          <div class="status-line danger indent">{t('sidebar-sync-failed', { count: syncSummary.failed })}</div>
+          <div class="pl-5 text-danger">{t('sidebar-sync-failed', { count: syncSummary.failed })}</div>
         {/if}
       {/if}
     </div>
 
     <button
-      class="nav-item"
-      class:active={view === 'settings'}
+      type="button"
+      class={cn(
+        navItemBase,
+        view === 'settings'
+          ? 'bg-elevated font-medium text-foreground shadow-surface'
+          : 'text-secondary hover:bg-elevated-hover hover:text-foreground',
+      )}
       aria-current={view === 'settings'}
       onclick={onOpenSettings}
     >
-      <span class="nav-label"><Settings aria-hidden="true" />{t('nav-settings')}</span>
+      {#if view === 'settings'}
+        <span class="absolute left-0 top-1.5 bottom-1.5 w-0.5 rounded-r-full bg-accent" aria-hidden="true"></span>
+      {/if}
+      <span class="inline-flex min-w-0 items-center gap-2">
+        <Settings size={15} class={view === 'settings' ? 'shrink-0 text-accent' : 'shrink-0'} aria-hidden="true" />
+        <span>{t('nav-settings')}</span>
+      </span>
     </button>
   </footer>
 </aside>
-
-<style>
-  .sidebar {
-    width: 220px;
-    flex-shrink: 0;
-    display: flex;
-    flex-direction: column;
-    background: var(--bg-surface);
-    border-right: 1px solid var(--border-subtle);
-    height: 100%;
-    user-select: none;
-  }
-
-  .nav-scroll {
-    flex: 1;
-    overflow-y: auto;
-    padding: 10px 8px;
-    display: flex;
-    flex-direction: column;
-    gap: 14px;
-  }
-
-  .nav-group {
-    display: flex;
-    flex-direction: column;
-    gap: 1px;
-  }
-
-  .group-label {
-    padding: 4px 8px 6px;
-  }
-
-  .games-label {
-    display: flex;
-    justify-content: space-between;
-    gap: 8px;
-  }
-
-  .games-total {
-    text-transform: none;
-    letter-spacing: 0;
-  }
-
-  .game-stats {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-end;
-    flex-shrink: 0;
-    line-height: 1.25;
-  }
-
-  .game-stats .size {
-    font-size: 10px;
-    color: var(--text-secondary);
-  }
-
-  .nav-item {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    width: 100%;
-    min-height: 30px;
-    padding: 5px 8px;
-    border: 0;
-    border-radius: var(--radius-sm);
-    background: transparent;
-    color: var(--text-secondary);
-    text-align: left;
-    cursor: pointer;
-    transition: background 110ms ease, color 110ms ease;
-  }
-
-  .nav-item:hover {
-    background: var(--bg-elevated-hover);
-    color: var(--text-primary);
-  }
-
-  .nav-item.active {
-    background: var(--bg-elevated);
-    color: var(--text-primary);
-    box-shadow: inset 2px 0 0 var(--accent);
-  }
-
-  .nav-label {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-  }
-
-  .nav-label :global(svg) {
-    flex-shrink: 0;
-  }
-
-  .nav-item.active .nav-label :global(svg) {
-    color: var(--accent);
-  }
-
-  .game-icon,
-  .game-monogram {
-    width: 16px;
-    height: 16px;
-    border-radius: 3px;
-    flex-shrink: 0;
-  }
-
-  .game-icon {
-    object-fit: cover;
-  }
-
-  .game-monogram {
-    background: var(--bg-elevated);
-    border: 1px solid var(--border-subtle);
-    color: var(--text-secondary);
-    font-size: 8px;
-    font-weight: 700;
-    display: inline-grid;
-    place-items: center;
-  }
-
-  .count {
-    font-size: 11px;
-    color: var(--text-secondary);
-    flex-shrink: 0;
-  }
-
-  .tag-cloud {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px;
-    padding: 2px 6px;
-  }
-
-  .tag-pill {
-    border: 1px solid var(--border-subtle);
-    background: transparent;
-    color: var(--text-secondary);
-    border-radius: var(--radius-pill);
-    padding: 2px 8px;
-    font-size: 12px;
-    cursor: pointer;
-    transition: background 110ms ease, border-color 110ms ease, color 110ms ease;
-  }
-
-  .tag-pill:hover {
-    background: var(--bg-elevated-hover);
-    color: var(--text-primary);
-  }
-
-  .tag-pill.active {
-    border-color: var(--accent);
-    color: var(--text-primary);
-  }
-
-  .tag-count {
-    font-size: 11px;
-    color: var(--text-secondary);
-  }
-
-  .sidebar-footer {
-    border-top: 1px solid var(--border-subtle);
-    padding: 8px;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-
-  .status-block {
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-    padding: 4px 8px;
-    font-size: 12px;
-  }
-
-  .status-line {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    color: var(--text-primary);
-  }
-
-  .status-line.secondary {
-    color: var(--text-secondary);
-  }
-
-  .status-line.danger {
-    color: var(--status-danger);
-  }
-
-  /* Aligned with the text after a 14px icon. */
-  .status-line.indent {
-    padding-left: 22px;
-  }
-
-  .status-line :global(svg) {
-    flex-shrink: 0;
-  }
-
-  .dot {
-    width: 7px;
-    height: 7px;
-    margin: 0 3.5px;
-    border-radius: 50%;
-    background: var(--text-muted);
-    flex-shrink: 0;
-  }
-
-  .dot.live {
-    background: var(--status-live);
-  }
-
-  .dot.recording {
-    background: var(--status-danger);
-  }
-
-  .update-pill {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 6px 8px;
-    border-radius: var(--radius-sm);
-    border: 1px solid var(--accent);
-    background: var(--accent-soft);
-    color: var(--text-primary);
-    font-size: 12px;
-    font-weight: 600;
-    cursor: pointer;
-  }
-
-  .update-pill:hover {
-    background: var(--accent);
-    color: var(--accent-text);
-  }
-</style>

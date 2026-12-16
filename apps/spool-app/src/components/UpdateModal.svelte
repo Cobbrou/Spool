@@ -4,6 +4,8 @@
   import { onMount } from 'svelte';
   import { t } from '../i18n.svelte';
   import type { AvailableUpdate, UpdateProgress } from '../types';
+  import Button from './ui/Button.svelte';
+  import Modal from './ui/Modal.svelte';
 
   let {
     update,
@@ -19,7 +21,6 @@
   let downloaded = $state(0);
   let total = $state<number | null>(null);
   let error = $state<string | null>(null);
-  let modalEl = $state<HTMLDivElement | undefined>(undefined);
 
   const percent = $derived(
     total && total > 0 ? Math.min(100, Math.round((downloaded / total) * 100)) : null,
@@ -39,36 +40,11 @@
       if (cancelled) fn();
       else unlisten = fn;
     });
-    const firstBtn = modalEl?.querySelector<HTMLElement>('button:not([disabled])');
-    firstBtn?.focus();
     return () => {
       cancelled = true;
       if (unlisten) unlisten();
     };
   });
-
-  function handleKeydown(e: KeyboardEvent) {
-    if (e.key === 'Escape' && !installing) {
-      e.preventDefault();
-      onClose();
-      return;
-    }
-    if (e.key === 'Tab' && modalEl) {
-      const focusable = Array.from(
-        modalEl.querySelectorAll<HTMLElement>('button:not([disabled]), [tabindex]:not([tabindex="-1"])'),
-      );
-      if (focusable.length === 0) return;
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      if (e.shiftKey && document.activeElement === first) {
-        e.preventDefault();
-        last.focus();
-      } else if (!e.shiftKey && document.activeElement === last) {
-        e.preventDefault();
-        first.focus();
-      }
-    }
-  }
 
   async function confirmInstall() {
     installing = true;
@@ -86,128 +62,58 @@
   }
 </script>
 
-<svelte:window onkeydown={handleKeydown} />
+<Modal labelledBy="update-modal-title" maxWidth="sm" dismissible={!installing} {onClose}>
+  <header class="px-5 pt-5 pb-2">
+    <h2 id="update-modal-title" class="m-0 text-lg font-semibold text-foreground">
+      {t('update-modal-title', { version: update.version })}
+    </h2>
+  </header>
 
-<div class="backdrop" role="dialog" aria-modal="true" aria-labelledby="update-modal-title">
-  <div class="modal" bind:this={modalEl}>
-    <header class="modal-header">
-      <h2 id="update-modal-title">{t('update-modal-title', { version: update.version })}</h2>
-    </header>
+  <div class="flex flex-col gap-3.5 px-5 pt-2 pb-5">
+    <p class="m-0 text-sm text-secondary">{t('update-modal-body')}</p>
 
-    <div class="modal-body">
-      <p class="body-text">{t('update-modal-body')}</p>
-
-      {#if installing}
-        <div class="progress-block" role="status" aria-live="polite">
-          <span class="progress-label">
-            {#if percent !== null && total !== null}
-              {t('update-modal-progress', {
-                percent,
-                downloaded: formatMb(downloaded),
-                total: formatMb(total),
-              })}
-            {:else}
-              {t('update-modal-downloading')}
-            {/if}
-          </span>
-          <div class="bar">
-            <div
-              class="bar-fill"
-              class:indeterminate={percent === null}
-              style={percent !== null ? `width:${percent}%` : undefined}
-            ></div>
-          </div>
+    {#if installing}
+      <div class="flex flex-col gap-1.5" role="status" aria-live="polite">
+        <span class="font-mono text-xs tabular-nums text-foreground">
+          {#if percent !== null && total !== null}
+            {t('update-modal-progress', {
+              percent,
+              downloaded: formatMb(downloaded),
+              total: formatMb(total),
+            })}
+          {:else}
+            {t('update-modal-downloading')}
+          {/if}
+        </span>
+        <div class="h-2 overflow-hidden rounded-full border border-subtle bg-surface">
+          <div
+            class="h-full bg-accent transition-all duration-150 ease-fluid"
+            class:indeterminate={percent === null}
+            style:width={percent !== null ? `${percent}%` : undefined}
+          ></div>
         </div>
-      {/if}
+      </div>
+    {/if}
 
-      {#if error}
-        <p class="error-box" role="alert">{error}</p>
-      {/if}
-    </div>
-
-    <footer class="modal-footer">
-      <button class="btn" onclick={onClose} disabled={installing}>
-        {t('update-modal-cancel')}
-      </button>
-      <button class="btn btn-primary" onclick={confirmInstall} disabled={installing}>
-        {installing ? t('update-modal-downloading') : t('update-modal-confirm')}
-      </button>
-    </footer>
+    {#if error}
+      <p class="m-0 rounded-md border border-danger bg-danger-soft px-3 py-2 text-xs text-danger" role="alert">
+        {error}
+      </p>
+    {/if}
   </div>
-</div>
+
+  <footer class="flex justify-end gap-2 border-t border-subtle bg-surface px-5 py-3.5">
+    <Button variant="default" size="sm" onclick={onClose} disabled={installing}>
+      {t('update-modal-cancel')}
+    </Button>
+    <Button variant="primary" size="sm" onclick={confirmInstall} disabled={installing}>
+      {installing ? t('update-modal-downloading') : t('update-modal-confirm')}
+    </Button>
+  </footer>
+</Modal>
 
 <style>
-  .backdrop {
-    position: fixed;
-    /* Below the title bar, which keeps its window controls. */
-    inset: 40px 0 0;
-    background: rgba(0, 0, 0, 0.6);
-    backdrop-filter: blur(6px);
-    display: grid;
-    place-items: center;
-    padding: 20px;
-    z-index: 95;
-  }
-
-  .modal {
-    width: 100%;
-    max-width: 460px;
-    background: var(--bg-elevated);
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-lg);
-    box-shadow: var(--shadow-lg);
-    overflow: hidden;
-  }
-
-  .modal-header {
-    padding: 18px 22px 8px;
-  }
-
-  .modal-header h2 {
-    margin: 0;
-    font-size: 17px;
-  }
-
-  .modal-body {
-    padding: 8px 22px 20px;
-    display: flex;
-    flex-direction: column;
-    gap: 14px;
-  }
-
-  .body-text {
-    margin: 0;
-    font-size: 13.5px;
-    color: var(--text-secondary);
-  }
-
-  .progress-block {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-
-  .progress-label {
-    font-size: 12.5px;
-    color: var(--text-primary);
-    font-variant-numeric: tabular-nums;
-  }
-
-  .bar {
-    height: 8px;
-    border-radius: var(--radius-pill);
-    background: var(--bg-surface);
-    border: 1px solid var(--border-subtle);
-    overflow: hidden;
-  }
-
-  .bar-fill {
-    height: 100%;
-    background: var(--accent);
-    transition: width 150ms ease;
-  }
-
-  .bar-fill.indeterminate {
+  .indeterminate {
     width: 40%;
     animation: slide 1.1s ease-in-out infinite;
   }
@@ -219,23 +125,5 @@
     100% {
       transform: translateX(300%);
     }
-  }
-
-  .error-box {
-    margin: 0;
-    padding: 10px 12px;
-    border-radius: var(--radius-sm);
-    background: var(--status-danger-soft);
-    color: var(--status-danger);
-    font-size: 12.5px;
-  }
-
-  .modal-footer {
-    display: flex;
-    justify-content: flex-end;
-    gap: 8px;
-    padding: 14px 22px;
-    border-top: 1px solid var(--border-subtle);
-    background: var(--bg-surface);
   }
 </style>

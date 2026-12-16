@@ -9,22 +9,20 @@
   import { convertFileSrc, invoke } from '@tauri-apps/api/core';
   import { clock } from '../format';
   import { currentLang, t, trackName } from '../i18n.svelte';
+  import { cn } from '../lib/cn';
   import { clampTrim, frameDuration, nextShuttle, parseVolume, pointerToSec, stepFrame, timecode } from '../lib/player';
   import type { Item } from '../types';
   import Dropdown from './Dropdown.svelte';
+  import Badge from './ui/Badge.svelte';
+  import Button from './ui/Button.svelte';
+  import Kbd from './ui/Kbd.svelte';
 
-  // Chromium's AudioTrackList, behind --enable-blink-features=AudioVideoTracks.
   type Tracks = { length: number; [i: number]: { enabled: boolean } };
 
   const SPEEDS = [0.25, 0.5, 1, 1.5, 2, 4];
-  // Volume and mute follow the user across clips and restarts (EDT-12); local only.
   const VOLUME_KEY = 'spool.player.volume';
   const MUTED_KEY = 'spool.player.muted';
-  // Reverse shuttle (J): HTML video cannot play backwards, so it stays paused and
-  // seeks back at the shuttle rate on a timer, skipping a tick while a seek is
-  // still decoding. Frames are dropped rather than the rate slowed down.
   const REVERSE_TICK_MS = 50;
-  // spool_export::Preset names (EDT-04).
   const EXPORT_PRESETS = ['discord', 'discord-nitro-basic', 'discord-nitro'];
 
   let {
@@ -43,7 +41,6 @@
     onItemDeleted: (item: Item) => Promise<void>;
     onTrimCreated: (trim: Item) => void;
     onToast: (text: string, tone?: 'info' | 'success' | 'error') => void;
-    /** The previous / next item of the library as filtered and sorted; null at either end. */
     onPrev?: (() => void) | null;
     onNext?: (() => void) | null;
   } = $props();
@@ -73,10 +70,8 @@
   let volume = $state(parseVolume(localStorage.getItem(VOLUME_KEY)));
   let muted = $state(localStorage.getItem(MUTED_KEY) === 'true');
   let loop = $state(false);
-  // Speed of the reverse shuttle (J), 0 when not reversing.
   let reverseRate = $state(0);
   let reverseTimer: ReturnType<typeof setInterval> | null = null;
-  // What a pointer pressed on the timeline drags: a trim handle or the playhead.
   let drag: 'in' | 'out' | 'seek' | null = null;
 
   $effect(() => {
@@ -88,7 +83,6 @@
   const trackOptions = $derived(item.audio_tracks.map((audio, i) => ({ value: i, label: trackName(audio.label) })));
   const exportOptions = $derived(EXPORT_PRESETS.map((preset) => ({ value: preset, label: t(`export-preset-${preset}`) })));
 
-  // Reset player state only when switching to a different clip (not on favorite/tag/focus refresh).
   let loadedId: string | null = null;
   $effect(() => {
     const id = item.id;
@@ -122,8 +116,6 @@
     stopReverse();
   });
 
-  // Loop selection: checked every animation frame rather than on `timeupdate`
-  // (about 4 per second), so playback turns around close to the Out mark.
   $effect(() => {
     const v = video;
     if (!loop || !v) return;
@@ -162,7 +154,6 @@
     reverseRate = 0;
   }
 
-  /** Plays at a signed shuttle `rate`: forward through playbackRate, backwards by seeking, 0 pauses. */
   function shuttle(rate: number) {
     const v = video;
     if (!v) return;
@@ -214,7 +205,6 @@
     dragTo(timelineSec(e));
   }
 
-  // Slider keys of a trim handle: arrows by one frame, Shift+arrows by 1 s, Home / End.
   function handleTrimKey(e: KeyboardEvent, which: 'in' | 'out') {
     const at = which === 'in' ? trimStart : trimEnd;
     const by = e.shiftKey ? 1 : frameDuration(fps);
@@ -290,7 +280,6 @@
     }
   }
 
-  // Saved when a field loses focus, only if it changed (LIB-12).
   async function saveDetails() {
     if (title.trim() === (item.title ?? '') && notes.trim() === (item.notes ?? '')) return;
     savingDetails = true;
@@ -383,7 +372,6 @@
   }
 
   function handleKeydown(e: KeyboardEvent) {
-    // Already handled by a control (a trim handle, a dropdown).
     if (e.defaultPrevented) return;
     if (e.ctrlKey || e.altKey || e.metaKey) return;
     const target = e.target as HTMLElement | null;
@@ -442,62 +430,80 @@
 
 <svelte:window onkeydown={handleKeydown} />
 
-<section class="player-shell" aria-label={item.game.name}>
-  <header class="player-header">
-    <div class="header-left">
-      <button class="btn btn-ghost" onclick={onBack}><ArrowLeft aria-hidden="true" />{t('player-back')}</button>
-      <div class="step-btns">
-        <button class="btn btn-ghost btn-icon" disabled={!onPrev} onclick={() => onPrev?.()} aria-label={t('player-prev')} title={t('player-prev')}>
-          <ChevronLeft aria-hidden="true" />
-        </button>
-        <button class="btn btn-ghost btn-icon" disabled={!onNext} onclick={() => onNext?.()} aria-label={t('player-next')} title={t('player-next')}>
-          <ChevronRight aria-hidden="true" />
-        </button>
+<section class="flex h-full min-w-0 flex-1 flex-col bg-canvas" aria-label={item.game.name}>
+  <header class="flex shrink-0 items-center justify-between gap-4 border-b border-subtle bg-surface px-4 py-2.5">
+    <div class="flex min-w-0 items-center gap-2.5">
+      <Button variant="ghost" size="sm" onclick={onBack}>
+        <ArrowLeft size={14} aria-hidden="true" />
+        {t('player-back')}
+      </Button>
+      <div class="flex items-center rounded-md border border-subtle bg-canvas p-0.5">
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          disabled={!onPrev}
+          onclick={() => onPrev?.()}
+          aria-label={t('player-prev')}
+          title={t('player-prev')}
+        >
+          <ChevronLeft size={14} aria-hidden="true" />
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          disabled={!onNext}
+          onclick={() => onNext?.()}
+          aria-label={t('player-next')}
+          title={t('player-next')}
+        >
+          <ChevronRight size={14} aria-hidden="true" />
+        </Button>
       </div>
-      <div class="title-block">
-        <h1 class="clip-title">{item.title ?? item.game.name}</h1>
-        <span class="clip-date mono">{formatDate(item.created_at)}</span>
+      <div class="flex min-w-0 flex-col">
+        <h1 class="m-0 truncate text-sm font-semibold text-foreground">{item.title ?? item.game.name}</h1>
+        <span class="font-mono text-2xs tabular-nums text-secondary">{formatDate(item.created_at)}</span>
       </div>
     </div>
 
-    <div class="header-actions">
-      <button
-        class="btn"
-        class:fav-active={item.favorite}
+    <div class="flex shrink-0 items-center gap-1.5">
+      <Button
+        variant={item.favorite ? 'subtle' : 'default'}
+        size="sm"
         onclick={handleToggleFavorite}
         aria-pressed={item.favorite}
         title={item.favorite ? t('library-favorite-remove') : t('library-favorite-add')}
       >
-        <Star fill={item.favorite ? 'currentColor' : 'none'} aria-hidden="true" />
+        <Star size={14} class={item.favorite ? 'text-accent' : undefined} fill={item.favorite ? 'currentColor' : 'none'} aria-hidden="true" />
         {t('library-favorite')}
-      </button>
-      <button class="btn" onclick={handleOpenFolder}>{t('player-open-folder')}</button>
-      <button class="btn" onclick={handleShareLink} disabled={sharingLink} title={t('share-link')}>
-        <Link2 size={15} aria-hidden="true" />
+      </Button>
+      <Button variant="default" size="sm" onclick={handleOpenFolder}>{t('player-open-folder')}</Button>
+      <Button variant="default" size="sm" onclick={handleShareLink} disabled={sharingLink} title={t('share-link')}>
+        <Link2 size={14} aria-hidden="true" />
         {t('share-link')}
-      </button>
-      <button
-        class="btn"
-        class:btn-danger={confirmDelete}
+      </Button>
+      <Button
+        variant={confirmDelete ? 'danger' : 'default'}
+        size="sm"
         disabled={deleting}
         onclick={handleDelete}
         onblur={() => (confirmDelete = false)}
       >
         {confirmDelete ? t('clip-delete-confirm') : t('clip-delete')}
-      </button>
-      <button class="btn btn-primary" onclick={handleCopy}>
+      </Button>
+      <Button variant="primary" size="sm" onclick={handleCopy}>
         {copied ? t('copy-done') : t('copy')}
-      </button>
+      </Button>
     </div>
   </header>
 
-  <div class="player-body">
-    <div class="stage-col">
-      <div class="media-stage">
+  <div class="flex min-h-0 flex-1">
+    <div class="flex min-h-0 min-w-0 flex-1 flex-col gap-3 p-4">
+      <div class="flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-lg border border-subtle bg-media">
         {#if mediaError}
-          <p class="media-error" role="alert">{t('media-load-error')}</p>
+          <p class="m-0 p-6 text-sm text-secondary" role="alert">{t('media-load-error')}</p>
         {:else if item.kind === 'screenshot'}
           <img
+            class="max-h-full max-w-full object-contain"
             src={convertFileSrc(item.path)}
             alt={t('library-screenshot')}
             onerror={() => (mediaError = true)}
@@ -505,6 +511,7 @@
         {:else}
           <!-- svelte-ignore a11y_media_has_caption: game clips have no captions -->
           <video
+            class="max-h-full max-w-full object-contain"
             bind:this={video}
             bind:playbackRate={speed}
             bind:volume
@@ -530,41 +537,41 @@
       </div>
 
       {#if item.kind !== 'screenshot'}
-        <div class="trim-panel">
-          <div class="trim-top">
-            <div class="trim-heading">
-              <strong>{t('trim-title')}</strong>
-              <span class="trim-readout mono">
+        <div class="flex shrink-0 flex-col gap-3 rounded-lg border border-subtle bg-surface p-3.5 shadow-surface">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div class="flex items-center gap-2.5">
+              <strong class="text-xs font-semibold text-foreground">{t('trim-title')}</strong>
+              <Badge mono>
                 {t('trim-range', {
                   start: timecode(trimStart),
                   end: timecode(trimEnd),
                   length: timecode(trimEnd - trimStart),
                 })}
-              </span>
+              </Badge>
             </div>
 
-            <div class="playback-controls">
+            <div class="flex flex-wrap items-center gap-2.5">
               {#if reverseRate}
-                <span class="inline-control mono">{t('player-reverse', { rate: reverseRate })}</span>
+                <Badge variant="accent" mono>{t('player-reverse', { rate: reverseRate })}</Badge>
               {/if}
-              <button
-                class="btn btn-sm"
-                class:loop-active={loop}
+              <Button
+                variant={loop ? 'primary' : 'default'}
+                size="sm"
                 aria-pressed={loop}
                 onclick={() => (loop = !loop)}
                 title={t('player-loop')}
               >
-                <Repeat aria-hidden="true" />
-                <kbd class="mono">R</kbd>
+                <Repeat size={13} aria-hidden="true" />
+                <Kbd>R</Kbd>
                 {t('player-loop')}
-              </button>
-              <span class="inline-control">
+              </Button>
+              <span class="inline-flex items-center gap-1.5 text-xs text-secondary">
                 <span>{t('player-speed')}</span>
                 <Dropdown mono bind:value={speed} options={speedOptions} ariaLabel={t('player-speed')} />
               </span>
 
               {#if item.audio_tracks.length > 1}
-                <span class="inline-control">
+                <span class="inline-flex items-center gap-1.5 text-xs text-secondary">
                   <span>{t('player-audio')}</span>
                   <Dropdown value={track} options={trackOptions} onchange={chooseTrack} ariaLabel={t('player-audio')} />
                 </span>
@@ -572,11 +579,10 @@
             </div>
           </div>
 
-          <!-- Timeline: press or drag to seek, drag the In / Out handles to trim (EDT-12).
-               Keyboard users seek with the player keys and move the handles, which are sliders. -->
+          <!-- Timeline: press or drag to seek, drag the In / Out handles to trim (EDT-12). -->
           <!-- svelte-ignore a11y_no_static_element_interactions -->
           <div
-            class="timeline-track"
+            class="relative h-7 cursor-pointer rounded-md border border-subtle bg-canvas select-none touch-none"
             onpointerdown={handleTimelineDown}
             onpointermove={(e) => {
               if (drag) dragTo(timelineSec(e));
@@ -584,20 +590,30 @@
             onpointerup={() => (drag = null)}
             onpointercancel={() => (drag = null)}
           >
-            <div class="timeline-selection" style={`left:${startPct}%;width:${Math.max(0, endPct - startPct)}%`}></div>
+            <div
+              class="pointer-events-none absolute inset-y-0 border-x border-accent bg-accent-soft"
+              style:left={`${startPct}%`}
+              style:width={`${Math.max(0, endPct - startPct)}%`}
+            ></div>
             {#each item.markers_ms ?? [] as ms, i (i)}
-              <div class="timeline-marker" style={`left:${Math.min(100, (ms / 1000 / maxSec) * 100)}%`}></div>
+              <div
+                class="pointer-events-none absolute inset-y-1 w-0.5 rounded-full bg-live"
+                style:left={`${Math.min(100, (ms / 1000 / maxSec) * 100)}%`}
+              ></div>
             {/each}
-            <div class="timeline-playhead" style={`left:${playheadPct}%`}></div>
+            <div
+              class="pointer-events-none absolute inset-y-0 w-0.5 bg-foreground"
+              style:left={`${playheadPct}%`}
+            ></div>
             {@render trimHandle('in', trimStart, startPct, t('trim-handle-start'))}
             {@render trimHandle('out', trimEnd, endPct, t('trim-handle-end'))}
           </div>
 
           {#snippet trimHandle(which: 'in' | 'out', sec: number, pct: number, label: string)}
             <div
-              class="trim-handle"
+              class="absolute top-0 bottom-0 w-2.5 -translate-x-1/2 cursor-ew-resize rounded-xs bg-accent shadow-surface transition-transform duration-100 hover:scale-y-110"
               data-handle={which}
-              style={`left:${pct}%`}
+              style:left={`${pct}%`}
               role="slider"
               tabindex="0"
               aria-label={label}
@@ -610,72 +626,81 @@
           {/snippet}
 
           {#if item.markers_ms?.length}
-            <div class="marker-list">
+            <div class="flex flex-wrap items-center gap-1.5 text-xs text-secondary">
               <span>{t('markers-title')}</span>
               {#each item.markers_ms as ms, i (i)}
-                <button
-                  class="btn btn-sm btn-ghost mono"
+                <Button
+                  variant="ghost"
+                  size="xs"
                   onclick={() => {
                     if (video) video.currentTime = ms / 1000;
                   }}
-                  aria-label={t('markers-seek', { time: clock(ms) })}>{clock(ms)}</button
+                  aria-label={t('markers-seek', { time: clock(ms) })}
                 >
+                  <span class="font-mono tabular-nums">{clock(ms)}</span>
+                </Button>
               {/each}
             </div>
           {/if}
 
-          <div class="trim-actions">
-            <div class="trim-btns">
-              <button
-                class="btn btn-sm"
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-1.5">
+              <Button
+                variant="default"
+                size="sm"
                 onclick={() => {
                   trimStart = Math.min(video?.currentTime ?? 0, trimEnd);
                 }}
               >
-                <kbd class="mono">I</kbd> {t('trim-start')}
-              </button>
-              <button
-                class="btn btn-sm"
+                <Kbd>I</Kbd>
+                {t('trim-start')}
+              </Button>
+              <Button
+                variant="default"
+                size="sm"
                 onclick={() => {
                   trimEnd = Math.max(video?.currentTime ?? maxSec, trimStart);
                 }}
               >
-                <kbd class="mono">O</kbd> {t('trim-end')}
-              </button>
-              <button
-                class="btn btn-sm btn-ghost"
+                <Kbd>O</Kbd>
+                {t('trim-end')}
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
                 onclick={() => {
                   trimStart = 0;
                   trimEnd = maxSec;
                 }}
               >
                 {t('trim-reset')}
-              </button>
+              </Button>
             </div>
 
-            <button
-              class="btn btn-primary"
+            <Button
+              variant="primary"
+              size="sm"
               disabled={trimming || !trimValid}
               title={t('trim-hint')}
               onclick={handleSaveTrim}
             >
               {trimming ? t('trim-saving') : t('trim-save')}
-            </button>
+            </Button>
           </div>
-          <p class="trim-hint">{t('trim-hint')}</p>
+          <p class="m-0 text-xs text-secondary">{t('trim-hint')}</p>
         </div>
       {/if}
 
-      <p class="shortcuts-bar">{t('player-shortcuts')}</p>
+      <p class="m-0 text-center text-2xs text-secondary">{t('player-shortcuts')}</p>
     </div>
 
-    <aside class="inspector" aria-label={t('player-details')}>
-      <div class="inspector-section">
-        <h2>{t('details-title')}</h2>
+    <aside class="flex min-h-0 w-80 shrink-0 flex-col gap-4 overflow-y-auto border-l border-subtle bg-surface p-4" aria-label={t('player-details')}>
+      <div class="flex flex-col gap-2">
+        <h2 class="label-caps m-0">{t('details-title')}</h2>
         <label class="sr-only" for="clip-title">{t('details-name')}</label>
         <input
           id="clip-title"
-          class="input details-input"
+          class="h-8 w-full rounded-md border border-subtle bg-elevated px-2.5 text-sm text-foreground placeholder:text-muted transition-colors duration-150 hover:border-strong disabled:opacity-45"
           type="text"
           bind:value={title}
           placeholder={item.game.name}
@@ -686,7 +711,7 @@
         <label class="sr-only" for="clip-notes">{t('details-notes')}</label>
         <textarea
           id="clip-notes"
-          class="input details-input details-notes"
+          class="w-full resize-y rounded-md border border-subtle bg-elevated px-2.5 py-2 text-sm text-foreground placeholder:text-muted transition-colors duration-150 hover:border-strong disabled:opacity-45"
           rows="3"
           bind:value={notes}
           placeholder={t('details-notes')}
@@ -695,476 +720,103 @@
         ></textarea>
       </div>
 
-      <div class="inspector-section">
-        <h2>{t('tags-title')}</h2>
-        <form class="tag-form" onsubmit={handleAddTag}>
+      <div class="flex flex-col gap-2 border-t border-subtle pt-4">
+        <h2 class="label-caps m-0">{t('tags-title')}</h2>
+        <form class="flex items-center gap-1.5" onsubmit={handleAddTag}>
           <input
-            class="input tag-input"
+            class="h-8 min-w-0 flex-1 rounded-md border border-subtle bg-elevated px-2.5 text-sm text-foreground placeholder:text-muted transition-colors duration-150 hover:border-strong disabled:opacity-45"
             type="text"
             bind:value={newTag}
             placeholder={t('tags-placeholder')}
             disabled={savingTags}
           />
-          <button class="btn btn-sm btn-primary" type="submit" disabled={savingTags || !newTag.trim()}>
+          <Button variant="primary" size="sm" type="submit" disabled={savingTags || !newTag.trim()}>
             {t('tags-add')}
-          </button>
+          </Button>
         </form>
 
         {#if item.tags && item.tags.length > 0}
-          <div class="tag-list">
+          <div class="flex flex-wrap gap-1">
             {#each item.tags as tag (tag)}
-              <span class="tag-chip">
+              <span class="inline-flex items-center gap-0.5 rounded-full border border-subtle bg-elevated py-0.5 pr-1 pl-2 text-xs text-secondary">
                 #{tag}
                 <button
-                  class="tag-remove"
+                  type="button"
+                  class="grid size-4 cursor-pointer place-items-center rounded-full text-secondary transition-colors duration-100 hover:bg-elevated-hover hover:text-foreground disabled:opacity-45"
                   disabled={savingTags}
                   onclick={() => handleRemoveTag(tag)}
                   aria-label={t('tags-remove', { tag })}
                 >
-                  <X size={12} />
+                  <X size={11} />
                 </button>
               </span>
             {/each}
           </div>
         {:else}
-          <p class="muted">{t('tags-empty')}</p>
+          <p class="m-0 text-xs text-secondary">{t('tags-empty')}</p>
         {/if}
       </div>
 
       {#if item.kind !== 'screenshot'}
-        <div class="inspector-section">
-          <h2>{t('export-title')}</h2>
-          <div class="export-row">
+        <div class="flex flex-col gap-2 border-t border-subtle pt-4">
+          <h2 class="label-caps m-0">{t('export-title')}</h2>
+          <div class="flex items-center gap-1.5">
             <Dropdown
               bind:value={exportPreset}
               options={exportOptions}
               disabled={exporting}
               ariaLabel={t('export-title')}
             />
-            <button class="btn btn-sm btn-primary" disabled={exporting} onclick={handleExport}>
+            <Button variant="primary" size="sm" disabled={exporting} onclick={handleExport}>
               {exporting ? t('export-saving') : t('export-save')}
-            </button>
+            </Button>
           </div>
-          <p class="muted">{item.video?.hdr ? t('export-hdr-tonemap-hint') : t('export-hint')}</p>
-          <button class="btn btn-sm" disabled={posting} onclick={handlePostToDiscord} title={t('discord-post-hint')}>
+          <p class="m-0 text-xs text-secondary">{item.video?.hdr ? t('export-hdr-tonemap-hint') : t('export-hint')}</p>
+          <Button variant="default" size="sm" disabled={posting} onclick={handlePostToDiscord} title={t('discord-post-hint')}>
             {posting ? t('discord-posting') : t('discord-post')}
-          </button>
+          </Button>
         </div>
       {/if}
 
-      <div class="inspector-section">
-        <h2>{t('player-details')}</h2>
-        <dl class="details-list">
+      <div class="flex flex-col gap-2 border-t border-subtle pt-4">
+        <h2 class="label-caps m-0">{t('player-details')}</h2>
+        <dl class="m-0 flex flex-col gap-2 rounded-lg border border-subtle bg-canvas p-3 text-xs">
           {#if item.video?.width && item.video?.height}
-            <div>
-              <dt>{t('player-resolution')}</dt>
-              <dd class="mono">{item.video.width} × {item.video.height}</dd>
+            <div class="flex items-baseline justify-between gap-3">
+              <dt class="text-secondary">{t('player-resolution')}</dt>
+              <dd class="m-0 font-mono tabular-nums text-foreground">{item.video.width} × {item.video.height}</dd>
             </div>
           {/if}
           {#if item.video?.fps && item.kind !== 'screenshot'}
-            <div>
-              <dt>{t('player-fps')}</dt>
-              <dd class="mono">{item.video.fps} fps</dd>
+            <div class="flex items-baseline justify-between gap-3">
+              <dt class="text-secondary">{t('player-fps')}</dt>
+              <dd class="m-0 font-mono tabular-nums text-foreground">{item.video.fps} fps</dd>
             </div>
           {/if}
           {#if item.video?.codec}
-            <div>
-              <dt>{t('player-codec')}</dt>
-              <dd class="mono">{item.video.codec.toUpperCase()}{item.video.hdr ? ' · HDR' : ''}</dd>
+            <div class="flex items-baseline justify-between gap-3">
+              <dt class="text-secondary">{t('player-codec')}</dt>
+              <dd class="m-0 font-mono tabular-nums text-foreground">
+                {item.video.codec.toUpperCase()}{item.video.hdr ? ' · HDR' : ''}
+              </dd>
             </div>
           {/if}
           {#if item.kind !== 'screenshot'}
-            <div>
-              <dt>{t('player-duration')}</dt>
-              <dd class="mono">{clock(item.duration_ms)}</dd>
+            <div class="flex items-baseline justify-between gap-3">
+              <dt class="text-secondary">{t('player-duration')}</dt>
+              <dd class="m-0 font-mono tabular-nums text-foreground">{clock(item.duration_ms)}</dd>
             </div>
           {/if}
-          <div>
-            <dt>{t('player-date')}</dt>
-            <dd class="mono">{formatDate(item.created_at)}</dd>
+          <div class="flex items-baseline justify-between gap-3">
+            <dt class="text-secondary">{t('player-date')}</dt>
+            <dd class="m-0 font-mono tabular-nums text-foreground">{formatDate(item.created_at)}</dd>
           </div>
-          <div>
-            <dt>{t('player-path')}</dt>
-            <dd class="path-value mono">{item.path}</dd>
+          <div class="flex flex-col gap-1 border-t border-subtle pt-2">
+            <dt class="text-secondary">{t('player-path')}</dt>
+            <dd class="m-0 break-all font-mono text-2xs text-secondary">{item.path}</dd>
           </div>
         </dl>
       </div>
     </aside>
   </div>
 </section>
-
-<style>
-  .player-shell {
-    flex: 1;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    height: 100%;
-    background: var(--bg-canvas);
-  }
-
-  .player-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 16px;
-    padding: 12px 18px;
-    border-bottom: 1px solid var(--border-subtle);
-    background: var(--bg-surface);
-  }
-
-  .header-left {
-    display: flex;
-    align-items: center;
-    gap: 14px;
-    min-width: 0;
-  }
-
-  .title-block {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-  }
-
-  .clip-title {
-    margin: 0;
-    font-size: 15px;
-    font-weight: 700;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .clip-date {
-    font-size: 12px;
-    color: var(--text-secondary);
-  }
-
-  .header-actions {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-
-  .fav-active {
-    border-color: var(--accent);
-  }
-
-  .fav-active :global(svg) {
-    color: var(--accent);
-  }
-
-  .player-body {
-    flex: 1;
-    min-height: 0;
-    display: flex;
-  }
-
-  .stage-col {
-    flex: 1;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    padding: 14px 18px 10px;
-    gap: 12px;
-  }
-
-  .media-stage {
-    flex: 1;
-    min-height: 0;
-    border-radius: var(--radius-md);
-    overflow: hidden;
-    background: var(--bg-media);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    border: 1px solid var(--border-subtle);
-  }
-
-  .media-stage video,
-  .media-stage img {
-    width: 100%;
-    height: 100%;
-    object-fit: contain;
-  }
-
-  .trim-panel {
-    background: var(--bg-elevated);
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-md);
-    padding: 12px 14px;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-  }
-
-  .trim-top {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 10px;
-  }
-
-  .trim-heading {
-    display: flex;
-    align-items: baseline;
-    gap: 10px;
-  }
-
-  .trim-readout {
-    font-size: 12.5px;
-    color: var(--text-secondary);
-  }
-
-  .playback-controls {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-  }
-
-  .inline-control {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 12.5px;
-    color: var(--text-secondary);
-  }
-
-  .timeline-track {
-    position: relative;
-    height: 28px;
-    border-radius: var(--radius-sm);
-    background: var(--bg-canvas);
-    border: 1px solid var(--border-subtle);
-    cursor: pointer;
-    touch-action: none;
-    user-select: none;
-  }
-
-  .timeline-selection {
-    position: absolute;
-    top: 0;
-    bottom: 0;
-    background: var(--accent);
-    opacity: 0.28;
-  }
-
-  /* A trim handle: a 4px bar with a wider invisible grab area. */
-  .trim-handle {
-    position: absolute;
-    top: -3px;
-    bottom: -3px;
-    width: 14px;
-    transform: translateX(-7px);
-    cursor: ew-resize;
-  }
-
-  .trim-handle::before {
-    content: '';
-    position: absolute;
-    top: 0;
-    bottom: 0;
-    left: 5px;
-    width: 4px;
-    border-radius: 2px;
-    background: var(--accent);
-  }
-
-  .trim-handle:focus-visible {
-    outline: none;
-  }
-
-  .trim-handle:focus-visible::before {
-    box-shadow: 0 0 0 2px var(--text-primary);
-  }
-
-  .loop-active {
-    border-color: var(--accent);
-  }
-
-  .loop-active :global(svg) {
-    color: var(--accent);
-  }
-
-  .step-btns {
-    display: flex;
-    gap: 2px;
-  }
-
-  .timeline-playhead {
-    position: absolute;
-    top: 0;
-    bottom: 0;
-    width: 2px;
-    pointer-events: none;
-    background: var(--text-primary);
-    transform: translateX(-1px);
-  }
-
-  .timeline-marker {
-    position: absolute;
-    top: 0;
-    bottom: 0;
-    width: 2px;
-    background: var(--accent);
-    transform: translateX(-1px);
-  }
-
-  .marker-list {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 4px;
-    color: var(--text-secondary);
-  }
-
-  .trim-actions {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    flex-wrap: wrap;
-  }
-
-  .trim-btns {
-    display: flex;
-    gap: 6px;
-  }
-
-  .trim-hint {
-    margin: 0;
-    font-size: 11.5px;
-    color: var(--text-muted);
-  }
-
-  .shortcuts-bar {
-    margin: 0;
-    font-size: 11.5px;
-    color: var(--text-muted);
-    text-align: center;
-  }
-
-  .inspector {
-    width: 280px;
-    flex-shrink: 0;
-    border-left: 1px solid var(--border-subtle);
-    background: var(--bg-surface);
-    padding: 16px;
-    overflow-y: auto;
-    display: flex;
-    flex-direction: column;
-    gap: 20px;
-  }
-
-  .export-row {
-    display: flex;
-    gap: 8px;
-    margin-bottom: 8px;
-  }
-
-  kbd {
-    padding: 0 4px;
-    border: 1px solid var(--border-subtle);
-    border-radius: 3px;
-    font-size: 11px;
-    color: var(--text-secondary);
-  }
-
-  .inspector-section h2 {
-    margin: 0 0 10px;
-    font-size: 12px;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-    color: var(--text-secondary);
-  }
-
-  .details-input {
-    width: 100%;
-    box-sizing: border-box;
-    font: inherit;
-  }
-
-  .details-notes {
-    margin-top: 6px;
-    resize: vertical;
-  }
-
-  .tag-form {
-    display: flex;
-    gap: 6px;
-    margin-bottom: 10px;
-  }
-
-  .tag-input {
-    flex: 1;
-    min-width: 0;
-    padding: 5px 9px;
-    font-size: 13px;
-  }
-
-  .tag-list {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-
-  .tag-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    padding: 3px 8px;
-    border-radius: var(--radius-pill);
-    border: 1px solid var(--border-subtle);
-    background: var(--bg-elevated);
-    color: var(--text-primary);
-    font-size: 12px;
-  }
-
-  .tag-remove {
-    border: 0;
-    background: transparent;
-    color: inherit;
-    cursor: pointer;
-    padding: 0 2px;
-    font-size: 14px;
-    line-height: 1;
-    opacity: 0.75;
-  }
-
-  .tag-remove:hover {
-    opacity: 1;
-  }
-
-  .muted {
-    margin: 0;
-    font-size: 12.5px;
-    color: var(--text-muted);
-  }
-
-  .details-list {
-    margin: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-  }
-
-  .details-list dt {
-    font-size: 11.5px;
-    color: var(--text-secondary);
-  }
-
-  .details-list dd {
-    margin: 2px 0 0;
-    font-size: 13px;
-    color: var(--text-primary);
-    font-variant-numeric: tabular-nums;
-  }
-
-  .path-value {
-    word-break: break-all;
-    font-size: 11.5px !important;
-    color: var(--text-secondary) !important;
-  }
-</style>

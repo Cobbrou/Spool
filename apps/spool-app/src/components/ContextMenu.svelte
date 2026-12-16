@@ -16,6 +16,7 @@
   // Space runs it, Escape or Tab or a click outside closes it. The caller puts
   // the focus back on what opened it.
   import { onMount, tick } from 'svelte';
+  import { cn } from '../lib/cn';
   import { typeahead } from '../lib/typeahead';
 
   let {
@@ -107,7 +108,7 @@
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions: the menu pattern handles keys on the menu -->
 <ul
   bind:this={menu}
-  class="menu"
+  class="animate-popover fixed z-50 m-0 min-w-44 max-w-xs origin-top-left list-none rounded-lg border border-strong bg-elevated p-1 shadow-popover"
   role="menu"
   aria-label={ariaLabel}
   tabindex="-1"
@@ -119,64 +120,21 @@
   {#each entries as entry, i (i)}
     <li role="none">
       <button
+        type="button"
         role="menuitem"
         tabindex={i === active ? 0 : -1}
-        class:danger={entry.danger}
+        class={cn(
+          'flex w-full cursor-pointer items-center gap-2 whitespace-nowrap rounded-sm px-2 py-1.5 text-left text-sm select-none transition-colors duration-100 focus:bg-elevated-hover focus:outline-none',
+          entry.danger ? 'text-danger hover:bg-danger-soft' : 'text-foreground hover:bg-elevated-hover',
+        )}
         onpointerenter={() => focus(i)}
         onclick={() => run(i)}
       >
         {#if entry.icon}
-          <entry.icon size={14} aria-hidden="true" />
+          <entry.icon size={14} class={entry.danger ? 'shrink-0 text-danger' : 'shrink-0 text-secondary'} aria-hidden="true" />
         {/if}
         <span>{entry.label}</span>
       </button>
     </li>
   {/each}
 </ul>
-
-<style>
-  .menu {
-    position: fixed;
-    z-index: 200;
-    margin: 0;
-    padding: 4px;
-    list-style: none;
-    min-width: 180px;
-    max-width: calc(100vw - 16px);
-    background: var(--bg-elevated);
-    border: 1px solid var(--border-strong);
-    border-radius: var(--radius-md);
-    box-shadow: var(--shadow-md);
-  }
-
-  button {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    width: 100%;
-    padding: 6px 8px;
-    border: 0;
-    border-radius: var(--radius-sm);
-    background: transparent;
-    color: var(--text-primary);
-    text-align: left;
-    white-space: nowrap;
-    cursor: pointer;
-  }
-
-  button:focus,
-  button:focus-visible {
-    outline: none;
-    background: var(--bg-elevated-hover);
-  }
-
-  button :global(svg) {
-    flex-shrink: 0;
-    color: var(--text-secondary);
-  }
-
-  button.danger,
-  button.danger :global(svg) {
-    color: var(--status-danger);
-  }
-</style>

@@ -1,3 +1,4 @@
+import tailwindcss from '@tailwindcss/vite';
 import { defineConfig } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 
@@ -5,7 +6,7 @@ import { svelte } from '@sveltejs/vite-plugin-svelte';
 // The UI strings live in locales/ and the logo in assets/logo/, at the root
 // of the repository.
 export default defineConfig({
-  plugins: [svelte()],
+  plugins: [tailwindcss(), svelte()],
   clearScreen: false,
   server: { port: 5173, strictPort: true, fs: { allow: ['.', '../../locales', '../../assets/logo'] } },
 });

@@ -1,122 +1,211 @@
-/* Spool design system (UX-17): neutral grays and one orange accent. The dark and
-   light themes (UX-09) define the same tokens: components only use the tokens. */
+@import 'tailwindcss';
+
+/* Spool design system (ADR-0025, UX-09, UX-17):
+   Perceptually uniform OKLCH neutral grays + one orange accent.
+   Dark and light themes define the exact same semantic tokens. */
 
 :root,
 :root[data-theme='dark'] {
   color-scheme: dark;
-  --bg-canvas: #09090b;
-  --bg-surface: #111113;
-  --bg-elevated: #18181b;
-  --bg-elevated-hover: #1f1f23;
-  --bg-media: #000000;
-  /* Badges and buttons over a picture: the same in both themes. */
-  --media-scrim: rgba(9, 9, 11, 0.78);
-  --text-on-media: #fafafa;
 
-  --border-subtle: rgba(255, 255, 255, 0.08);
-  --border-strong: rgba(255, 255, 255, 0.16);
+  --bg-canvas: oklch(0.141 0.004 285.8);
+  --bg-surface: oklch(0.168 0.004 285.8);
+  --bg-elevated: oklch(0.205 0.005 285.8);
+  --bg-elevated-hover: oklch(0.242 0.006 285.8);
+  --bg-active: oklch(0.275 0.007 285.8);
 
-  --text-primary: #fafafa;
-  --text-secondary: #a1a1aa;
+  /* Video stage and badges over media: constant across themes. */
+  --bg-media: oklch(0.08 0 0);
+  --media-scrim: oklch(0.141 0.004 285.8 / 0.8);
+  --backdrop-scrim: oklch(0.08 0.004 285.8 / 0.68);
+  --text-on-media: oklch(0.985 0 0);
+
+  --border-subtle: oklch(1 0 0 / 0.075);
+  --border-strong: oklch(1 0 0 / 0.16);
+  --highlight-inner: oklch(1 0 0 / 0.045);
+
+  --text-primary: oklch(0.985 0.001 286);
+  --text-secondary: oklch(0.715 0.008 286);
   /* Under 4.5:1 on --bg-canvas: hints and placeholders only. */
-  --text-muted: #71717a;
+  --text-muted: oklch(0.556 0.008 286);
 
-  --accent: #f97316;
-  --accent-hover: #ea580c;
-  --accent-soft: rgba(249, 115, 22, 0.14);
-  /* White on the accent fails contrast. */
-  --accent-text: #09090b;
+  --accent: oklch(0.705 0.193 47.6);
+  --accent-hover: oklch(0.646 0.197 41.1);
+  --accent-soft: oklch(0.705 0.193 47.6 / 0.14);
+  --accent-border: oklch(0.705 0.193 47.6 / 0.36);
+  /* White on orange fails AA contrast; dark foreground passes cleanly. */
+  --accent-text: oklch(0.141 0.004 285.8);
 
-  --status-live: #10b981;
-  --status-live-soft: rgba(16, 185, 129, 0.16);
-  --status-danger: #ef4444;
-  --status-danger-soft: rgba(239, 68, 68, 0.14);
+  --status-live: oklch(0.696 0.17 162.5);
+  --status-live-soft: oklch(0.696 0.17 162.5 / 0.15);
+  --status-danger: oklch(0.637 0.217 25.3);
+  --status-danger-soft: oklch(0.637 0.217 25.3 / 0.14);
 
-  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.35);
-  --shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.45);
+  --shadow-surface: inset 0 1px 0 0 var(--highlight-inner);
+  --shadow-popover: 0 8px 24px -4px oklch(0 0 0 / 0.5), 0 0 0 1px var(--border-strong);
+  --shadow-modal: 0 20px 48px -12px oklch(0 0 0 / 0.65), 0 0 0 1px var(--border-strong);
 
-  --radius-sm: 4px;
-  --radius-md: 6px;
-  --radius-lg: 8px;
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
   --radius-pill: 999px;
 
-  --font-ui: 'Inter', 'Geist', system-ui, sans-serif;
-  --font-mono: 'JetBrains Mono', Consolas, monospace;
+  --font-ui: 'Inter', 'Geist', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', Consolas, ui-monospace, monospace;
+
+  --ease-fluid: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-snappy: cubic-bezier(0.2, 0, 0, 1);
 
   --focus-ring: 0 0 0 2px var(--bg-canvas), 0 0 0 4px var(--accent);
 }
 
 :root[data-theme='light'] {
   color-scheme: light;
-  --bg-canvas: #ffffff;
-  --bg-surface: #f4f4f5;
-  --bg-elevated: #ffffff;
-  --bg-elevated-hover: #f4f4f5;
-  --bg-media: #09090b;
 
-  --border-subtle: rgba(9, 9, 11, 0.1);
-  --border-strong: rgba(9, 9, 11, 0.2);
+  --bg-canvas: oklch(0.992 0.001 286);
+  --bg-surface: oklch(0.962 0.002 286);
+  --bg-elevated: oklch(1 0 0);
+  --bg-elevated-hover: oklch(0.946 0.003 286);
+  --bg-active: oklch(0.92 0.004 286);
 
-  --text-primary: #09090b;
-  --text-secondary: #52525b;
-  --text-muted: #71717a;
+  --bg-media: oklch(0.141 0.004 285.8);
+  --media-scrim: oklch(0.141 0.004 285.8 / 0.8);
+  --backdrop-scrim: oklch(0.141 0.004 285.8 / 0.45);
+  --text-on-media: oklch(0.985 0 0);
 
-  --accent: #ea580c;
-  --accent-hover: #c2410c;
-  --accent-soft: rgba(234, 88, 12, 0.12);
-  --accent-text: #09090b;
+  --border-subtle: oklch(0.141 0.004 285.8 / 0.09);
+  --border-strong: oklch(0.141 0.004 285.8 / 0.19);
+  --highlight-inner: oklch(1 0 0 / 0.8);
 
-  --status-live: #059669;
-  --status-live-soft: rgba(5, 150, 105, 0.12);
-  --status-danger: #dc2626;
-  --status-danger-soft: rgba(220, 38, 38, 0.1);
+  --text-primary: oklch(0.16 0.005 285.8);
+  --text-secondary: oklch(0.44 0.01 285.8);
+  --text-muted: oklch(0.556 0.008 286);
 
-  --shadow-md: 0 4px 12px rgba(9, 9, 11, 0.08);
-  --shadow-lg: 0 8px 24px rgba(9, 9, 11, 0.12);
+  --accent: oklch(0.646 0.197 41.1);
+  --accent-hover: oklch(0.565 0.185 38.5);
+  --accent-soft: oklch(0.646 0.197 41.1 / 0.11);
+  --accent-border: oklch(0.646 0.197 41.1 / 0.35);
+  --accent-text: oklch(0.141 0.004 285.8);
+
+  --status-live: oklch(0.596 0.145 163.2);
+  --status-live-soft: oklch(0.596 0.145 163.2 / 0.12);
+  --status-danger: oklch(0.577 0.215 27.3);
+  --status-danger-soft: oklch(0.577 0.215 27.3 / 0.1);
+
+  --shadow-surface: 0 1px 2px 0 oklch(0.141 0.004 285.8 / 0.04);
+  --shadow-popover: 0 8px 24px -4px oklch(0.141 0.004 285.8 / 0.12), 0 0 0 1px var(--border-strong);
+  --shadow-modal: 0 20px 48px -12px oklch(0.141 0.004 285.8 / 0.18), 0 0 0 1px var(--border-strong);
 }
 
-*,
-*::before,
-*::after {
-  box-sizing: border-box;
+@theme inline {
+  --color-canvas: var(--bg-canvas);
+  --color-surface: var(--bg-surface);
+  --color-elevated: var(--bg-elevated);
+  --color-elevated-hover: var(--bg-elevated-hover);
+  --color-active: var(--bg-active);
+  --color-media: var(--bg-media);
+  --color-media-scrim: var(--media-scrim);
+  --color-backdrop: var(--backdrop-scrim);
+  --color-on-media: var(--text-on-media);
+
+  --color-subtle: var(--border-subtle);
+  --color-strong: var(--border-strong);
+
+  --color-foreground: var(--text-primary);
+  --color-secondary: var(--text-secondary);
+  --color-muted: var(--text-muted);
+
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-soft: var(--accent-soft);
+  --color-accent-border: var(--accent-border);
+  --color-accent-foreground: var(--accent-text);
+
+  --color-live: var(--status-live);
+  --color-live-soft: var(--status-live-soft);
+  --color-danger: var(--status-danger);
+  --color-danger-soft: var(--status-danger-soft);
+
+  --font-sans: var(--font-ui);
+  --font-mono: var(--font-mono);
+
+  --shadow-surface: var(--shadow-surface);
+  --shadow-popover: var(--shadow-popover);
+  --shadow-modal: var(--shadow-modal);
+
+  --ease-fluid: var(--ease-fluid);
+  --ease-snappy: var(--ease-snappy);
+
+  --text-2xs: 0.6875rem;
+  --text-xs: 0.75rem;
+  --text-sm: 0.8125rem;
+  --text-base: 0.875rem;
+  --text-lg: 1.0625rem;
+  --text-xl: 1.25rem;
 }
 
-html,
-body,
-#app {
-  margin: 0;
-  padding: 0;
-  height: 100%;
-  overflow: hidden;
-  background: var(--bg-canvas);
-  color: var(--text-primary);
-  font-family: var(--font-ui);
-  font-size: 13px;
-  line-height: 1.45;
-  -webkit-font-smoothing: antialiased;
+@layer base {
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+    border-color: var(--border-subtle);
+  }
+
+  html,
+  body,
+  #app {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    overflow: hidden;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: var(--font-ui);
+    font-size: 13px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    text-wrap: balance;
+  }
+
+  p {
+    text-wrap: pretty;
+  }
+
+  button,
+  input,
+  textarea {
+    font: inherit;
+    color: inherit;
+  }
+
+  button:focus-visible,
+  input:focus-visible,
+  textarea:focus-visible,
+  [role='listbox']:focus-visible,
+  [role='combobox']:focus-visible,
+  [role='slider']:focus-visible,
+  a:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+  }
 }
 
-button,
-input {
-  font: inherit;
-  color: inherit;
-}
-
-button:focus-visible,
-input:focus-visible,
-[role='listbox']:focus-visible,
-a:focus-visible {
-  outline: none;
-  box-shadow: var(--focus-ring);
-}
-
-/* Technical values: durations, resolutions, FPS, counts, dates, hotkeys, paths. */
+/* Shared semantic utility helpers for non-Tailwind / cross-component ergonomics */
 .mono {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
 }
 
-/* Uppercase section labels. */
 .label-caps {
   font-size: 11px;
   font-weight: 600;
@@ -125,26 +214,37 @@ a:focus-visible {
   color: var(--text-secondary);
 }
 
-/* Shared button primitives */
+/* Tactile desktop button primitives (also exposed via ui/Button.svelte) */
 .btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  padding: 6px 12px;
+  padding: 5px 11px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
   background: var(--bg-elevated);
+  box-shadow: var(--shadow-surface);
   color: var(--text-primary);
+  font-size: 12.5px;
   font-weight: 500;
   cursor: pointer;
-  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+  user-select: none;
   white-space: nowrap;
+  transition:
+    background-color 140ms var(--ease-fluid),
+    border-color 140ms var(--ease-fluid),
+    color 140ms var(--ease-fluid),
+    transform 120ms var(--ease-snappy);
 }
 
 .btn:hover:not(:disabled) {
   background: var(--bg-elevated-hover);
   border-color: var(--border-strong);
+}
+
+.btn:active:not(:disabled) {
+  transform: scale(0.985);
 }
 
 .btn:disabled {
@@ -156,6 +256,8 @@ a:focus-visible {
   background: var(--accent);
   border-color: var(--accent);
   color: var(--accent-text);
+  box-shadow: none;
+  font-weight: 600;
 }
 
 .btn-primary:hover:not(:disabled) {
@@ -167,17 +269,19 @@ a:focus-visible {
   background: var(--status-danger-soft);
   border-color: transparent;
   color: var(--status-danger);
+  box-shadow: none;
 }
 
 .btn-danger:hover:not(:disabled) {
   background: var(--status-danger);
   border-color: var(--status-danger);
-  color: var(--bg-canvas);
+  color: var(--text-on-media);
 }
 
 .btn-ghost {
   background: transparent;
   border-color: transparent;
+  box-shadow: none;
 }
 
 .btn-ghost:hover:not(:disabled) {
@@ -190,7 +294,6 @@ a:focus-visible {
   font-size: 12px;
 }
 
-/* Square icon-only button: always given an aria-label. */
 .btn-icon {
   padding: 5px;
   color: var(--text-secondary);
@@ -201,15 +304,18 @@ a:focus-visible {
 }
 
 .input {
-  padding: 6px 10px;
+  padding: 5px 10px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
   background: var(--bg-elevated);
   color: var(--text-primary);
-  transition: border-color 120ms ease, background 120ms ease;
+  transition:
+    border-color 140ms var(--ease-fluid),
+    background-color 140ms var(--ease-fluid),
+    box-shadow 140ms var(--ease-fluid);
 }
 
-.input:hover {
+.input:hover:not(:disabled) {
   border-color: var(--border-strong);
 }
 
@@ -217,22 +323,66 @@ a:focus-visible {
   color: var(--text-muted);
 }
 
-.sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-  border: 0;
+/* Fluid Functionalism surface transitions */
+@keyframes popover-in {
+  from {
+    opacity: 0;
+    transform: translateY(-3px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
 }
 
-/* Custom subtle scrollbars */
+@keyframes modal-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes pulse-live {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+.animate-popover {
+  animation: popover-in 140ms var(--ease-fluid) both;
+}
+
+.animate-modal {
+  animation: modal-in 180ms var(--ease-fluid) both;
+}
+
+.animate-toast {
+  animation: toast-in 180ms var(--ease-fluid) both;
+}
+
+/* Custom thin scrollbars */
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
 }
 
 ::-webkit-scrollbar-track {

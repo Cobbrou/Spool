@@ -14,6 +14,7 @@
 
 <script lang="ts">
   import { t } from '../i18n.svelte';
+  import { cn } from '../lib/cn';
   import { activeModifiers, formatHotkeyEvent } from '../lib/hotkey';
 
   let {
@@ -30,9 +31,6 @@
   let heldMods = $state<string[]>([]);
   let btnEl = $state<HTMLButtonElement | undefined>(undefined);
 
-  // spoold's global hotkeys take their keys before the window sees them:
-  // released while recording, so pressing the current hotkey records it
-  // instead of saving a clip. No daemon, nothing to release.
   function pauseHotkeys(paused: boolean) {
     enqueuePauseHotkeys(paused);
   }
@@ -96,9 +94,14 @@
   bind:this={btnEl}
   {id}
   type="button"
-  class="recorder"
-  class:recording
-  class:empty={!recording && !value}
+  class={cn(
+    'inline-flex h-8 min-w-36 cursor-pointer items-center justify-center rounded-md border px-3 font-mono text-xs tabular-nums select-none transition-all duration-150 ease-fluid',
+    recording
+      ? 'border-accent bg-accent-soft font-semibold text-foreground ring-2 ring-accent-soft'
+      : value
+        ? 'border-subtle border-b-2 bg-elevated font-semibold text-foreground shadow-surface hover:border-accent'
+        : 'border-subtle bg-elevated font-normal text-muted hover:border-strong hover:text-secondary',
+  )}
   onclick={startRecording}
   onblur={stopRecording}
   onkeydown={handleKeyDown}
@@ -106,45 +109,5 @@
   title={t('hotkey-cancel-hint')}
   aria-pressed={recording}
 >
-  <span class="keys">{displayLabel}</span>
+  <span class="whitespace-nowrap">{displayLabel}</span>
 </button>
-
-<style>
-  .recorder {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-width: 150px;
-    padding: 7px 12px;
-    border-radius: var(--radius-sm);
-    border: 1px solid var(--border-subtle);
-    background: var(--bg-elevated);
-    color: var(--text-primary);
-    font-family: var(--font-mono);
-    font-variant-numeric: tabular-nums;
-    font-size: 12px;
-    font-weight: 600;
-    cursor: pointer;
-    transition: border-color 120ms ease, background 120ms ease, box-shadow 120ms ease;
-  }
-
-  .recorder:hover {
-    border-color: var(--accent);
-  }
-
-  .recorder.empty {
-    color: var(--text-muted);
-    font-weight: 400;
-  }
-
-  .recorder.recording {
-    border-color: var(--accent);
-    background: var(--accent-soft);
-    color: var(--text-primary);
-    box-shadow: 0 0 0 2px var(--accent-soft);
-  }
-
-  .keys {
-    white-space: nowrap;
-  }
-</style>
