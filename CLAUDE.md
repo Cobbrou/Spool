@@ -123,8 +123,9 @@ All colors are authored in **OKLCH** for perceptual uniformity and mapped into T
 - **Concentric border radii**: nested elements obey `outerRadius = innerRadius + padding` (e.g. `rounded-lg` 8px container with `p-1` 4px wraps `rounded-sm` 4px items).
 - **Crisp elevation**: prefer 1px hairline borders (`border-subtle` / `border-strong`) and subtle top inner-highlight in dark mode over heavy blurred shadows.
 - **Typography**:
-  - UI: `Inter`, `Geist`, `system-ui, sans-serif`; `13px` body (`leading-[1.45]`), `12px` dense controls, `11px` uppercase section labels (`tracking-[0.06em] font-semibold`), `text-wrap: balance` on headings, `text-wrap: pretty` on body copy, `-webkit-font-smoothing: antialiased`.
-  - Technical values (durations, resolution, FPS, file sizes, counts, dates, hotkeys, paths, timecodes): `JetBrains Mono`, `Consolas`, `monospace` with `tabular-nums`.
+  - UI: bundled `Geist Variable` (`@fontsource-variable/geist`, OFL) with `system-ui` fallback; `13px` body (`leading-[1.45]`, `-0.011em` tracking), `12px` dense controls, `11px` uppercase section labels (`tracking-[0.06em] font-semibold`), `text-wrap: balance` on headings, `text-wrap: pretty` on body copy, `-webkit-font-smoothing: antialiased`.
+  - Metrics (counts, dates, file sizes, resolution, FPS): `Geist Variable` with `tabular-nums` — **not** monospace, to avoid a noisy terminal/vibe-coded look.
+  - Monospace (`Geist Mono Variable`, `@fontsource-variable/geist-mono`, OFL, `tabular-nums`): reserved strictly for timecodes (`00:32`, trim ranges), keyboard shortcuts (`Alt+F10`, `/`, `I`, `O`), file paths, and encryption keys.
   - Fonts are bundled locally (OFL), never loaded from a CDN.
 - **Icons**: `@lucide/svelte`, `16px` default (`14px` in compact toolbars/pills), `strokeWidth={1.5}` via `setLucideProps`. No emoji or Unicode symbols as icons. Every icon-only button has an `aria-label`.
 

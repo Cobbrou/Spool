@@ -15,6 +15,8 @@
   },
   "dependencies": {
     "@fluent/bundle": "^0.19.1",
+    "@fontsource-variable/geist": "^5.3.1",
+    "@fontsource-variable/geist-mono": "^5.3.1",
     "@lucide/svelte": "^1.91.0",
     "@tauri-apps/api": "^2.13.0",
     "clsx": "^2.1.1",

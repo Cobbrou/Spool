@@ -51,8 +51,8 @@
   --radius-lg: 10px;
   --radius-pill: 999px;
 
-  --font-ui: 'Inter', 'Geist', system-ui, -apple-system, sans-serif;
-  --font-mono: 'JetBrains Mono', Consolas, ui-monospace, monospace;
+  --font-ui: 'Geist Variable', system-ui, -apple-system, sans-serif;
+  --font-mono: 'Geist Mono Variable', ui-monospace, monospace;
 
   --ease-fluid: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-snappy: cubic-bezier(0.2, 0, 0, 1);
@@ -165,6 +165,7 @@
     font-family: var(--font-ui);
     font-size: 13px;
     line-height: 1.45;
+    letter-spacing: -0.011em;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     text-rendering: optimizeLegibility;

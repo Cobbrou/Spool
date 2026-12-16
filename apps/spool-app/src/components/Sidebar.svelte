@@ -111,7 +111,7 @@
             <LayoutGrid size={15} class={isAll ? 'shrink-0 text-accent' : 'shrink-0'} aria-hidden="true" />
             <span class="truncate">{t('nav-all')}</span>
           </span>
-          <span class="shrink-0 font-mono text-2xs tabular-nums text-secondary">{totalCount}</span>
+          <span class="shrink-0 text-xs tabular-nums text-muted">{totalCount}</span>
         </button>
 
         <button
@@ -131,7 +131,7 @@
             <Film size={15} class={isClips ? 'shrink-0 text-accent' : 'shrink-0'} aria-hidden="true" />
             <span class="truncate">{t('nav-clips')}</span>
           </span>
-          <span class="shrink-0 font-mono text-2xs tabular-nums text-secondary">{clipCount}</span>
+          <span class="shrink-0 text-xs tabular-nums text-muted">{clipCount}</span>
         </button>
 
         <button
@@ -153,7 +153,7 @@
             <Image size={15} class={isScreenshots ? 'shrink-0 text-accent' : 'shrink-0'} aria-hidden="true" />
             <span class="truncate">{t('nav-screenshots')}</span>
           </span>
-          <span class="shrink-0 font-mono text-2xs tabular-nums text-secondary">{screenshotCount}</span>
+          <span class="shrink-0 text-xs tabular-nums text-muted">{screenshotCount}</span>
         </button>
 
         <button
@@ -175,7 +175,7 @@
             <Star size={15} class={isFavorites ? 'shrink-0 text-accent' : 'shrink-0'} aria-hidden="true" />
             <span class="truncate">{t('nav-favorites')}</span>
           </span>
-          <span class="shrink-0 font-mono text-2xs tabular-nums text-secondary">{favoriteCount}</span>
+          <span class="shrink-0 text-xs tabular-nums text-muted">{favoriteCount}</span>
         </button>
       </ProximityList>
     </div>
@@ -185,7 +185,7 @@
         <span class="label-caps flex items-center justify-between gap-2 px-2.5 py-1">
           <span>{t('nav-games')}</span>
           {#if gamesBytes > 0}
-            <span class="font-mono font-normal normal-case tracking-normal tabular-nums text-secondary" title={t('nav-games-size')}>
+            <span class="font-normal normal-case tracking-normal tabular-nums text-muted" title={t('nav-games-size')}>
               {formatBytes(gamesBytes, currentLang())}
             </span>
           {/if}
@@ -225,8 +225,8 @@
                 {/if}
                 <span class="truncate">{game.name}</span>
               </span>
-              <span class="flex shrink-0 flex-col items-end font-mono leading-tight tabular-nums">
-                <span class="text-2xs text-secondary">{game.count}</span>
+              <span class="flex shrink-0 flex-col items-end leading-tight tabular-nums">
+                <span class="text-xs text-muted">{game.count}</span>
                 {#if game.bytes}
                   <span class="text-2xs text-muted">{formatBytes(game.bytes, currentLang())}</span>
                 {/if}
@@ -255,7 +255,7 @@
               onclick={() => onSelectTag(active ? null : tag.name)}
             >
               <span>#{tag.name}</span>
-              <span class="font-mono text-2xs tabular-nums text-muted">{tag.count}</span>
+              <span class="text-2xs tabular-nums text-muted">{tag.count}</span>
             </button>
           {/each}
         </div>

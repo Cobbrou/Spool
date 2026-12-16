@@ -467,10 +467,10 @@
   {@const screenshot = item.kind === 'screenshot'}
   <article
     class={cn(
-      'group flex flex-col overflow-hidden rounded-lg border bg-surface transition-all duration-150 ease-fluid',
+      'group flex flex-col overflow-hidden rounded-lg border transition-all duration-150 ease-fluid',
       selected
-        ? 'border-accent bg-elevated ring-1 ring-accent'
-        : 'border-subtle hover:border-strong hover:bg-elevated',
+        ? 'border-strong bg-elevated shadow-surface ring-1 ring-accent-border'
+        : 'border-subtle bg-surface hover:border-strong hover:bg-elevated',
     )}
     role="listitem"
     onmouseenter={() => !screenshot && startHover(item.id)}
@@ -503,7 +503,7 @@
           </span>
           {#if item.video?.height}
             <span class="pointer-events-none absolute bottom-2 left-2">
-              <Badge variant="media" mono>{item.video.height}p{item.video.fps ? ` ${item.video.fps}` : ''}</Badge>
+              <Badge variant="media">{item.video.height}p{item.video.fps ? ` ${item.video.fps}` : ''}</Badge>
             </span>
           {/if}
         {/if}
@@ -528,7 +528,7 @@
         ondblclick={() => onOpenItem(item)}
       >
         <span class="truncate text-sm font-medium text-foreground">{item.title ?? item.game.name}</span>
-        <span class="font-mono text-2xs tabular-nums text-secondary">{formatDate(item.created_at)}</span>
+        <span class="text-xs tabular-nums text-secondary">{formatDate(item.created_at)}</span>
       </button>
       {@render tagList(item, 3)}
     </div>
@@ -580,14 +580,14 @@
           <span class="truncate text-xs text-secondary">{item.game.name}</span>
         {/if}
       </span>
-      <span class="whitespace-nowrap font-mono text-xs tabular-nums text-secondary">{formatDate(item.created_at)}</span>
+      <span class="whitespace-nowrap text-xs tabular-nums text-secondary">{formatDate(item.created_at)}</span>
       <span class="whitespace-nowrap text-right font-mono text-xs tabular-nums text-foreground">
         {screenshot ? t('library-screenshot') : clock(item.duration_ms)}
       </span>
-      <span class="whitespace-nowrap text-right font-mono text-xs tabular-nums text-secondary">
+      <span class="whitespace-nowrap text-right text-xs tabular-nums text-secondary">
         {item.video?.height ? `${item.video.height}p${item.video.fps && !screenshot ? ` ${item.video.fps}` : ''}` : ''}
       </span>
-      <span class="whitespace-nowrap text-right font-mono text-xs tabular-nums text-secondary">
+      <span class="whitespace-nowrap text-right text-xs tabular-nums text-secondary">
         {item.size_bytes ? formatBytes(item.size_bytes, currentLang()) : ''}
       </span>
     </button>
@@ -642,7 +642,7 @@
           <X size={15} />
         </Button>
       {:else}
-        <span class="shrink-0 font-mono text-xs tabular-nums text-secondary">
+        <span class="shrink-0 text-xs tabular-nums text-secondary">
           {t('library-count', { count: items.length })}
         </span>
         {#if hasFilters}
@@ -776,7 +776,7 @@
             {#if section.day !== null}
               <h3 class="m-0 flex items-baseline justify-between gap-2 border-b border-subtle pb-1.5 text-xs font-semibold text-foreground">
                 <span class="capitalize">{dayLabel(section.day)}</span>
-                <span class="font-mono text-2xs font-normal tabular-nums text-secondary">
+                <span class="text-xs font-normal tabular-nums text-muted">
                   {t('library-count', { count: section.total })}
                 </span>
               </h3>

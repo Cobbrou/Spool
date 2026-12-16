@@ -104,10 +104,10 @@
         <span class="sr-only">{status}</span>
         {#if daemon}
           <span data-tauri-drag-region>{t('titlebar-buffer')}</span>
-          <span class="font-mono tabular-nums text-foreground" data-tauri-drag-region>{daemon.buffer_secs}s</span>
+          <span class="font-medium tabular-nums text-foreground" data-tauri-drag-region>{daemon.buffer_secs}s</span>
           {#if config}
             <span class="text-muted" aria-hidden="true" data-tauri-drag-region>·</span>
-            <span class="font-mono tabular-nums text-foreground" data-tauri-drag-region>
+            <span class="font-medium tabular-nums text-foreground" data-tauri-drag-region>
               {config.video.height}p {config.video.fps}
             </span>
           {/if}

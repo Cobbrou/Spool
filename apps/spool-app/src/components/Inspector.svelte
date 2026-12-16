@@ -231,17 +231,17 @@
       <dl class="m-0 grid grid-cols-2 gap-x-4 gap-y-2 rounded-lg border border-subtle bg-canvas p-3 text-xs">
         {#if item.video?.width && item.video?.height}
           <dt class="text-secondary">{t('player-resolution')}</dt>
-          <dd class="m-0 text-right font-mono tabular-nums text-foreground">
+          <dd class="m-0 text-right font-medium tabular-nums text-foreground">
             {item.video.width} × {item.video.height}
           </dd>
         {/if}
         {#if item.video?.fps && !screenshot}
           <dt class="text-secondary">{t('player-fps')}</dt>
-          <dd class="m-0 text-right font-mono tabular-nums text-foreground">{item.video.fps}</dd>
+          <dd class="m-0 text-right font-medium tabular-nums text-foreground">{item.video.fps} FPS</dd>
         {/if}
         {#if item.video?.codec}
           <dt class="text-secondary">{t('player-codec')}</dt>
-          <dd class="m-0 text-right font-mono tabular-nums text-foreground">
+          <dd class="m-0 text-right font-medium tabular-nums text-foreground">
             {item.video.codec.toUpperCase()}{item.video.hdr ? ' · HDR' : ''}
           </dd>
         {/if}
@@ -250,12 +250,12 @@
           <dd class="m-0 text-right font-mono tabular-nums text-foreground">{clock(item.duration_ms)}</dd>
         {/if}
         <dt class="text-secondary">{t('player-date')}</dt>
-        <dd class="m-0 text-right font-mono tabular-nums text-foreground">
+        <dd class="m-0 text-right tabular-nums text-foreground">
           {dateFormatter.format(new Date(item.created_at))}
         </dd>
         {#if item.size_bytes}
           <dt class="text-secondary">{t('player-size')}</dt>
-          <dd class="m-0 text-right font-mono tabular-nums text-foreground">
+          <dd class="m-0 text-right tabular-nums text-foreground">
             {formatBytes(item.size_bytes, currentLang())}
           </dd>
         {/if}
