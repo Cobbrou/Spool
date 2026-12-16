@@ -35,11 +35,23 @@ struct Slot {
     len: usize,
 }
 
-/// Pre-allocated circular byte arena (ring slab) that stores packet payloads
-/// without per-packet heap allocations once warmed up.
+/// Fixed chunk size for [`ByteRing`] (512 KiB). Small enough to avoid
+/// power-of-two memory bloat while keeping chunk metadata negligible.
+const CHUNK_SIZE: usize = 512 * 1024;
+/// Minimum recycled chunks kept in the free-list so steady-state GOP evictions
+/// never trigger heap allocations.
+const MIN_SPARE_CHUNKS: usize = 4;
+/// Upper bound on recycled chunks so memory from temporary VBR spikes is
+/// returned to the allocator once the buffer settles.
+const MAX_SPARE_CHUNKS: usize = 32;
+
+/// Chunked circular byte arena that stores packet payloads without per-packet
+/// heap allocations once warmed up, while growing linearly and releasing
+/// excess chunks after bitrate spikes.
 #[derive(Debug)]
 struct ByteRing {
-    buf: Vec<u8>,
+    chunks: VecDeque<Box<[u8]>>,
+    spare: Vec<Box<[u8]>>,
     head: usize,
     len: usize,
     head_pos: u64,
@@ -48,7 +60,8 @@ struct ByteRing {
 impl ByteRing {
     fn new() -> Self {
         Self {
-            buf: Vec::new(),
+            chunks: VecDeque::new(),
+            spare: Vec::new(),
             head: 0,
             len: 0,
             head_pos: 0,
@@ -57,30 +70,30 @@ impl ByteRing {
 
     #[cfg(test)]
     fn capacity(&self) -> usize {
-        self.buf.len()
+        (self.chunks.len() + self.spare.len()) * CHUNK_SIZE
     }
 
     fn len(&self) -> usize {
         self.len
     }
 
+    fn max_spare_chunks(&self) -> usize {
+        (self.chunks.len() / 16).clamp(MIN_SPARE_CHUNKS, MAX_SPARE_CHUNKS)
+    }
+
     fn ensure_spare(&mut self, additional: usize) {
-        let needed = self.len.saturating_add(additional);
-        if needed <= self.buf.len() {
-            return;
+        let needed = self
+            .head
+            .saturating_add(self.len)
+            .saturating_add(additional);
+        let needed_chunks = needed.div_ceil(CHUNK_SIZE);
+        while self.chunks.len() < needed_chunks {
+            let chunk = self
+                .spare
+                .pop()
+                .unwrap_or_else(|| vec![0u8; CHUNK_SIZE].into_boxed_slice());
+            self.chunks.push_back(chunk);
         }
-        let new_cap = needed.next_power_of_two().max(64 * 1024);
-        let mut new_buf = vec![0u8; new_cap];
-        if self.len > 0 {
-            let old_cap = self.buf.len();
-            let first = (old_cap - self.head).min(self.len);
-            new_buf[..first].copy_from_slice(&self.buf[self.head..self.head + first]);
-            if first < self.len {
-                new_buf[first..self.len].copy_from_slice(&self.buf[..self.len - first]);
-            }
-        }
-        self.buf = new_buf;
-        self.head = 0;
     }
 
     fn push(&mut self, data: &[u8]) -> u64 {
@@ -89,12 +102,15 @@ impl ByteRing {
             return pos;
         }
         self.ensure_spare(data.len());
-        let cap = self.buf.len();
-        let tail = (self.head + self.len) % cap;
-        let first = (cap - tail).min(data.len());
-        self.buf[tail..tail + first].copy_from_slice(&data[..first]);
-        if first < data.len() {
-            self.buf[..data.len() - first].copy_from_slice(&data[first..]);
+        let mut abs = self.head + self.len;
+        let mut remaining = data;
+        while !remaining.is_empty() {
+            let chunk_idx = abs / CHUNK_SIZE;
+            let offset = abs % CHUNK_SIZE;
+            let take = (CHUNK_SIZE - offset).min(remaining.len());
+            self.chunks[chunk_idx][offset..offset + take].copy_from_slice(&remaining[..take]);
+            remaining = &remaining[take..];
+            abs += take;
         }
         self.len += data.len();
         pos
@@ -105,13 +121,30 @@ impl ByteRing {
             return;
         }
         debug_assert!(bytes <= self.len);
-        let cap = self.buf.len();
         self.len -= bytes;
         self.head_pos += bytes as u64;
         if self.len == 0 {
             self.head = 0;
-        } else {
-            self.head = (self.head + bytes) % cap;
+            while let Some(chunk) = self.chunks.pop_front() {
+                if self.spare.len() < MIN_SPARE_CHUNKS {
+                    self.spare.push(chunk);
+                }
+            }
+            self.spare.truncate(MIN_SPARE_CHUNKS);
+            return;
+        }
+        self.head += bytes;
+        while self.head >= CHUNK_SIZE {
+            self.head -= CHUNK_SIZE;
+            if let Some(chunk) = self.chunks.pop_front()
+                && self.spare.len() < self.max_spare_chunks()
+            {
+                self.spare.push(chunk);
+            }
+        }
+        let limit = self.max_spare_chunks();
+        if self.spare.len() > limit {
+            self.spare.truncate(limit);
         }
     }
 
@@ -120,17 +153,22 @@ impl ByteRing {
             return Arc::from([]);
         }
         let rel = (byte_pos - self.head_pos) as usize;
-        let cap = self.buf.len();
-        let phys = (self.head + rel) % cap;
-        if phys + len <= cap {
-            Arc::from(&self.buf[phys..phys + len])
-        } else {
-            let first = cap - phys;
-            let mut out = Vec::with_capacity(len);
-            out.extend_from_slice(&self.buf[phys..cap]);
-            out.extend_from_slice(&self.buf[..len - first]);
-            Arc::from(out)
+        let abs = self.head + rel;
+        let mut chunk_idx = abs / CHUNK_SIZE;
+        let mut offset = abs % CHUNK_SIZE;
+        if offset + len <= CHUNK_SIZE {
+            return Arc::from(&self.chunks[chunk_idx][offset..offset + len]);
         }
+        let mut out = Vec::with_capacity(len);
+        let mut left = len;
+        while left > 0 {
+            let take = (CHUNK_SIZE - offset).min(left);
+            out.extend_from_slice(&self.chunks[chunk_idx][offset..offset + take]);
+            chunk_idx += 1;
+            offset = 0;
+            left -= take;
+        }
+        Arc::from(out)
     }
 }
 
@@ -338,12 +376,13 @@ mod tests {
     #[test]
     fn steady_state_reuses_ring_arena_across_wraparound() {
         let mut buffer = ReplayBuffer::new(2 * GOP, usize::MAX);
-        // Warm up past initial ring capacity (64 KiB) with 1 KiB packets.
-        fill(&mut buffer, 4 * GOP, 1024);
+        // Warm up past one chunk (512 KiB) with 1 KiB packets so chunk
+        // recycling is active.
+        fill(&mut buffer, 10 * GOP, 1024);
         let steady_cap = buffer.arena.capacity();
-        // Push many more GOPs so the ring wraps around multiple times.
+        // Push many more GOPs across several chunk boundaries.
         let mut payload = vec![0u8; 1024];
-        for t in (4 * GOP)..(20 * GOP) {
+        for t in (10 * GOP)..(40 * GOP) {
             payload.fill((t % 251) as u8);
             buffer.push_slice(t, t, 1, t % GOP == 0, &payload);
         }
@@ -403,5 +442,35 @@ mod tests {
         assert_eq!(clip.first().map(|p| p.dts), Some(5 * GOP));
         assert_eq!(clip.last().map(|p| p.dts), Some(7 * GOP - 1));
         assert!(clip[0].keyframe);
+    }
+
+    #[test]
+    fn releases_excess_chunks_after_bitrate_spike() {
+        let mut buffer = ReplayBuffer::new(2 * GOP, usize::MAX);
+        // Spike: 3 GOPs of 64 KiB packets (~11.25 MiB total).
+        let big = vec![0xABu8; 64 * 1024];
+        for t in 0..(3 * GOP) {
+            buffer.push_slice(t, t, 1, t % GOP == 0, &big);
+        }
+        let peak_cap = buffer.arena.capacity();
+        assert!(peak_cap >= 16 * CHUNK_SIZE);
+
+        // Settle back to small packets so the spike GOPs are evicted.
+        let small = vec![0xCDu8; 1024];
+        for t in (3 * GOP)..(7 * GOP) {
+            buffer.push_slice(t, t, 1, t % GOP == 0, &small);
+        }
+        assert!(buffer.arena.capacity() < peak_cap / 2);
+    }
+
+    #[test]
+    fn handles_packets_spanning_multiple_chunks() {
+        let mut buffer = ReplayBuffer::new(2 * GOP, usize::MAX);
+        let len = CHUNK_SIZE + 12_345;
+        let payload: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+        buffer.push_slice(0, 0, 1, true, &payload);
+        let clip = buffer.clip(GOP);
+        assert_eq!(clip.len(), 1);
+        assert_eq!(&*clip[0].data, &payload[..]);
     }
 }

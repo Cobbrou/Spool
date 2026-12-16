@@ -101,8 +101,7 @@ impl SyncWorker {
 
         let loop_engine = engine.clone();
         let thread = match thread::Builder::new().name("sync".into()).spawn(move || {
-            let rt = match tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(2)
+            let rt = match tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
             {

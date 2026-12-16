@@ -1830,17 +1830,18 @@ fn make_thumbnails(adapter: u32, wake: &Receiver<()>) {
             return;
         }
     };
-    let thumbnailer = match Thumbnailer::new(adapter) {
-        Ok(thumbnailer) => thumbnailer,
-        Err(e) => {
-            warn!("cannot decode clips: {e}; no thumbnails");
-            return;
-        }
-    };
+    // Release the idle D3D11 device and Media Foundation session after a short
+    // quiet window so thumbnailing does not hold driver RAM between clips.
+    const THUMBNAILER_IDLE: Duration = Duration::from_secs(30);
+    let mut thumbnailer: Option<Thumbnailer> = None;
     // Clips that would not decode, by ID, with their file's modification time.
     let mut failed = HashMap::new();
     loop {
         let made = library.update_thumbnails(&dir, &mut failed, |clip, path| {
+            let thumbnailer = match &mut thumbnailer {
+                Some(t) => t,
+                None => thumbnailer.insert(Thumbnailer::new(adapter)?),
+            };
             // The middle of the clip: past the run-up to what was clipped.
             let middle = Duration::from_millis(clip.sidecar.duration_ms / 2);
             thumbnailer
@@ -1851,6 +1852,16 @@ fn make_thumbnails(adapter: u32, wake: &Receiver<()>) {
             Ok(0) => {}
             Ok(made) => debug!("{made} thumbnails made"),
             Err(e) => warn!("thumbnails: {e}"),
+        }
+        if thumbnailer.is_some() {
+            match wake.recv_timeout(THUMBNAILER_IDLE) {
+                Ok(()) => continue,
+                Err(RecvTimeoutError::Timeout) => {
+                    thumbnailer = None;
+                    debug!("released idle thumbnailer");
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
         }
         if wake.recv().is_err() {
             break;
