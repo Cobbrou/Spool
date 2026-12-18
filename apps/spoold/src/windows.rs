@@ -555,11 +555,7 @@ fn wants_follow_game(config: &Config) -> bool {
 }
 
 fn same_pipeline_settings(a: &Config, b: &Config) -> bool {
-    a.video == b.video
-        && a.audio == b.audio
-        && a.buffer.length_secs == b.buffer.length_secs
-        && a.buffer.max_memory_mb == b.buffer.max_memory_mb
-        && a.capture == b.capture
+    a.video == b.video && a.audio == b.audio && a.buffer == b.buffer && a.capture == b.capture
 }
 
 fn can_follow_game(config: &Config, has_games: bool) -> bool {
