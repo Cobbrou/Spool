@@ -13,8 +13,8 @@ workspace = true
 
 [dependencies]
 directories = "6.0.0"
-jiff = "1.1.1"
-serde = { version = "1.0.230", features = ["derive"] }
-thiserror = "2.0.21"
+jiff.workspace = true
+serde.workspace = true
+thiserror.workspace = true
 toml = "1.2.3"
 toml_edit = "0.25.21"

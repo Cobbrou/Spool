@@ -13,11 +13,11 @@ workspace = true
 
 [dependencies]
 getrandom = "0.4.4"
-jiff = { version = "1.1.1", features = ["serde"] }
-rusqlite = { version = "0.43", features = ["bundled", "functions"] }
-rusqlite_migration = "2.9.0"
-serde = { version = "1.0.230", features = ["derive"] }
-serde_json = "1.0.157"
+jiff = { workspace = true, features = ["serde"] }
+rusqlite = { workspace = true, features = ["bundled", "functions"] }
+rusqlite_migration.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 spool-core = { path = "../spool-core" }
-thiserror = "2.0.21"
-tracing = "0.1.44"
+thiserror.workspace = true
+tracing.workspace = true

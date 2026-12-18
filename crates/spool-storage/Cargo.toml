@@ -17,7 +17,7 @@ async-trait = "0.1"
 bytes = "1"
 futures = "0.3"
 hex = "0.4"
-jiff = { version = "1.1", features = ["serde"] }
+jiff = { workspace = true, features = ["serde"] }
 oauth2 = "5"
 opendal = { version = "0.60", features = [
     "services-memory",
@@ -29,17 +29,17 @@ opendal = { version = "0.60", features = [
     "services-dropbox",
     "services-sftp",
 ] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls-native-roots"] }
-rusqlite = { version = "0.43", features = ["bundled"] }
-rusqlite_migration = "2.9.0"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+reqwest = { workspace = true, features = ["json", "multipart", "rustls-tls-native-roots"] }
+rusqlite = { workspace = true, features = ["bundled"] }
+rusqlite_migration.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 sha2 = "0.11"
 spool-core = { path = "../spool-core" }
 spool-library = { path = "../spool-library" }
-thiserror = "2"
-tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
-tracing = "0.1"
+thiserror.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+tracing.workspace = true
 url = "2"
 
 [dev-dependencies]

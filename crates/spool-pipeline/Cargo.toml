@@ -13,15 +13,15 @@ spool-buffer = { path = "../spool-buffer" }
 
 # The backends are Windows-only for now (WGC, D3D11, WASAPI, FFmpeg).
 [target.'cfg(target_os = "windows")'.dependencies]
-rsmpeg = "0.18"
+rsmpeg.workspace = true
 spool-audio = { path = "../spool-audio" }
 spool-capture = { path = "../spool-capture" }
 spool-encode = { path = "../spool-encode" }
 spool-gpu = { path = "../spool-gpu" }
 spool-mux = { path = "../spool-mux" }
-thiserror = "2"
-tracing = "0.1"
-windows = { version = "0.101", features = [
+thiserror.workspace = true
+tracing.workspace = true
+windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Storage_FileSystem",
     "Win32_System_Threading",

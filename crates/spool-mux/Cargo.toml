@@ -11,9 +11,9 @@ publish.workspace = true
 # FFmpeg is portable, but only the Windows CI has a build of it (fetched by
 # tools/fetch-ffmpeg.ps1); Linux gets it with phase 5.
 [target.'cfg(target_os = "windows")'.dependencies]
-rsmpeg = "0.18"
+rsmpeg.workspace = true
 spool-buffer = { path = "../spool-buffer" }
-thiserror = "2"
+thiserror.workspace = true
 
 [target.'cfg(target_os = "windows")'.dev-dependencies]
 spool-audio = { path = "../spool-audio" }
