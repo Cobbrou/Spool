@@ -1,6 +1,6 @@
 {
   "name": "spool-app",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "The Spool desktop app: clip library, hardware-decoded player, lossless trims, exports and cloud sync.",
   "private": true,
   "license": "GPL-3.0-or-later",

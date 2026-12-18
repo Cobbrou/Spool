@@ -4,6 +4,10 @@ All notable changes to Spool are documented in this file. It is generated
 from commit messages by [git-cliff](https://git-cliff.org/); versions follow
 [Semantic Versioning](https://semver.org/) and the [roadmap](docs/roadmap.md).
 
+## [0.5.0] — 2026-12-18
+
+Reworked the desktop UI design system with Tailwind CSS v4, OKLCH semantic tokens, bundled Geist Variable fonts and refined typography (UX-18), reduced daemon RAM footprint, fixed locked-executable replacement in the Windows installer on update, fixed immediate config persistence when adding a storage backend, and shipped a full security, soundness and maintainability audit (library/Tauri path validation, thumbnail path traversal sanitization, local HTTP API overflow/thread-cap/Host hardening, overlay re-entrancy fix, buffer-reload fix, secret Debug redaction, HTTPS update enforcement, and workspace/Tauri/CLI modularization).
+
 ## [0.4.1] — 2026-12-15
 
 Patch release fixing a crash (`STATUS_ACCESS_VIOLATION` in `DrawTextW`) in `spoold` when Windows repaints the hidden notification overlay window before any toast is displayed (UX-04).
