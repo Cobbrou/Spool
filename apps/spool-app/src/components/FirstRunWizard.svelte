@@ -3,6 +3,7 @@
   import { onMount } from 'svelte';
   import { getLocaleMode, setLocaleMode, t, type LocaleMode } from '../i18n.svelte';
   import { cn } from '../lib/cn';
+  import { FPS_OPTIONS, QUALITY_KEYS, RESOLUTION_PRESETS } from '../lib/settingsOptions';
   import { getThemeMode, setThemeMode } from '../theme.svelte';
   import type { Config, ProbeReport } from '../types';
   import Dropdown from './Dropdown.svelte';
@@ -41,10 +42,7 @@
     { value: 120, label: '2 min' },
     { value: 300, label: '5 min' },
   ];
-  const FPS_OPTIONS = [30, 60, 120, 144, 240].map((v) => ({ value: v, label: `${v} FPS` }));
-  const qualityOptions = $derived(
-    (['low', 'medium', 'high', 'ultra', 'custom'] as const).map((v) => ({ value: v, label: t(`field-quality-${v}`) })),
-  );
+  const qualityOptions = $derived(QUALITY_KEYS.map((v) => ({ value: v, label: t(`field-quality-${v}`) })));
   const themeOptions = $derived([
     { value: 'system' as const, label: t('theme-system') },
     { value: 'dark' as const, label: t('theme-dark') },
@@ -137,12 +135,7 @@
       {/if}
 
       <div class="grid grid-cols-4 gap-2">
-        {#each [
-          { label: '720p', sub: '1280 × 720', w: 1280, h: 720 },
-          { label: '1080p', sub: '1920 × 1080', w: 1920, h: 1080 },
-          { label: '1440p', sub: '2560 × 1440', w: 2560, h: 1440 },
-          { label: '4K', sub: '3840 × 2160', w: 3840, h: 2160 },
-        ] as res (res.h)}
+        {#each RESOLUTION_PRESETS as res (res.h)}
           <button
             type="button"
             class={cn(
@@ -153,7 +146,7 @@
             )}
             onclick={() => setResolution(res.w, res.h)}
           >
-            <strong class="text-sm font-semibold">{res.label}</strong>
+            <strong class="text-sm font-semibold">{res.short}</strong>
             <span class="font-mono text-2xs tabular-nums text-secondary">{res.sub}</span>
           </button>
         {/each}

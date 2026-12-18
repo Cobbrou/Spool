@@ -9,6 +9,7 @@
   import { convertFileSrc, invoke } from '@tauri-apps/api/core';
   import { clock } from '../format';
   import { currentLang, t, trackName } from '../i18n.svelte';
+  import { DELETE_CONFIRM_MS, copyItem, openItemFolder, shareClipLink } from '../lib/actions';
   import { cn } from '../lib/cn';
   import { clampTrim, frameDuration, nextShuttle, parseVolume, pointerToSec, stepFrame, timecode } from '../lib/player';
   import type { Item } from '../types';
@@ -218,8 +219,10 @@
     setTrim(which, to);
   }
 
+  const dateFormatter = $derived(new Intl.DateTimeFormat(currentLang(), { dateStyle: 'medium', timeStyle: 'short' }));
+
   function formatDate(at: string) {
-    return new Date(at).toLocaleString(currentLang(), { dateStyle: 'medium', timeStyle: 'short' });
+    return dateFormatter.format(new Date(at));
   }
 
   function chooseTrack(i: number) {
@@ -229,34 +232,20 @@
   }
 
   async function handleCopy() {
-    try {
-      await invoke('copy', { path: item.path });
-      copied = true;
-      onToast(t('copy-done'), 'success');
-    } catch (e) {
-      onToast(t('copy-error', { error: String(e) }), 'error');
-    }
+    if (await copyItem(item, onToast)) copied = true;
   }
 
   async function handleShareLink() {
     sharingLink = true;
     try {
-      const url = await invoke<string>('storage_share_link', { clipId: item.id, backendId: null });
-      await navigator.clipboard.writeText(url);
-      onToast(t('share-link-copied'), 'success');
-    } catch (e) {
-      onToast(t('share-link-error', { error: String(e) }), 'error');
+      await shareClipLink(item, onToast);
     } finally {
       sharingLink = false;
     }
   }
 
-  async function handleOpenFolder() {
-    try {
-      await invoke('open_folder', { path: item.path });
-    } catch (e) {
-      onToast(String(e), 'error');
-    }
+  function handleOpenFolder() {
+    return openItemFolder(item, onToast);
   }
 
   async function handleToggleFavorite() {
@@ -355,7 +344,7 @@
       deleteTimer = setTimeout(() => {
         confirmDelete = false;
         deleteTimer = null;
-      }, 4000);
+      }, DELETE_CONFIRM_MS);
       return;
     }
     if (deleteTimer) {

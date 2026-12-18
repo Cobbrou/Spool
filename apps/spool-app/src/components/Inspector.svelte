@@ -13,7 +13,7 @@
   import { convertFileSrc, invoke } from '@tauri-apps/api/core';
   import { clock } from '../format';
   import { currentLang, t } from '../i18n.svelte';
-  import { copyItem, openItemFolder } from '../lib/actions';
+  import { DELETE_CONFIRM_MS, copyItem, openItemFolder, shareClipLink } from '../lib/actions';
   import { cn } from '../lib/cn';
   import { formatBytes } from '../lib/library';
   import type { ClipDestinationStatus, Item } from '../types';
@@ -88,11 +88,7 @@
   async function shareLink(target: Item, backendId: string | null = null) {
     sharingLink = true;
     try {
-      const url = await invoke<string>('storage_share_link', { clipId: target.id, backendId });
-      await navigator.clipboard.writeText(url);
-      onToast(t('share-link-copied'), 'success');
-    } catch (e) {
-      onToast(t('share-link-error', { error: String(e) }), 'error');
+      await shareClipLink(target, onToast, backendId);
     } finally {
       sharingLink = false;
     }
@@ -105,7 +101,7 @@
       deleteTimer = setTimeout(() => {
         confirmDelete = false;
         deleteTimer = null;
-      }, 4000);
+      }, DELETE_CONFIRM_MS);
       return;
     }
     if (deleteTimer) {

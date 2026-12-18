@@ -27,6 +27,13 @@
   import ProximityList from './ui/ProximityList.svelte';
   import { getLocaleMode, setLocaleMode, t, type LocaleMode } from '../i18n.svelte';
   import { cn } from '../lib/cn';
+  import {
+    AUDIO_BITRATES,
+    FPS_OPTIONS as FPS,
+    LOG_LEVELS,
+    RATE_CONTROLS,
+    RESOLUTION_PRESETS as RESOLUTIONS,
+  } from '../lib/settingsOptions';
   import { getThemeMode, setThemeMode } from '../theme.svelte';
   import type {
     AudioDevices,
@@ -40,20 +47,6 @@
   } from '../types';
 
   type Tab = 'general' | 'capture' | 'audio' | 'hotkeys' | 'games' | 'storage';
-
-  const RESOLUTIONS = [
-    { label: '1280 × 720 (720p)', value: '1280x720' },
-    { label: '1920 × 1080 (1080p)', value: '1920x1080' },
-    { label: '2560 × 1440 (1440p)', value: '2560x1440' },
-    { label: '3840 × 2160 (4K)', value: '3840x2160' },
-  ];
-  const FPS = [30, 60, 120, 144, 240].map((v) => ({ value: v, label: `${v} FPS` }));
-  const RATE_CONTROLS = (['vbr', 'cbr', 'cqp'] as const).map((v) => ({ value: v, label: v.toUpperCase() }));
-  const LOG_LEVELS = (['error', 'warn', 'info', 'debug', 'trace'] as const).map((v) => ({
-    value: v,
-    label: v[0].toUpperCase() + v.slice(1),
-  }));
-  const AUDIO_BITRATES = [96, 128, 160, 192, 256].map((v) => ({ value: v, label: `${v} kb/s` }));
 
   const overlayPositionOptions = $derived([
     { value: 'top-right' as const, label: t('overlay-pos-top-right') },
