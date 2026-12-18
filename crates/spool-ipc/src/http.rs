@@ -8,7 +8,7 @@
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -21,6 +21,8 @@ use crate::{Request, Response};
 
 /// Maximum accepted HTTP request size (headers + body).
 const MAX_REQUEST_BYTES: usize = 16 * 1024;
+/// Maximum simultaneous in-flight local API connections.
+const MAX_CONCURRENT_REQUESTS: usize = 32;
 /// Per-connection read/write timeout so a stalled client cannot hang a thread.
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
 /// Version of the JSON API contract (`/v1/...`).
@@ -59,6 +61,7 @@ impl LocalApiServer {
         let stop_loop = Arc::clone(&stop);
         let handler = Arc::new(handler);
         let token = token.map(Arc::<str>::from);
+        let active = Arc::new(AtomicUsize::new(0));
 
         info!("local API listening on http://{addr}/v1");
         let thread = thread::Builder::new()
@@ -68,14 +71,37 @@ impl LocalApiServer {
                     if stop_loop.load(Ordering::Acquire) {
                         break;
                     }
-                    let Ok(stream) = incoming else {
+                    let Ok(mut stream) = incoming else {
                         continue;
                     };
+                    if active.fetch_add(1, Ordering::AcqRel) >= MAX_CONCURRENT_REQUESTS {
+                        active.fetch_sub(1, Ordering::AcqRel);
+                        write_json(
+                            &mut stream,
+                            "503 Service Unavailable",
+                            &json!({ "ok": false, "error": "too many concurrent requests" }),
+                        );
+                        continue;
+                    }
                     let handler = Arc::clone(&handler);
                     let token = token.clone();
-                    let _ = thread::Builder::new()
-                        .name("local-api-req".into())
-                        .spawn(move || handle_connection(stream, token.as_deref(), &*handler));
+                    let active_req = Arc::clone(&active);
+                    let spawn =
+                        thread::Builder::new()
+                            .name("local-api-req".into())
+                            .spawn(move || {
+                                struct Guard(Arc<AtomicUsize>);
+                                impl Drop for Guard {
+                                    fn drop(&mut self) {
+                                        self.0.fetch_sub(1, Ordering::AcqRel);
+                                    }
+                                }
+                                let _guard = Guard(active_req);
+                                handle_connection(stream, token.as_deref(), &*handler);
+                            });
+                    if spawn.is_err() {
+                        active.fetch_sub(1, Ordering::AcqRel);
+                    }
                 }
             })
             .map_err(ApiError::Spawn)?;
@@ -119,9 +145,19 @@ struct MicMuteBody {
 struct ParsedRequest {
     method: String,
     path: String,
+    host: Option<String>,
     has_origin: bool,
     authorization: Option<String>,
     body: Vec<u8>,
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    let bare = if let Some(rest) = host.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else {
+        host.split(':').next().unwrap_or("")
+    };
+    bare.eq_ignore_ascii_case("localhost") || bare == "127.0.0.1" || bare == "::1"
 }
 
 fn handle_connection<F>(mut stream: TcpStream, token: Option<&str>, handler: &F)
@@ -143,12 +179,23 @@ where
         }
     };
 
-    // CSRF guard: browsers attach `Origin` to cross-origin fetch/XHR requests.
+    // CSRF and DNS-rebinding guards: reject browser cross-origin `Origin`
+    // headers and any non-loopback `Host` header.
     if req.has_origin {
         write_json(
             &mut stream,
             "403 Forbidden",
             &json!({ "ok": false, "error": "cross-origin requests are not allowed" }),
+        );
+        return;
+    }
+    if let Some(host) = req.host.as_deref()
+        && !is_loopback_host(host)
+    {
+        write_json(
+            &mut stream,
+            "403 Forbidden",
+            &json!({ "ok": false, "error": "invalid Host header" }),
         );
         return;
     }
@@ -298,6 +345,7 @@ fn read_request(stream: &mut TcpStream) -> Result<ParsedRequest, (&'static str, 
         .to_owned();
 
     let mut content_length: usize = 0;
+    let mut host = None;
     let mut has_origin = false;
     let mut authorization = None;
     for line in lines {
@@ -309,6 +357,8 @@ fn read_request(stream: &mut TcpStream) -> Result<ParsedRequest, (&'static str, 
             content_length = value
                 .parse()
                 .map_err(|_| ("400 Bad Request", "invalid content-length"))?;
+        } else if name.eq_ignore_ascii_case("host") && !value.is_empty() {
+            host = Some(value.to_owned());
         } else if name.eq_ignore_ascii_case("origin") && !value.is_empty() {
             has_origin = true;
         } else if name.eq_ignore_ascii_case("authorization") {
@@ -317,7 +367,7 @@ fn read_request(stream: &mut TcpStream) -> Result<ParsedRequest, (&'static str, 
     }
 
     let body_start = header_end + 4;
-    if body_start + content_length > MAX_REQUEST_BYTES {
+    if content_length > MAX_REQUEST_BYTES.saturating_sub(body_start) {
         return Err(("413 Payload Too Large", "request body too large"));
     }
     while buf.len() < body_start + content_length {
@@ -334,6 +384,7 @@ fn read_request(stream: &mut TcpStream) -> Result<ParsedRequest, (&'static str, 
     Ok(ParsedRequest {
         method,
         path,
+        host,
         has_origin,
         authorization,
         body,
@@ -498,6 +549,23 @@ mod tests {
             "GET /v1/nope HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer secret-token\r\n\r\n",
         );
         assert_eq!(status, "HTTP/1.1 404 Not Found");
+
+        // DNS rebinding Host header -> 403 even with valid token.
+        let (status, _) = send(
+            addr,
+            "GET /v1/health HTTP/1.1\r\nHost: evil.example\r\nAuthorization: Bearer secret-token\r\n\r\n",
+        );
+        assert_eq!(status, "HTTP/1.1 403 Forbidden");
+
+        // Overflowing Content-Length -> 413 (must not wrap usize).
+        let (status, _) = send(
+            addr,
+            &format!(
+                "POST /v1/clip HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer secret-token\r\nContent-Length: {}\r\n\r\n",
+                usize::MAX
+            ),
+        );
+        assert_eq!(status, "HTTP/1.1 413 Payload Too Large");
 
         drop(server);
     }
