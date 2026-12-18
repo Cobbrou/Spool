@@ -37,7 +37,7 @@ export function setThemeMode(mode: ThemeMode): void {
   applyTheme();
 }
 
-export function applyTheme(): void {
+function applyTheme(): void {
   if (typeof document === 'undefined') return;
   document.documentElement.dataset.theme = resolveTheme(themeMode);
 }

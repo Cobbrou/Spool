@@ -3,7 +3,6 @@ import { FluentBundle, FluentResource, type FluentVariable } from '@fluent/bundl
 import en from '../../../locales/en/app.ftl?raw';
 import fr from '../../../locales/fr/app.ftl?raw';
 
-export const SOURCES: Record<string, string> = { en, fr };
 export type LocaleMode = 'auto' | 'en' | 'fr';
 
 const STORAGE_KEY = 'spool.locale';

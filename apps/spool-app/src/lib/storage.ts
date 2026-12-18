@@ -19,7 +19,7 @@ function simple(rule: SyncRule, id: string): boolean {
 }
 
 /** True when `rule` is managed by a single backend's quick upload dropdown. */
-export function isSimpleRule(rule: SyncRule, backendIds: string[]): boolean {
+function isSimpleRule(rule: SyncRule, backendIds: string[]): boolean {
   return rule.upload_to.length === 1 && backendIds.includes(rule.upload_to[0]) && simple(rule, rule.upload_to[0]);
 }
 

@@ -266,19 +266,6 @@
   border-color: var(--accent-hover);
 }
 
-.btn-danger {
-  background: var(--status-danger-soft);
-  border-color: transparent;
-  color: var(--status-danger);
-  box-shadow: none;
-}
-
-.btn-danger:hover:not(:disabled) {
-  background: var(--status-danger);
-  border-color: var(--status-danger);
-  color: var(--text-on-media);
-}
-
 .btn-ghost {
   background: transparent;
   border-color: transparent;
@@ -355,16 +342,6 @@
   to {
     opacity: 1;
     transform: translateY(0) scale(1);
-  }
-}
-
-@keyframes pulse-live {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.45;
   }
 }
 
