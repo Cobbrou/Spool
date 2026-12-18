@@ -1,19 +1,8 @@
-<script module lang="ts">
-  import { invoke } from '@tauri-apps/api/core';
-
-  let pauseQueue: Promise<void> = Promise.resolve();
-
-  function enqueuePauseHotkeys(paused: boolean) {
-    pauseQueue = pauseQueue
-      .then(() => invoke<void>('pause_hotkeys', { paused }))
-      .catch(() => {});
-  }
-</script>
-
 <script lang="ts">
-  import { Gamepad2 } from '@lucide/svelte';
+  import Gamepad2 from '@lucide/svelte/icons/gamepad-2';
   import { t } from '../i18n.svelte';
   import { formatGamepadCombo, pressedGamepadButtons } from '../lib/gamepad';
+  import { enqueuePauseHotkeys } from '../lib/hotkeyPause';
   import Button from './ui/Button.svelte';
 
   let {

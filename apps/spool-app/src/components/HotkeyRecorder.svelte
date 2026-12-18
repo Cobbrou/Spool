@@ -1,21 +1,8 @@
-<script module lang="ts">
-  import { invoke } from '@tauri-apps/api/core';
-
-  // Serialize pause/resume calls across all HotkeyRecorder instances so
-  // switching directly between two fields never races `false` after `true`.
-  let pauseQueue: Promise<void> = Promise.resolve();
-
-  function enqueuePauseHotkeys(paused: boolean) {
-    pauseQueue = pauseQueue
-      .then(() => invoke<void>('pause_hotkeys', { paused }))
-      .catch(() => {});
-  }
-</script>
-
 <script lang="ts">
   import { t } from '../i18n.svelte';
   import { cn } from '../lib/cn';
   import { activeModifiers, formatHotkeyEvent } from '../lib/hotkey';
+  import { enqueuePauseHotkeys } from '../lib/hotkeyPause';
 
   let {
     id,

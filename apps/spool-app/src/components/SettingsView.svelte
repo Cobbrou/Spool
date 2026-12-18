@@ -1,16 +1,16 @@
 <script module lang="ts">
   import type { AudioDevices as CachedAudioDevices, ProbedDisplay as CachedProbedDisplay } from '../types';
 
-  type CachedDetectedGame = {
+  export interface DetectedGame {
     name: string;
     dir: string;
-    artwork: string | null;
-    custom_artwork: boolean;
-  };
+    steam_app_id: number | null;
+    icon: string | null;
+  }
 
   const PROBE_CACHE_TTL_MS = 60_000;
   let cachedDisplays: CachedProbedDisplay[] | null = null;
-  let cachedDetectedGames: CachedDetectedGame[] | null = null;
+  let cachedDetectedGames: DetectedGame[] | null = null;
   let cachedAudioDevices: CachedAudioDevices | null = null;
   let probeCachedAt = 0;
 </script>
@@ -97,13 +97,6 @@
     onOpenWizard: () => void;
     onToast: (text: string, tone?: 'info' | 'success' | 'error') => void;
   } = $props();
-
-  interface DetectedGame {
-    name: string;
-    dir: string;
-    steam_app_id: number | null;
-    icon: string | null;
-  }
 
   let displays = $state<ProbedDisplay[]>(cachedDisplays ?? []);
   let audioDevices = $state<AudioDevices>(cachedAudioDevices ?? { outputs: [], inputs: [] });
