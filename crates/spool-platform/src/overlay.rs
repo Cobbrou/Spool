@@ -311,8 +311,9 @@ fn run_window(
 
     let mut msg = MSG::default();
     // SAFETY: standard Win32 message loop for this thread's window.
+    // `GetMessageW` returns > 0 for normal messages, 0 for `WM_QUIT`, and -1 on error.
     unsafe {
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
@@ -337,44 +338,64 @@ unsafe extern "system" fn wnd_proc(
         WM_NCHITTEST => LRESULT(HT_TRANSPARENT),
         WM_ERASEBKGND => LRESULT(1),
         WM_APP_SHOW => {
-            // SAFETY: `state` is owned exclusively by this UI thread until
-            // after `GetMessageW` exits.
-            if let Some(state) = unsafe { state.as_mut() } {
-                let payload = state
-                    .queue
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .pop_back();
-                if let Some(payload) = payload {
-                    state.title = payload.title;
-                    state.body = payload.body;
-                    state.tone = payload.tone;
-                    state.shown_at = Some(Instant::now());
-                    position_window(hwnd, state.position);
-                    // SAFETY: valid window on this thread.
-                    unsafe {
-                        let initial_alpha = if state.visible { MAX_ALPHA } else { 1 };
-                        let _ =
-                            SetLayeredWindowAttributes(hwnd, COLORREF(0), initial_alpha, LWA_ALPHA);
-                        if !state.visible {
-                            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-                            state.visible = true;
-                        }
-                        let _ = InvalidateRect(Some(hwnd), None, false);
-                        SetTimer(Some(hwnd), TIMER_FADE, TIMER_INTERVAL_MS, None);
+            // Mutate `WindowState` in a short inner block and drop the `&mut`
+            // reference *before* invoking Win32 window calls (`SetWindowPos`,
+            // `ShowWindow`) that may synchronously re-enter `wnd_proc`.
+            let show_action = {
+                // SAFETY: `state` is owned exclusively by this UI thread until
+                // after `GetMessageW` exits, and no Win32 call happens while
+                // the `&mut WindowState` borrow is live.
+                unsafe { state.as_mut() }.and_then(|s| {
+                    let payload = s
+                        .queue
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .pop_back()?;
+                    s.title = payload.title;
+                    s.body = payload.body;
+                    s.tone = payload.tone;
+                    s.shown_at = Some(Instant::now());
+                    let was_visible = s.visible;
+                    s.visible = true;
+                    Some((s.position, was_visible))
+                })
+            };
+            if let Some((position, was_visible)) = show_action {
+                position_window(hwnd, position);
+                // SAFETY: valid window on this thread.
+                unsafe {
+                    let initial_alpha = if was_visible { MAX_ALPHA } else { 1 };
+                    let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), initial_alpha, LWA_ALPHA);
+                    if !was_visible {
+                        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                     }
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                    SetTimer(Some(hwnd), TIMER_FADE, TIMER_INTERVAL_MS, None);
                 }
             }
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == TIMER_FADE => {
-            // SAFETY: `state` is owned exclusively by this UI thread until
-            // after `GetMessageW` exits.
-            if let Some(state) = unsafe { state.as_mut() } {
-                let elapsed_ms = state
-                    .shown_at
-                    .map_or(u64::MAX, |t| t.elapsed().as_millis() as u64);
-                match alpha_at(elapsed_ms) {
+            // Drop `&mut WindowState` before `ShowWindow` / `KillTimer` so
+            // synchronous re-entry into `wnd_proc` cannot alias `&mut`.
+            let timer_action = {
+                // SAFETY: `state` is owned exclusively by this UI thread until
+                // after `GetMessageW` exits, and no Win32 call happens while
+                // the `&mut WindowState` borrow is live.
+                unsafe { state.as_mut() }.map(|s| {
+                    let elapsed_ms = s
+                        .shown_at
+                        .map_or(u64::MAX, |t| t.elapsed().as_millis() as u64);
+                    let next_alpha = alpha_at(elapsed_ms);
+                    if next_alpha.is_none() {
+                        s.visible = false;
+                        s.shown_at = None;
+                    }
+                    next_alpha
+                })
+            };
+            if let Some(next_alpha) = timer_action {
+                match next_alpha {
                     Some(alpha) => {
                         // SAFETY: valid layered window on this thread.
                         unsafe {
@@ -387,8 +408,6 @@ unsafe extern "system" fn wnd_proc(
                             let _ = KillTimer(Some(hwnd), TIMER_FADE);
                             let _ = ShowWindow(hwnd, SW_HIDE);
                         }
-                        state.visible = false;
-                        state.shown_at = None;
                     }
                 }
             }
