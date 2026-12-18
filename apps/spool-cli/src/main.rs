@@ -3,6 +3,7 @@
 //! itself (LIB-06, EDT-01, EDT-03, SHR-01, SHR-03), or checks the
 //! installation (UX-19).
 
+mod compress;
 mod doctor;
 mod storage;
 
@@ -205,7 +206,7 @@ fn run(args: &[&str]) -> anyhow::Result<()> {
         ["trim", clip, start, end] => return trim(clip, start, end),
         ["export", clip] => return export(clip, "discord"),
         ["export", clip, size] => return export(clip, size),
-        ["compress", rest @ ..] => return compress_cmd(rest),
+        ["compress", rest @ ..] => return compress::run(rest),
         ["clip", rest @ ..] => {
             let mut duration_secs: Option<u32> = None;
             let mut after_secs: Option<u32> = None;
@@ -600,206 +601,6 @@ fn export(clip: &str, size: &str) -> anyhow::Result<()> {
         bytes as f64 / 1e6
     );
     Ok(())
-}
-
-/// Re-encodes one clip or all eligible library clips in place to HEVC or AV1
-/// on the GPU (LIB-10).
-fn compress_cmd(args: &[&str]) -> anyhow::Result<()> {
-    let cfg = storage::load_config().unwrap_or_default();
-    let mut target: Option<&str> = None;
-    let mut all = false;
-    let mut codec = cfg.compression.codec;
-    let mut quality = cfg.compression.quality;
-    let mut after_hours = cfg.compression.after_hours;
-
-    let mut idx = 0;
-    while idx < args.len() {
-        match args[idx] {
-            "--all" => {
-                all = true;
-                idx += 1;
-            }
-            "--codec" => {
-                let val = args
-                    .get(idx + 1)
-                    .context("`--codec` requires `hevc` or `av1`")?;
-                codec = val.parse().map_err(anyhow::Error::msg)?;
-                idx += 2;
-            }
-            "--quality" => {
-                let val = args
-                    .get(idx + 1)
-                    .context("`--quality` requires `low`, `medium`, `high` or `ultra`")?;
-                quality = val.parse().map_err(anyhow::Error::msg)?;
-                idx += 2;
-            }
-            "--after-hours" => {
-                let val = args
-                    .get(idx + 1)
-                    .context("`--after-hours` requires a non-negative number of hours")?;
-                after_hours = val
-                    .parse()
-                    .map_err(|_| anyhow::anyhow!("`{val}` is not a valid number of hours"))?;
-                idx += 2;
-            }
-            other if other.starts_with('-') => bail!("unknown option `{other}`"),
-            other => {
-                if target.replace(other).is_some() {
-                    bail!("unexpected argument `{other}`");
-                }
-                idx += 1;
-            }
-        }
-    }
-
-    if all == target.is_some() {
-        bail!(
-            "usage: spool compress (<clip> | --all) [--codec hevc|av1] [--quality low|medium|high|ultra] [--after-hours <N>]"
-        );
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = (codec, quality, after_hours, all, target);
-        bail!("compressing clips needs FFmpeg and Media Foundation: Windows only so far");
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        use spool_export::{CompressOptions, CompressOutcome};
-
-        let db =
-            spool_core::paths::library_db().context("cannot find the user's local data folder")?;
-        let library = if db.exists() {
-            Some(Library::open(&db)?)
-        } else {
-            None
-        };
-        let options = CompressOptions {
-            codec,
-            quality,
-            adapter: cfg.video.adapter,
-        };
-
-        if all {
-            let library = library.context("no library index yet: start spoold first")?;
-            let mut rules = cfg.compression.clone();
-            rules.codec = codec;
-            rules.quality = quality;
-            rules.after_hours = after_hours;
-            let candidates = library.compression_candidates(&rules, jiff::Timestamp::now())?;
-            if candidates.is_empty() {
-                println!("No eligible clips to compress.");
-                return Ok(());
-            }
-            println!(
-                "Compressing {} clip(s) to {} ({})…",
-                candidates.len(),
-                codec.as_str(),
-                quality.as_str()
-            );
-            let mut compressed = 0usize;
-            let mut total_saved: u64 = 0;
-            for clip in &candidates {
-                match spool_export::compress(&clip.path, options)? {
-                    CompressOutcome::Compressed {
-                        old_bytes,
-                        new_bytes,
-                        codec: actual,
-                        hdr,
-                    } => {
-                        let _ = library.record_compressed(clip, actual.as_str(), hdr);
-                        let saved = old_bytes.saturating_sub(new_bytes);
-                        let pct = if old_bytes > 0 {
-                            (saved as f64 / old_bytes as f64) * 100.0
-                        } else {
-                            0.0
-                        };
-                        total_saved = total_saved.saturating_add(saved);
-                        compressed += 1;
-                        println!(
-                            "  {} ({:.1} MB -> {:.1} MB, -{pct:.0}%)",
-                            clip.path.display(),
-                            old_bytes as f64 / 1e6,
-                            new_bytes as f64 / 1e6
-                        );
-                    }
-                    CompressOutcome::NotSmaller { .. } => {
-                        println!("  {} (kept original: not smaller)", clip.path.display());
-                    }
-                }
-            }
-            println!(
-                "Done: compressed {compressed}/{} clip(s), saved {:.1} MB.",
-                candidates.len(),
-                total_saved as f64 / 1e6
-            );
-            return Ok(());
-        }
-
-        let Some(spec) = target else {
-            bail!("missing clip path or ID");
-        };
-        let path = if Path::new(spec).exists() {
-            std::path::PathBuf::from(spec)
-        } else if let Some(lib) = library.as_ref() {
-            let clips = lib.list(&Query::default())?;
-            clips
-                .into_iter()
-                .find(|c| c.sidecar.id == spec)
-                .map(|c| c.path)
-                .ok_or_else(|| anyhow::anyhow!("clip `{spec}` not found"))?
-        } else {
-            bail!("clip `{spec}` not found");
-        };
-
-        println!(
-            "Compressing {} to {} ({})…",
-            path.display(),
-            codec.as_str(),
-            quality.as_str()
-        );
-        match spool_export::compress(&path, options)? {
-            CompressOutcome::Compressed {
-                old_bytes,
-                new_bytes,
-                codec: actual,
-                hdr,
-            } => {
-                spool_library::record_compressed_path(
-                    library.as_ref(),
-                    &path,
-                    actual.as_str(),
-                    hdr,
-                )?;
-                let saved = old_bytes.saturating_sub(new_bytes);
-                let pct = if old_bytes > 0 {
-                    (saved as f64 / old_bytes as f64) * 100.0
-                } else {
-                    0.0
-                };
-                println!(
-                    "Compressed {} to {}: {:.1} MB -> {:.1} MB (-{pct:.0}%)",
-                    path.display(),
-                    actual.as_str(),
-                    old_bytes as f64 / 1e6,
-                    new_bytes as f64 / 1e6
-                );
-            }
-            CompressOutcome::NotSmaller {
-                old_bytes,
-                new_bytes,
-            } => {
-                println!(
-                    "Kept original {}: re-encoded output ({:.1} MB) was not smaller than original ({:.1} MB)",
-                    path.display(),
-                    new_bytes as f64 / 1e6,
-                    old_bytes as f64 / 1e6
-                );
-            }
-        }
-        Ok(())
-    }
 }
 
 /// Shows where the logs are and opens their folder: they work even when
