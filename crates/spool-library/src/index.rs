@@ -234,19 +234,22 @@ impl Library {
     }
 
     /// Deletes `clip` from disk (media file, sidecar, optional thumbnail) and
-    /// removes its row from the index. Missing files are ignored; returns
-    /// whether a row existed in the index.
+    /// removes its row from the index. Refuses to delete files that are not
+    /// present in the index; returns whether a row existed and was deleted.
     pub fn delete(&self, clip: &Path, thumbnails: Option<&Path>) -> Result<bool, LibraryError> {
         let abs = std::path::absolute(clip).unwrap_or_else(|_| clip.to_owned());
         let path_str = abs.to_string_lossy();
-        let id: Option<String> = self
+        let Some(clip_id): Option<String> = self
             .db
             .query_row(
                 "SELECT id FROM clips WHERE path = ?1",
                 [path_str.as_ref()],
                 |row| row.get(0),
             )
-            .ok();
+            .ok()
+        else {
+            return Ok(false);
+        };
         let remove_if_present = |p: &Path| -> Result<(), LibraryError> {
             match fs::remove_file(p) {
                 Ok(()) => Ok(()),
@@ -260,13 +263,25 @@ impl Library {
         remove_if_present(&abs)?;
         remove_if_present(&sidecar_path(&abs))?;
         remove_if_present(&legacy_sidecar_path(&abs))?;
-        if let (Some(dir), Some(clip_id)) = (thumbnails, id.as_deref()) {
-            let _ = remove_if_present(&crate::thumbnail_path(dir, clip_id));
+        if let Some(dir) = thumbnails {
+            let _ = remove_if_present(&crate::thumbnail_path(dir, &clip_id));
         }
         let deleted = self
             .db
             .execute("DELETE FROM clips WHERE path = ?1", [path_str.as_ref()])?;
         Ok(deleted > 0)
+    }
+
+    /// Returns whether `clip` is currently present in the index.
+    pub fn contains_path(&self, clip: &Path) -> Result<bool, LibraryError> {
+        let abs = std::path::absolute(clip).unwrap_or_else(|_| clip.to_owned());
+        let path_str = abs.to_string_lossy();
+        let exists: bool = self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM clips WHERE path = ?1)",
+            [path_str.as_ref()],
+            |row| row.get(0),
+        )?;
+        Ok(exists)
     }
 
     /// Removes rows whose media file no longer exists on disk (e.g. deleted
@@ -828,6 +843,12 @@ mod tests {
         assert!(!clip.exists());
         assert!(!sidecar_file.exists());
         assert!(!thumb.exists());
+
+        // Unindexed files on disk must never be deleted by `Library::delete`.
+        let unrelated = dir.join("unrelated.txt");
+        fs::write(&unrelated, b"keep").unwrap();
+        assert!(!library.delete(&unrelated, Some(&thumbs)).unwrap());
+        assert!(unrelated.exists());
 
         drop(library);
         fs::remove_dir_all(&dir).unwrap();

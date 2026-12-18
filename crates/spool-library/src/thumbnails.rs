@@ -19,8 +19,22 @@ use crate::sidecar::Kind;
 pub const THUMBNAIL_WIDTH: u32 = 480;
 
 /// Where the thumbnail of the clip `id` is, in `dir`.
+///
+/// Sanitizes `id` so a crafted or untrusted sidecar ID cannot escape `dir` via
+/// path separators or `..` components.
 pub fn thumbnail_path(dir: &Path, id: &str) -> PathBuf {
-    dir.join(format!("{id}.jpg"))
+    let safe_id: String = id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let stem = if safe_id.is_empty() { "_" } else { &safe_id };
+    dir.join(format!("{stem}.jpg"))
 }
 
 impl Library {
@@ -151,5 +165,17 @@ mod tests {
         assert_eq!(tries, 2);
         drop(library);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn thumbnail_path_neutralizes_path_traversal() {
+        let dir = Path::new("thumbs");
+        let safe = thumbnail_path(dir, "../../etc/passwd");
+        assert_eq!(safe.parent(), Some(dir));
+        assert!(!safe.to_string_lossy().contains(".."));
+        assert_eq!(
+            thumbnail_path(dir, "01JABC_123-x"),
+            dir.join("01JABC_123-x.jpg")
+        );
     }
 }
