@@ -605,8 +605,6 @@ fn export(clip: &str, size: &str) -> anyhow::Result<()> {
 /// Re-encodes one clip or all eligible library clips in place to HEVC or AV1
 /// on the GPU (LIB-10).
 fn compress_cmd(args: &[&str]) -> anyhow::Result<()> {
-    use spool_core::config::{CompressionCodec, CompressionQuality};
-
     let cfg = storage::load_config().unwrap_or_default();
     let mut target: Option<&str> = None;
     let mut all = false;
@@ -625,24 +623,14 @@ fn compress_cmd(args: &[&str]) -> anyhow::Result<()> {
                 let val = args
                     .get(idx + 1)
                     .context("`--codec` requires `hevc` or `av1`")?;
-                codec = match val.to_ascii_lowercase().as_str() {
-                    "hevc" | "h265" => CompressionCodec::Hevc,
-                    "av1" => CompressionCodec::Av1,
-                    _ => bail!("unknown codec `{val}`: use `hevc` or `av1`"),
-                };
+                codec = val.parse().map_err(anyhow::Error::msg)?;
                 idx += 2;
             }
             "--quality" => {
                 let val = args
                     .get(idx + 1)
                     .context("`--quality` requires `low`, `medium`, `high` or `ultra`")?;
-                quality = match val.to_ascii_lowercase().as_str() {
-                    "low" => CompressionQuality::Low,
-                    "medium" => CompressionQuality::Medium,
-                    "high" => CompressionQuality::High,
-                    "ultra" => CompressionQuality::Ultra,
-                    _ => bail!("unknown quality `{val}`: use `low`, `medium`, `high` or `ultra`"),
-                };
+                quality = val.parse().map_err(anyhow::Error::msg)?;
                 idx += 2;
             }
             "--after-hours" => {
@@ -778,16 +766,12 @@ fn compress_cmd(args: &[&str]) -> anyhow::Result<()> {
                 codec: actual,
                 hdr,
             } => {
-                if existing_sidecar_path(&path).is_some() {
-                    let sidecar = edit_sidecar(&path, |s| {
-                        s.video.codec = actual.as_str().to_owned();
-                        s.video.hdr = hdr;
-                        s.sha256 = None;
-                    })?;
-                    if let Some(lib) = library.as_ref() {
-                        lib.add(&path, &sidecar)?;
-                    }
-                }
+                spool_library::record_compressed_path(
+                    library.as_ref(),
+                    &path,
+                    actual.as_str(),
+                    hdr,
+                )?;
                 let saved = old_bytes.saturating_sub(new_bytes);
                 let pct = if old_bytes > 0 {
                     (saved as f64 / old_bytes as f64) * 100.0

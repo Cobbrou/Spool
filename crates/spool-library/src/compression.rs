@@ -2,12 +2,14 @@
 //! background HEVC/AV1 re-encoding and updates their sidecar + index after
 //! in-place compression.
 
+use std::path::Path;
+
 use jiff::Timestamp;
 use spool_core::config::{Compression, CompressionCodec};
 
 use crate::LibraryError;
 use crate::index::{Clip, Library, Query, Sort};
-use crate::sidecar::{Kind, Sidecar, edit_sidecar};
+use crate::sidecar::{Kind, Sidecar, edit_sidecar, existing_sidecar_path};
 
 const HOUR_MS: i64 = 60 * 60 * 1000;
 
@@ -76,14 +78,35 @@ impl Library {
         codec: &str,
         hdr: bool,
     ) -> Result<Sidecar, LibraryError> {
-        let sidecar = edit_sidecar(&clip.path, |sidecar| {
-            sidecar.video.codec = codec.to_owned();
-            sidecar.video.hdr = hdr;
-            sidecar.sha256 = None;
-        })?;
-        self.add(&clip.path, &sidecar)?;
-        Ok(sidecar)
+        record_compressed_path(Some(self), &clip.path, codec, hdr)?.ok_or_else(|| {
+            LibraryError::Read {
+                path: clip.path.clone(),
+                source: std::io::Error::new(std::io::ErrorKind::NotFound, "clip sidecar missing"),
+            }
+        })
     }
+}
+
+/// Updates `path`'s sidecar (when one exists) and optional index row after
+/// in-place compression (LIB-10), returning the updated sidecar if present.
+pub fn record_compressed_path(
+    library: Option<&Library>,
+    path: &Path,
+    codec: &str,
+    hdr: bool,
+) -> Result<Option<Sidecar>, LibraryError> {
+    if existing_sidecar_path(path).is_none() {
+        return Ok(None);
+    }
+    let sidecar = edit_sidecar(path, |sidecar| {
+        sidecar.video.codec = codec.to_owned();
+        sidecar.video.hdr = hdr;
+        sidecar.sha256 = None;
+    })?;
+    if let Some(lib) = library {
+        lib.add(path, &sidecar)?;
+    }
+    Ok(Some(sidecar))
 }
 
 #[cfg(test)]

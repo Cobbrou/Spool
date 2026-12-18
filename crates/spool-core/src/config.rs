@@ -660,6 +660,18 @@ impl CompressionCodec {
     }
 }
 
+impl std::str::FromStr for CompressionCodec {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "hevc" | "h265" => Ok(Self::Hevc),
+            "av1" => Ok(Self::Av1),
+            other => Err(format!("unknown codec `{other}`: use `hevc` or `av1`")),
+        }
+    }
+}
+
 /// Quality preset for deferred background compression (LIB-10).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -697,6 +709,22 @@ impl CompressionQuality {
         };
         let pixels = u64::from(width) * u64::from(height) * u64::from(fps.max(1));
         u32::try_from(pixels * per_100_pixels * codec_pct / 10_000_000).unwrap_or(u32::MAX)
+    }
+}
+
+impl std::str::FromStr for CompressionQuality {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "low" => Ok(Self::Low),
+            "medium" => Ok(Self::Medium),
+            "high" => Ok(Self::High),
+            "ultra" => Ok(Self::Ultra),
+            other => Err(format!(
+                "unknown quality `{other}`: use `low`, `medium`, `high` or `ultra`"
+            )),
+        }
     }
 }
 

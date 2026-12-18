@@ -17,7 +17,7 @@ use std::path::PathBuf;
 
 use thiserror::Error;
 
-pub use compression::{already_compressed_for, eligible_for_compression};
+pub use compression::{already_compressed_for, eligible_for_compression, record_compressed_path};
 pub use index::{Clip, Library, Query, Sort};
 pub use sidecar::{
     AudioTrack, Game, Kind, SCHEMA, Sidecar, Video, edit_sidecar, existing_sidecar_path, new_id,
