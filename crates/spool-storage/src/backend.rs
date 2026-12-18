@@ -776,12 +776,21 @@ impl StorageBackend for OpenDalBackend {
             } => {
                 if let Some(base) = public_url {
                     let base = base.trim_end_matches('/');
-                    let rel = remote_path.trim_start_matches('/');
-                    let url =
-                        Url::parse(&format!("{base}/{rel}")).map_err(|e| StorageError::Config {
-                            backend: self.id.clone(),
-                            message: format!("invalid public_url `{base}`: {e}"),
-                        })?;
+                    let mut url = Url::parse(base).map_err(|e| StorageError::Config {
+                        backend: self.id.clone(),
+                        message: format!("invalid public_url `{base}`: {e}"),
+                    })?;
+                    {
+                        let mut segments =
+                            url.path_segments_mut().map_err(|()| StorageError::Config {
+                                backend: self.id.clone(),
+                                message: format!("public_url `{base}` cannot be a base URL"),
+                            })?;
+                        segments.pop_if_empty();
+                        for seg in remote_path.split('/').filter(|s| !s.is_empty()) {
+                            segments.push(seg);
+                        }
+                    }
                     return Ok(Some(url));
                 }
                 let presigned = self

@@ -62,20 +62,37 @@ pub fn backend_secret_key(backend_id: &str) -> String {
 }
 
 /// Credentials stored in the OS keychain for S3-compatible backends (STO-04).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct S3Credentials {
     pub access_key_id: String,
     pub secret_access_key: String,
 }
 
+impl std::fmt::Debug for S3Credentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("S3Credentials")
+            .field("access_key_id", &self.access_key_id)
+            .field("secret_access_key", &"[REDACTED]")
+            .finish()
+    }
+}
+
 /// Credentials stored in the OS keychain for WebDAV / Nextcloud (STO-05).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WebDavCredentials {
     pub password: String,
 }
 
+impl std::fmt::Debug for WebDavCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WebDavCredentials")
+            .field("password", &"[REDACTED]")
+            .finish()
+    }
+}
+
 /// Credentials stored in the OS keychain for SFTP (STO-07).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SftpCredentials {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
@@ -83,8 +100,20 @@ pub struct SftpCredentials {
     pub key_passphrase: Option<String>,
 }
 
+impl std::fmt::Debug for SftpCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SftpCredentials")
+            .field("password", &self.password.as_ref().map(|_| "[REDACTED]"))
+            .field(
+                "key_passphrase",
+                &self.key_passphrase.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
+}
+
 /// OAuth 2.0 token bundle stored in the OS keychain (STO-03, STO-06, PRV-03).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OAuthTokens {
     pub access_token: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -92,6 +121,19 @@ pub struct OAuthTokens {
     /// Unix epoch timestamp in seconds when `access_token` expires.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at_unix: Option<i64>,
+}
+
+impl std::fmt::Debug for OAuthTokens {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OAuthTokens")
+            .field("access_token", &"[REDACTED]")
+            .field(
+                "refresh_token",
+                &self.refresh_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("expires_at_unix", &self.expires_at_unix)
+            .finish()
+    }
 }
 
 impl OAuthTokens {
