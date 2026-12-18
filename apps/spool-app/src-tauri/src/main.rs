@@ -228,14 +228,14 @@ fn trim(path: PathBuf, start_ms: u64, end_ms: u64) -> Result<Item, String> {
     if start >= end {
         return Err("the end must come after the start".into());
     }
-    let library = open_library()?;
+    let library = require_indexed_clip(&path)?;
     #[cfg(target_os = "windows")]
     let cut = |to: &Path| spool_mux::mp4::trim(&path, to, start, end);
     #[cfg(not(target_os = "windows"))]
     let cut = |_: &Path| {
         Err::<(Duration, Duration), _>("trimming needs FFmpeg, built for Windows only so far")
     };
-    trim_clip(library.as_ref(), &path, cut)
+    trim_clip(Some(&library), &path, cut)
         .map(|clip| item(clip, paths::thumbnails_dir().as_deref()))
         .map_err(|e| e.to_string())
 }
@@ -246,7 +246,7 @@ fn trim(path: PathBuf, start_ms: u64, end_ms: u64) -> Result<Item, String> {
 #[tauri::command(async)]
 fn export(path: PathBuf, preset: String) -> Result<Item, String> {
     let preset: spool_export::Preset = preset.parse().map_err(|e| format!("{e}"))?;
-    let library = open_library()?;
+    let library = require_indexed_clip(&path)?;
     #[cfg(target_os = "windows")]
     let make = |to: &Path| {
         let adapter = paths::config_file()
@@ -259,7 +259,7 @@ fn export(path: PathBuf, preset: String) -> Result<Item, String> {
         Err::<Duration, _>("exporting needs FFmpeg and Media Foundation: Windows only so far")
     };
     let suffix = preset.name().replace('-', "_");
-    export_clip(library.as_ref(), &path, &suffix, make)
+    export_clip(Some(&library), &path, &suffix, make)
         .map(|clip| item(clip, paths::thumbnails_dir().as_deref()))
         .map_err(|e| e.to_string())
 }
@@ -367,12 +367,56 @@ fn open_library() -> Result<Option<Library>, String> {
     Library::open(&db).map(Some).map_err(|e| e.to_string())
 }
 
+/// Opens the SQLite library index, creating it if needed.
+fn require_library() -> Result<Library, String> {
+    let db = paths::library_db().ok_or("cannot find the local application data folder")?;
+    Library::open(&db).map_err(|e| e.to_string())
+}
+
+/// Verifies `path` is currently indexed in the library before acting on it,
+/// preventing a compromised webview from operating on arbitrary local files.
+fn require_indexed_clip(path: &Path) -> Result<Library, String> {
+    let library = require_library()?;
+    if !library.contains_path(path).map_err(|e| e.to_string())? {
+        return Err(format!("clip not found in library: {}", path.display()));
+    }
+    Ok(library)
+}
+
+fn is_allowed_folder_target(path: &Path) -> bool {
+    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    if open_library()
+        .ok()
+        .flatten()
+        .and_then(|lib| lib.contains_path(&abs).ok())
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    if let Some(cfg_file) = paths::config_file() {
+        let cfg_abs = std::path::absolute(&cfg_file).unwrap_or(cfg_file);
+        if abs == cfg_abs || cfg_abs.parent().is_some_and(|p| abs == p) {
+            return true;
+        }
+    }
+    if let Some(clips_dir) = paths::config_file()
+        .and_then(|p| Config::load(&p).ok())
+        .and_then(|c| c.storage.folder)
+        .or_else(paths::default_clips_dir)
+    {
+        let clips_abs = std::path::absolute(&clips_dir).unwrap_or(clips_dir);
+        if abs == clips_abs || abs.starts_with(&clips_abs) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Deletes a clip or screenshot from disk (media file, sidecar, thumbnail) and
 /// removes it from the SQLite index.
 #[tauri::command(async)]
 fn delete_clip(path: PathBuf) -> Result<(), String> {
-    let db = paths::library_db().ok_or("cannot find the local application data folder")?;
-    let library = Library::open(&db).map_err(|e| e.to_string())?;
+    let library = require_indexed_clip(&path)?;
     library
         .delete(&path, paths::thumbnails_dir().as_deref())
         .map_err(|e| e.to_string())?;
@@ -383,6 +427,7 @@ fn delete_clip(path: PathBuf) -> Result<(), String> {
 /// (SHR-01), to paste it into Discord, a chat or a folder.
 #[tauri::command(async)]
 fn copy(path: PathBuf) -> Result<(), String> {
+    let _ = require_indexed_clip(&path)?;
     #[cfg(target_os = "windows")]
     return spool_platform::copy_file(&path).map_err(|e| e.to_string());
     #[cfg(not(target_os = "windows"))]
@@ -396,6 +441,12 @@ fn copy(path: PathBuf) -> Result<(), String> {
 /// in the system file manager.
 #[tauri::command(async)]
 fn open_folder(path: PathBuf) -> Result<(), String> {
+    if !is_allowed_folder_target(&path) {
+        return Err(format!(
+            "cannot open {}: path is outside the Spool library and configuration folders",
+            path.display()
+        ));
+    }
     let dir = if path.is_dir() {
         path
     } else {
@@ -1204,9 +1255,13 @@ fn discord_save_webhook(url: String) -> Result<(), String> {
 /// else its share link when it is synced.
 #[tauri::command]
 async fn discord_post(path: PathBuf, message: String) -> Result<(), String> {
-    let (config, queue) = tauri::async_runtime::spawn_blocking(config_and_queue)
-        .await
-        .map_err(|e| e.to_string())??;
+    let check_path = path.clone();
+    let (config, queue) = tauri::async_runtime::spawn_blocking(move || {
+        let _ = require_indexed_clip(&check_path)?;
+        config_and_queue()
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     discord::post_clip(
         &config,
         &queue,
