@@ -184,21 +184,26 @@ pub fn check(current: &str) -> Result<Option<Update>, UpdateError> {
 /// Checks `channel` against `current` (UX-14, UX-15, ADR-0011).
 pub fn check_channel(current: &str, channel: Channel) -> Result<Option<Update>, UpdateError> {
     match channel {
-        Channel::Stable => check_at(MANIFEST_URL, current),
-        Channel::Beta => check_beta_at(RELEASES_API_URL, current),
+        Channel::Stable => check_at_with(MANIFEST_URL, current, true),
+        Channel::Beta => check_beta_at(RELEASES_API_URL, current, true),
     }
 }
 
-fn http_client() -> Result<reqwest::blocking::Client, UpdateError> {
+fn http_client(https_only: bool) -> Result<reqwest::blocking::Client, UpdateError> {
     Ok(reqwest::blocking::Client::builder()
         .user_agent("Spool")
         .timeout(Duration::from_secs(30))
+        .https_only(https_only)
         .build()?)
 }
 
-fn check_at(url: &str, current: &str) -> Result<Option<Update>, UpdateError> {
+fn check_at_with(
+    url: &str,
+    current: &str,
+    https_only: bool,
+) -> Result<Option<Update>, UpdateError> {
     let current = parse_version(current)?;
-    let response = http_client()?.get(url).send()?;
+    let response = http_client(https_only)?.get(url).send()?;
     // No release yet, or one published without its manifest.
     if response.status() == reqwest::StatusCode::NOT_FOUND {
         return Err(UpdateError::NoManifest);
@@ -207,9 +212,13 @@ fn check_at(url: &str, current: &str) -> Result<Option<Update>, UpdateError> {
     newer(&manifest, &current, url)
 }
 
-fn check_beta_at(releases_api_url: &str, current: &str) -> Result<Option<Update>, UpdateError> {
+fn check_beta_at(
+    releases_api_url: &str,
+    current: &str,
+    https_only: bool,
+) -> Result<Option<Update>, UpdateError> {
     let current_ver = parse_version(current)?;
-    let client = http_client()?;
+    let client = http_client(https_only)?;
     let response = client
         .get(releases_api_url)
         .header("Accept", "application/vnd.github+json")
@@ -245,7 +254,8 @@ fn pick_beta_manifest_url(
                 .assets
                 .into_iter()
                 .find(|a| a.name == "latest.json")
-                .map(|a| a.browser_download_url)?;
+                .map(|a| a.browser_download_url)
+                .filter(|u| u.starts_with("https://"))?;
             Some((version, manifest_url))
         })
         .max_by(|(a, _), (b, _)| a.cmp(b));
@@ -444,7 +454,7 @@ mod tests {
             "HTTP/1.1 200 OK\r\nContent-Length: 19\r\nConnection: close\r\n\r\n\
              {\"version\":\"9.0.0\"}",
         );
-        let update = check_at(&url, "0.1.0").unwrap().unwrap();
+        let update = check_at_with(&url, "0.1.0", false).unwrap().unwrap();
         assert_eq!(update.version, v("9.0.0"));
         let request = server.join().unwrap().to_lowercase();
         assert!(request.starts_with("get /latest.json "), "{request}");
@@ -458,14 +468,14 @@ mod tests {
         let (url, server) =
             serve("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         assert!(matches!(
-            check_at(&url, "0.1.0"),
+            check_at_with(&url, "0.1.0", false),
             Err(UpdateError::NoManifest)
         ));
         server.join().unwrap();
         let (url, server) =
             serve("HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         assert!(matches!(
-            check_at(&url, "0.1.0"),
+            check_at_with(&url, "0.1.0", false),
             Err(UpdateError::Network(_))
         ));
         server.join().unwrap();
