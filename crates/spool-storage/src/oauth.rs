@@ -29,12 +29,6 @@ use crate::secrets::{OAuthTokens, SecretStore, store_credentials};
 /// Minimal Google Drive scope (PRV-04): Spool can only access files it created.
 pub const GDRIVE_SCOPE: &str = "https://www.googleapis.com/auth/drive.file";
 
-/// Minimal OneDrive scope for uploading clips and creating share links.
-pub const ONEDRIVE_SCOPE: &str = "Files.ReadWrite.AppFolder offline_access";
-
-/// Minimal Dropbox scope for app-folder clip storage.
-pub const DROPBOX_SCOPE: &str = "files.content.write files.content.read sharing.write";
-
 /// OAuth 2.0 provider endpoints and scopes.
 #[derive(Clone, Debug)]
 pub struct OAuthProvider {

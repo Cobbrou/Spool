@@ -28,8 +28,7 @@ pub use engine::{RemoteClipRecord, SyncEngine, rebuild_from_remote};
 pub use error::StorageError;
 pub use layout::{RemoteClipPaths, media_path_from_remote_sidecar, normalize_prefix, remote_paths};
 pub use oauth::{
-    DROPBOX_SCOPE, GDRIVE_SCOPE, OAuthClient, OAuthProvider, ONEDRIVE_SCOPE, PendingAuth,
-    client_secret_key, refresh_tokens,
+    GDRIVE_SCOPE, OAuthClient, OAuthProvider, PendingAuth, client_secret_key, refresh_tokens,
 };
 pub use queue::{EnqueueRequest, QueueSummary, SyncJob, SyncQueue, SyncState};
 pub use rules::{rule_matches, target_backends};

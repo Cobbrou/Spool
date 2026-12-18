@@ -158,11 +158,6 @@ impl Detector {
     pub fn excluded(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.excluded)
     }
-
-    /// Whether an excluded application is currently in the foreground.
-    pub fn is_excluded_foreground(&self) -> bool {
-        self.excluded.load(Ordering::Relaxed)
-    }
 }
 
 impl Drop for Detector {

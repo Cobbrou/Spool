@@ -79,12 +79,6 @@ pub struct Quota {
     pub total_bytes: u64,
 }
 
-impl Quota {
-    pub fn available_bytes(self) -> u64 {
-        self.total_bytes.saturating_sub(self.used_bytes)
-    }
-}
-
 /// Core external storage abstraction (STO-02, ADR-0005).
 #[async_trait]
 pub trait StorageBackend: Send + Sync {
