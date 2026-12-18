@@ -386,6 +386,9 @@ static MIC_MUTED: LazyLock<Arc<AtomicBool>> = LazyLock::new(Arc::default);
 /// is currently holding the pipeline paused.
 static AUTO_PAUSED: LazyLock<Arc<AtomicBool>> = LazyLock::new(Arc::default);
 
+const BYTES_PER_MIB: u64 = 1 << 20;
+const MAX_AFTER_SECS: u32 = 60;
+
 fn pipeline_config(
     config: &Config,
     pause: Option<Arc<AtomicBool>>,
@@ -500,7 +503,8 @@ fn pipeline_config(
         buffer: Duration::from_secs(
             u64::from(config.buffer.length_secs) + u64::from(config.buffer.after_secs),
         ),
-        max_buffer_bytes: (config.buffer.max_memory_mb as usize).saturating_mul(1 << 20),
+        max_buffer_bytes: (config.buffer.max_memory_mb as usize)
+            .saturating_mul(BYTES_PER_MIB as usize),
         disk_buffer: (config.buffer.mode == config::BufferMode::Disk).then(|| {
             let dir = config
                 .buffer
@@ -510,7 +514,7 @@ fn pipeline_config(
                 .unwrap_or_else(|| std::env::temp_dir().join("spool-buffer"));
             DiskBufferOptions {
                 dir,
-                max_bytes: u64::from(config.buffer.max_disk_mb).saturating_mul(1 << 20),
+                max_bytes: u64::from(config.buffer.max_disk_mb).saturating_mul(BYTES_PER_MIB),
                 segment_duration: Duration::from_secs(u64::from(config.buffer.segment_secs)),
             }
         }),
@@ -627,18 +631,18 @@ fn control(
     let mut failed_game = None;
     let mut last = [0; 4];
     if only_while_gaming {
-        sync_pipeline(
-            &base_config,
-            &base_folder,
-            &pause,
+        sync_pipeline(SyncPipelineCtx {
+            base_config: &base_config,
+            base_folder: &base_folder,
+            pause: &pause,
             only_while_gaming,
             can_follow,
-            &mut active,
-            &mut pipeline,
-            &mut failed_game,
-            games.as_ref(),
-            &mut last,
-        );
+            active: &mut active,
+            pipeline: &mut pipeline,
+            failed_game: &mut failed_game,
+            games: games.as_ref(),
+            last: &mut last,
+        });
         if pipeline.is_none() {
             info!("replay buffer waiting for a game (buffer.only_while_gaming is on)");
         }
@@ -646,18 +650,18 @@ fn control(
         info!("replay buffer on: {} s", active.config.buffer.length_secs);
         // A game may already be in the foreground at startup.
         if reacts_to_games {
-            sync_pipeline(
-                &base_config,
-                &base_folder,
-                &pause,
+            sync_pipeline(SyncPipelineCtx {
+                base_config: &base_config,
+                base_folder: &base_folder,
+                pause: &pause,
                 only_while_gaming,
                 can_follow,
-                &mut active,
-                &mut pipeline,
-                &mut failed_game,
-                games.as_ref(),
-                &mut last,
-            );
+                active: &mut active,
+                pipeline: &mut pipeline,
+                failed_game: &mut failed_game,
+                games: games.as_ref(),
+                last: &mut last,
+            });
         }
     }
     let library = open_library(&base_folder);
@@ -706,21 +710,23 @@ fn control(
                     u64::from(pending.before_secs) + u64::from(pending.after_secs),
                 );
                 let res = execute_save_clip(
-                    &pipeline,
-                    &active,
-                    &base_config,
+                    SaveClipCtx {
+                        pipeline: &pipeline,
+                        active: &active,
+                        base_config: &base_config,
+                        library: library.as_ref(),
+                        sync: sync.as_ref(),
+                        compression: compression.as_ref(),
+                        notifier: &notifier,
+                        thumbnails: &thumbnails,
+                        clips_saved_session: &mut clips_saved_session,
+                        presence: &presence,
+                        games: games.as_ref(),
+                        recording: &recording,
+                    },
                     pending.game,
                     Duration::ZERO,
                     total,
-                    library.as_ref(),
-                    sync.as_ref(),
-                    compression.as_ref(),
-                    &notifier,
-                    &thumbnails,
-                    &mut clips_saved_session,
-                    &presence,
-                    games.as_ref(),
-                    &recording,
                 );
                 if let Some(reply) = pending.reply {
                     let _ = reply.send(res);
@@ -756,18 +762,18 @@ fn control(
                     worker.set_in_game(in_game);
                 }
                 if poll_game && recording.is_none() {
-                    sync_pipeline(
-                        &base_config,
-                        &base_folder,
-                        &pause,
+                    sync_pipeline(SyncPipelineCtx {
+                        base_config: &base_config,
+                        base_folder: &base_folder,
+                        pause: &pause,
                         only_while_gaming,
                         can_follow,
-                        &mut active,
-                        &mut pipeline,
-                        &mut failed_game,
-                        games.as_ref(),
-                        &mut last,
-                    );
+                        active: &mut active,
+                        pipeline: &mut pipeline,
+                        failed_game: &mut failed_game,
+                        games: games.as_ref(),
+                        last: &mut last,
+                    });
                 }
                 update_auto_pause(
                     &base_config,
@@ -805,18 +811,18 @@ fn control(
                 // Keep the pipeline untouched while a manual recording runs so
                 // it is never interrupted mid-recording.
                 if recording.is_none() && reacts_to_games {
-                    sync_pipeline(
-                        &base_config,
-                        &base_folder,
-                        &pause,
+                    sync_pipeline(SyncPipelineCtx {
+                        base_config: &base_config,
+                        base_folder: &base_folder,
+                        pause: &pause,
                         only_while_gaming,
                         can_follow,
-                        &mut active,
-                        &mut pipeline,
-                        &mut failed_game,
-                        games.as_ref(),
-                        &mut last,
-                    );
+                        active: &mut active,
+                        pipeline: &mut pipeline,
+                        failed_game: &mut failed_game,
+                        games: games.as_ref(),
+                        last: &mut last,
+                    });
                 }
                 update_presence(
                     &presence,
@@ -889,18 +895,18 @@ fn control(
                     if pause_changed && let Some(running) = pipeline.take() {
                         stop_pipeline(running);
                     }
-                    sync_pipeline(
-                        &base_config,
-                        &base_folder,
-                        &pause,
+                    sync_pipeline(SyncPipelineCtx {
+                        base_config: &base_config,
+                        base_folder: &base_folder,
+                        pause: &pause,
                         only_while_gaming,
                         can_follow,
-                        &mut active,
-                        &mut pipeline,
-                        &mut failed_game,
-                        games.as_ref(),
-                        &mut last,
-                    );
+                        active: &mut active,
+                        pipeline: &mut pipeline,
+                        failed_game: &mut failed_game,
+                        games: games.as_ref(),
+                        last: &mut last,
+                    });
                     reload_pending = false;
                 } else {
                     reload_pending = true;
@@ -963,7 +969,7 @@ fn control(
                 } else {
                     after_secs
                         .unwrap_or(active.config.buffer.after_secs)
-                        .min(60)
+                        .min(MAX_AFTER_SECS)
                 };
                 let game = playing(games.as_ref(), &active.pipeline);
                 if after > 0 && pipeline.is_some() {
@@ -982,21 +988,23 @@ fn control(
                     continue;
                 }
                 execute_save_clip(
-                    &pipeline,
-                    &active,
-                    &base_config,
+                    SaveClipCtx {
+                        pipeline: &pipeline,
+                        active: &active,
+                        base_config: &base_config,
+                        library: library.as_ref(),
+                        sync: sync.as_ref(),
+                        compression: compression.as_ref(),
+                        notifier: &notifier,
+                        thumbnails: &thumbnails,
+                        clips_saved_session: &mut clips_saved_session,
+                        presence: &presence,
+                        games: games.as_ref(),
+                        recording: &recording,
+                    },
                     game,
                     Duration::from_secs(ago.into()),
                     Duration::from_secs(secs.into()),
-                    library.as_ref(),
-                    sync.as_ref(),
-                    compression.as_ref(),
-                    &notifier,
-                    &thumbnails,
-                    &mut clips_saved_session,
-                    &presence,
-                    games.as_ref(),
-                    &recording,
                 )
             }
             Request::SaveScreenshot => {
@@ -1214,18 +1222,18 @@ fn control(
         }
         if apply_deferred && recording.is_none() && (reacts_to_games || reload_pending) {
             reload_pending = false;
-            sync_pipeline(
-                &base_config,
-                &base_folder,
-                &pause,
+            sync_pipeline(SyncPipelineCtx {
+                base_config: &base_config,
+                base_folder: &base_folder,
+                pause: &pause,
                 only_while_gaming,
                 can_follow,
-                &mut active,
-                &mut pipeline,
-                &mut failed_game,
-                games.as_ref(),
-                &mut last,
-            );
+                active: &mut active,
+                pipeline: &mut pipeline,
+                failed_game: &mut failed_game,
+                games: games.as_ref(),
+                last: &mut last,
+            });
             update_presence(
                 &presence,
                 games.as_ref(),
@@ -1242,21 +1250,23 @@ fn control(
         let total =
             Duration::from_secs(u64::from(pending.before_secs)) + pending.triggered_at.elapsed();
         let res = execute_save_clip(
-            &pipeline,
-            &active,
-            &base_config,
+            SaveClipCtx {
+                pipeline: &pipeline,
+                active: &active,
+                base_config: &base_config,
+                library: library.as_ref(),
+                sync: sync.as_ref(),
+                compression: compression.as_ref(),
+                notifier: &notifier,
+                thumbnails: &thumbnails,
+                clips_saved_session: &mut clips_saved_session,
+                presence: &presence,
+                games: games.as_ref(),
+                recording: &recording,
+            },
             pending.game,
             Duration::ZERO,
             total,
-            library.as_ref(),
-            sync.as_ref(),
-            compression.as_ref(),
-            &notifier,
-            &thumbnails,
-            &mut clips_saved_session,
-            &presence,
-            games.as_ref(),
-            &recording,
         );
         if let Some(reply) = pending.reply {
             let _ = reply.send(res);
@@ -1321,24 +1331,41 @@ fn next_pending_timeout(base: Option<Duration>, pending: &[PendingClip]) -> Opti
     })
 }
 
-#[allow(clippy::too_many_arguments)]
+struct SaveClipCtx<'a> {
+    pipeline: &'a Option<Pipeline>,
+    active: &'a Active,
+    base_config: &'a Config,
+    library: Option<&'a Library>,
+    sync: Option<&'a SyncWorker>,
+    compression: Option<&'a CompressionWorker>,
+    notifier: &'a Notifier,
+    thumbnails: &'a SyncSender<()>,
+    clips_saved_session: &'a mut u32,
+    presence: &'a DiscordPresence,
+    games: Option<&'a Detector>,
+    recording: &'a Option<ActiveRecording>,
+}
+
 fn execute_save_clip(
-    pipeline: &Option<Pipeline>,
-    active: &Active,
-    base_config: &Config,
+    ctx: SaveClipCtx<'_>,
     game: Game,
     ago: Duration,
     length: Duration,
-    library: Option<&Library>,
-    sync: Option<&SyncWorker>,
-    compression: Option<&CompressionWorker>,
-    notifier: &Notifier,
-    thumbnails: &SyncSender<()>,
-    clips_saved_session: &mut u32,
-    presence: &DiscordPresence,
-    games: Option<&Detector>,
-    recording: &Option<ActiveRecording>,
 ) -> Response {
+    let SaveClipCtx {
+        pipeline,
+        active,
+        base_config,
+        library,
+        sync,
+        compression,
+        notifier,
+        thumbnails,
+        clips_saved_session,
+        presence,
+        games,
+        recording,
+    } = ctx;
     let result = match pipeline {
         Some(pipeline) => save(pipeline, &active.folder, &game, ago, length),
         None => Err(anyhow!("no game is running")),
@@ -1481,23 +1508,36 @@ fn loop_timeout(counters: bool, poll_game: bool, next_counters: Instant) -> Opti
     }
 }
 
+struct SyncPipelineCtx<'a> {
+    base_config: &'a Config,
+    base_folder: &'a Path,
+    pause: &'a Option<Arc<AtomicBool>>,
+    only_while_gaming: bool,
+    can_follow: bool,
+    active: &'a mut Active,
+    pipeline: &'a mut Option<Pipeline>,
+    failed_game: &'a mut Option<String>,
+    games: Option<&'a Detector>,
+    last: &'a mut [u64; 4],
+}
+
 /// Keeps the running pipeline and active settings in sync with the detected
 /// game: starts/stops the pipeline for `buffer.only_while_gaming` (BUF-08),
 /// applies or restores per-game profiles (GAME-03), and switches the capture
 /// source when `capture.follow_game` is on (CAP-04).
-#[allow(clippy::too_many_arguments)]
-fn sync_pipeline(
-    base_config: &Config,
-    base_folder: &Path,
-    pause: &Option<Arc<AtomicBool>>,
-    only_while_gaming: bool,
-    can_follow: bool,
-    active: &mut Active,
-    pipeline: &mut Option<Pipeline>,
-    failed_game: &mut Option<String>,
-    games: Option<&Detector>,
-    last: &mut [u64; 4],
-) {
+fn sync_pipeline(ctx: SyncPipelineCtx<'_>) {
+    let SyncPipelineCtx {
+        base_config,
+        base_folder,
+        pause,
+        only_while_gaming,
+        can_follow,
+        active,
+        pipeline,
+        failed_game,
+        games,
+        last,
+    } = ctx;
     let current = games.and_then(Detector::current);
     let (mut desired_config, desired_profile) = match &current {
         Some(game) => {
